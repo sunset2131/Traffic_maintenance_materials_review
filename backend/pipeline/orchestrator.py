@@ -1,0 +1,139 @@
+"""
+任务编排器（Pipeline Orchestrator）
+串联全部处理模块，作为审核管道的调度中心。
+
+流程：
+  ZIP 上传 → 解压过滤 → 域识别 → 匹配检查项 →
+  逐项：文档解析 → AI 提取（一阶段） → 规则预判 → AI 决策（二阶段） →
+  材料覆盖分析 → 汇总报告
+"""
+import json
+import logging
+
+from config import BACKEND_DIR
+
+from .archive_handler import extract_and_filter
+from .domain_detector import detect_domain
+from .doc_parser import parse_directory
+from .ai_extractor import extract_fields
+from .rule_prescreener import prescreen
+from .ai_decision import make_decision
+from .report_builder import build_report, analyze_coverage
+
+logger = logging.getLogger(__name__)
+
+
+def load_rules() -> list[dict]:
+    """加载 rules.json 审核规则配置"""
+    rules_path = BACKEND_DIR / "rules.json"
+    with open(rules_path, "r", encoding="utf-8") as f:
+        rules = json.load(f)
+    return rules
+
+
+def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) -> list[dict]:
+    """
+    将解压目录中的检查项目录与 rules.json 中的规则进行匹配。
+
+    Args:
+        domain: "BM" 或 "S"
+        check_dirs: domain_detector 返回的检查项目录列表
+        rules: rules.json 中的全部规则
+
+    Returns:
+        [{"rule": {...}, "dir": {...}}, ...]  匹配成功的检查项列表
+    """
+    # 筛选适用于当前域的规则
+    domain_rules = [r for r in rules if r.get("domain") == domain]
+
+    matched = []
+    for rule in domain_rules:
+        rule_name = rule.get("name", "")
+        # 在检查项目录中寻找匹配（通过标准化后的目录名）
+        matched_dir = None
+        for d in check_dirs:
+            if d["name"] == rule_name:
+                matched_dir = d
+                break
+        if matched_dir:
+            matched.append({"rule": rule, "dir": matched_dir})
+        else:
+            logger.warning(f"规则 '{rule_name}' 在压缩包中未找到对应目录，跳过")
+
+    return matched
+
+
+def run(zip_bytes: bytes) -> dict:
+    """
+    执行完整审核管道。
+
+    Args:
+        zip_bytes: 上传 ZIP 文件的原始字节
+
+    Returns:
+        完整审核报告 JSON
+    """
+    # 1. 解压 + 过滤
+    extract_dir = extract_and_filter(zip_bytes)
+    logger.info(f"解压完成: {extract_dir}")
+
+    # 2. 域识别
+    domain_info = detect_domain(extract_dir)
+    domain = domain_info["domain"]
+    check_dirs = domain_info["check_dirs"]
+    logger.info(f"域识别: {domain}, 检查项目录数: {len(check_dirs)}")
+
+    # 3. 加载规则并匹配
+    rules = load_rules()
+    items = match_check_items(domain, check_dirs, rules)
+    logger.info(f"匹配到 {len(items)} 个检查项")
+
+    # 4. 逐检查项处理
+    decisions = []
+    all_docs = []  # 收集全部文档用于材料覆盖分析
+
+    for item in items:
+        rule = item["rule"]
+        check_dir = item["dir"]
+
+        try:
+            # 4a. 文档解析
+            docs = parse_directory(check_dir["path"])
+            all_docs.extend(docs)
+
+            # 4b. 第一阶段 AI：信息提取
+            extracted = extract_fields(rule, docs)
+
+            # 4c. 规则预判：识别缺失字段
+            prescreen_result = prescreen(rule, extracted)
+            missing = prescreen_result.get("missing_fields", [])
+
+            # 4d. 第二阶段 AI：审核决策
+            # 拼接证据链（所有文档内容摘要）
+            evidence = "\n\n".join(
+                f"--- {d['file_name']} ---\n{d['content']}" for d in docs
+            )
+
+            decision = make_decision(rule, extracted, missing, evidence)
+            decision["item_name"] = rule.get("name", check_dir["name"])
+            decisions.append(decision)
+
+        except NotImplementedError as e:
+            logger.warning(f"检查项 '{rule.get('name')}' 模块尚未实现: {e}")
+            # 占位结果，后续模块实现后自动生效
+            decisions.append({
+                "item_name": rule.get("name", "未知"),
+                "pass": None,
+                "reason": f"模块尚未实现: {e}",
+                "missing_fields": [],
+                "suggestions": [],
+                "fields": {},
+            })
+
+    # 5. 材料覆盖分析
+    coverage = analyze_coverage(all_docs)
+
+    # 6. 构建最终报告
+    report = build_report(domain_info, decisions, coverage)
+
+    return report
