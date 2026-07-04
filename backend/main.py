@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from config import UPLOAD_DIR, OUTPUT_DIR
 from pipeline.orchestrator import run as run_pipeline
+from pipeline.orchestrator import load_rules, match_check_items
 from pipeline.archive_handler import extract_and_filter
 from pipeline.domain_detector import detect_domain
 
@@ -108,17 +109,38 @@ async def review_archive(file: UploadFile = File(...)):
     return report
 
 
-# --- Day 1 测试接口（后续步骤完成后逐步扩展） ---
+# --- 开发测试接口（随代码进度自动扩展） ---
 
-@app.post("/api/test/day1")
-async def test_day1(file: UploadFile = File(...)):
+@app.post("/api/test/raw")
+async def test_raw(file: UploadFile = File(...)):
     """
-    Day 1 测试接口：解压 + 域识别。
+    最简测试：直接调用 orchestrator.run()，返回原始报告。
+    用于快速验证管道代码是否生效（排除测试框架干扰）。
+    """
+    if not file.filename or not file.filename.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="仅支持 .zip 格式的压缩包")
+    zip_bytes = await file.read()
+    if not zip_bytes:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+    return run_pipeline(zip_bytes)
 
-    上传 ZIP 压缩包，返回：
-    - 解压后的文件结构
-    - 域识别结果（BM/S）
-    - 检查项目录列表
+
+
+
+@app.post("/api/test/pipeline")
+async def test_pipeline(file: UploadFile = File(...)):
+    """
+    开发测试接口：运行当前已实现的全量管道。
+
+    每完成一个新模块，本接口自动覆盖新的处理步骤。
+    返回各步骤的执行状态（implemented / stub / error），
+    便于快速验证当前进度。
+
+    当前已实现：
+    - Step 1: ZIP 解压 + 临时文件过滤
+    - Step 2: BM/S 域识别 + 目录名标准化
+    - Step 3: 规则匹配（rules.json）
+    - Step 4-7: 文档解析 / AI 提取 / 规则预判 / AI 决策 / 报告 → 待实现
     """
     if not file.filename or not file.filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="仅支持 .zip 格式的压缩包")
@@ -131,36 +153,93 @@ async def test_day1(file: UploadFile = File(...)):
     saved_name = f"{int(time.time())}_{file.filename}"
     saved_path = UPLOAD_DIR / saved_name
     saved_path.write_bytes(zip_bytes)
-    logger.info(f"[Day1 测试] 文件已保存: {saved_path}")
 
-    # 步骤 1：解压 + 过滤
-    extract_dir = extract_and_filter(zip_bytes)
+    steps = {}
 
-    # 收集文件结构
-    file_tree = []
-    for root, dirs, files in os.walk(extract_dir):
-        rel_root = os.path.relpath(root, extract_dir)
-        if rel_root == ".":
-            rel_root = ""
-        for name in sorted(dirs) + sorted(files):
-            full_path = os.path.join(root, name)
-            is_dir = os.path.isdir(full_path)
-            file_tree.append({
-                "path": os.path.join(rel_root, name).replace("\\", "/"),
-                "type": "dir" if is_dir else "file",
-            })
+    # ---- Step 1: 解压 + 过滤 ----
+    try:
+        extract_dir = extract_and_filter(zip_bytes)
+        steps["1_extract"] = {"status": "ok", "extract_dir": extract_dir}
 
-    # 步骤 2：域识别
-    domain_info = detect_domain(extract_dir)
+        # 收集文件树
+        file_tree = []
+        for root, dirs, files in os.walk(extract_dir):
+            rel_root = os.path.relpath(root, extract_dir)
+            if rel_root == ".":
+                rel_root = ""
+            for name in sorted(dirs):
+                file_tree.append({"path": os.path.join(rel_root, name).replace("\\", "/"), "type": "dir"})
+            for name in sorted(files):
+                file_tree.append({"path": os.path.join(rel_root, name).replace("\\", "/"), "type": "file"})
+        steps["1_extract"]["file_count"] = len([f for f in file_tree if f["type"] == "file"])
+        steps["1_extract"]["dir_count"] = len([f for f in file_tree if f["type"] == "dir"])
+        steps["1_extract"]["file_tree"] = file_tree
+    except Exception as e:
+        steps["1_extract"] = {"status": "error", "detail": str(e)}
+        return {"test": "pipeline", "steps": steps, "summary": "解压失败，管道中止"}
+
+    # ---- Step 2: 域识别 ----
+    try:
+        domain_info = detect_domain(extract_dir)
+        steps["2_domain"] = {
+            "status": "ok",
+            "domain": domain_info["domain"],
+            "system_name": domain_info["system_name"],
+            "check_dirs": [{"name": cd["name"]} for cd in domain_info["check_dirs"]],
+        }
+    except Exception as e:
+        steps["2_domain"] = {"status": "error", "detail": str(e)}
+        return {"test": "pipeline", "steps": steps, "summary": "域识别失败，管道中止"}
+
+    # ---- Step 3: 规则匹配 ----
+    try:
+        rules = load_rules()
+        items = match_check_items(domain_info["domain"], domain_info["check_dirs"], rules)
+        steps["3_rules"] = {
+            "status": "ok",
+            "domain": domain_info["domain"],
+            "total_rules": len(rules),
+            "matched_items": len(items),
+            "items": [
+                {
+                    "name": item["rule"]["name"],
+                    "required_fields": item["rule"]["required_fields"],
+                    "dir_path": item["dir"]["path"],
+                }
+                for item in items
+            ],
+        }
+    except Exception as e:
+        steps["3_rules"] = {"status": "error", "detail": str(e)}
+        return {"test": "pipeline", "steps": steps, "summary": "规则匹配失败，管道中止"}
+
+    # ---- Step 4-7: 完整管道（含占位模块） ----
+    try:
+        report = run_pipeline(zip_bytes)
+        # 判断各模块是否已实现
+        module_status = {}
+        for decision in report.get("check_results", []):
+            reason = decision.get("reason", "")
+            if "尚未实现" in reason:
+                module_status[decision.get("item_name", "?")] = "stub"
+            else:
+                module_status[decision.get("item_name", "?")] = "implemented"
+
+        steps["4_pipeline"] = {
+            "status": "ok",
+            "module_status": module_status,
+            "report": report,
+        }
+    except Exception as e:
+        steps["4_pipeline"] = {"status": "error", "detail": str(e)}
+
+    # ---- 汇总 ----
+    implemented = sum(1 for s in steps.values() if s["status"] == "ok")
+    pending = sum(1 for s in steps.values() if s["status"] == "stub")
+    errors = sum(1 for s in steps.values() if s["status"] == "error")
 
     return {
-        "test": "Day1 - 解压 + 域识别",
-        "extract_dir": extract_dir,
-        "file_tree": file_tree,
-        "domain": domain_info["domain"],
-        "system_name": domain_info["system_name"],
-        "check_dirs": [
-            {"name": cd["name"], "path": cd["path"]}
-            for cd in domain_info["check_dirs"]
-        ],
+        "test": "pipeline",
+        "summary": f"已实现: {implemented}, 待实现: {pending}, 错误: {errors}",
+        "steps": steps,
     }

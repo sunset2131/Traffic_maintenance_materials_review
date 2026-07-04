@@ -24,11 +24,11 @@ logger = logging.getLogger(__name__)
 
 
 def load_rules() -> list[dict]:
-    """加载 rules.json 审核规则配置"""
+    """加载 rules.json 审核规则配置，返回检查项列表"""
     rules_path = BACKEND_DIR / "rules.json"
     with open(rules_path, "r", encoding="utf-8") as f:
-        rules = json.load(f)
-    return rules
+        data = json.load(f)
+    return data.get("check_items", [])
 
 
 def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) -> list[dict]:
@@ -38,13 +38,13 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
     Args:
         domain: "BM" 或 "S"
         check_dirs: domain_detector 返回的检查项目录列表
-        rules: rules.json 中的全部规则
+        rules: load_rules() 返回的检查项规则列表
 
     Returns:
         [{"rule": {...}, "dir": {...}}, ...]  匹配成功的检查项列表
     """
-    # 筛选适用于当前域的规则
-    domain_rules = [r for r in rules if r.get("domain") == domain]
+    # 筛选适用于当前域的规则（domains 是数组）
+    domain_rules = [r for r in rules if domain in r.get("domains", [])]
 
     matched = []
     for rule in domain_rules:
@@ -131,9 +131,28 @@ def run(zip_bytes: bytes) -> dict:
             })
 
     # 5. 材料覆盖分析
-    coverage = analyze_coverage(all_docs)
+    try:
+        coverage = analyze_coverage(all_docs)
+    except NotImplementedError as e:
+        logger.warning(f"材料覆盖分析尚未实现: {e}")
+        coverage = {"status": "module_not_implemented", "detail": str(e)}
 
     # 6. 构建最终报告
-    report = build_report(domain_info, decisions, coverage)
+    try:
+        report = build_report(domain_info, decisions, coverage)
+    except NotImplementedError as e:
+        logger.warning(f"报告构建模块尚未实现: {e}")
+        report = {
+            "system_name": domain_info.get("system_name", "未知"),
+            "domain": domain,
+            "check_results": decisions,
+            "coverage": coverage,
+            "summary": {
+                "total": len(decisions),
+                "passed": 0,
+                "failed": 0,
+                "note": f"报告生成模块尚未实现: {e}",
+            },
+        }
 
     return report
