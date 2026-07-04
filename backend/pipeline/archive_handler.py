@@ -1,23 +1,117 @@
 """
 ZIP 解压与临时文件过滤
 """
+import io
+import logging
 import os
 import shutil
 import tempfile
 import zipfile
 
-from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES
+from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, ZIP_FILENAME_ENCODING
+
+logger = logging.getLogger(__name__)
+
+
+def _should_ignore(filename: str) -> bool:
+    """
+    判断文件是否应被过滤。
+
+    过滤规则：
+    - 文件名以指定前缀开头（如 ~$、.）
+    - 文件名在系统文件黑名单中（如 Thumbs.db、.DS_Store）
+    """
+    basename = os.path.basename(filename)
+
+    for prefix in IGNORE_FILE_PREFIXES:
+        if basename.startswith(prefix):
+            return True
+
+    if basename in IGNORE_FILE_NAMES:
+        return True
+
+    return False
+
+
+def _fix_filename(member: zipfile.ZipInfo) -> str:
+    """
+    修复 ZIP 文件名编码问题。
+
+    ZIP 标准默认以 CP437 编码文件名，但中文 Windows 创建的 ZIP
+    实际以 GBK 存储。通过反转编码过程恢复正确的中文文件名。
+
+    如果 ZIP 的 UTF-8 标志位已设（bit 11），则直接返回原始文件名。
+    """
+    # UTF-8 标志位（bit 11），文件名本身就是正确的
+    if member.flag_bits & 0x800:
+        return member.filename
+
+    # 尝试 CP437 → 目标编码 的反转
+    try:
+        return member.filename.encode("cp437").decode(ZIP_FILENAME_ENCODING)
+    except (UnicodeDecodeError, UnicodeEncodeError, LookupError):
+        # 恢复失败，返回原始文件名
+        logger.debug(f"文件名编码恢复失败，使用原始名称: {member.filename}")
+        return member.filename
 
 
 def extract_and_filter(zip_bytes: bytes) -> str:
     """
-    解压 ZIP 文件，过滤临时文件和系统文件。
+    解压 ZIP 文件到临时目录，并过滤临时文件和系统文件。
+
+    流程：
+    1. 创建临时目录
+    2. 逐文件修复编码后解压（避免中文乱码）
+    3. 遍历删除应过滤的文件和空目录
 
     Args:
-        zip_bytes: ZIP 文件的字节内容
+        zip_bytes: ZIP 文件的原始字节内容
 
     Returns:
         解压后的根目录路径（临时目录）
     """
-    # TODO: Day 1 下午实现
-    raise NotImplementedError("extract_and_filter 尚未实现")
+    extract_dir = tempfile.mkdtemp(prefix="review_")
+    logger.info(f"临时解压目录: {extract_dir}")
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        members = zf.infolist()
+        extracted = 0
+        skipped = 0
+
+        for member in members:
+            # 修复中文文件名编码
+            filename = _fix_filename(member)
+
+            # 过滤临时文件和系统文件
+            if _should_ignore(filename):
+                logger.info(f"已过滤: {filename}")
+                skipped += 1
+                continue
+
+            # 构建目标路径
+            target_path = os.path.join(extract_dir, filename)
+
+            if member.is_dir():
+                os.makedirs(target_path, exist_ok=True)
+            else:
+                # 确保父目录存在
+                os.makedirs(os.path.dirname(target_path), exist_ok=True)
+                # 写入文件内容
+                with zf.open(member) as source, open(target_path, "wb") as target:
+                    shutil.copyfileobj(source, target)
+                extracted += 1
+
+    logger.info(f"解压完成: 提取 {extracted} 个文件, 过滤 {skipped} 个")
+
+    # 清理空目录
+    for root, dirs, files in os.walk(extract_dir, topdown=False):
+        for name in dirs:
+            dirpath = os.path.join(root, name)
+            try:
+                if not os.listdir(dirpath):
+                    shutil.rmtree(dirpath)
+                    logger.debug(f"已清理空目录: {dirpath}")
+            except OSError:
+                pass
+
+    return extract_dir

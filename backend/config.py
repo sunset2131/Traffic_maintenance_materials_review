@@ -36,3 +36,8 @@ BM_SIGNATURE_DIRS = [
 # 解压时忽略的文件名前缀/名称
 IGNORE_FILE_PREFIXES = ["~$", "."]
 IGNORE_FILE_NAMES = ["Thumbs.db", ".DS_Store", "desktop.ini"]
+
+# --- ZIP 文件名编码 ---
+# Windows 系统创建的 ZIP 中文文件名通常以 GBK 编码存储
+# 设为 'gbk' 可正确解码；如遇问题可改为 'utf-8' 或 'cp437'
+ZIP_FILENAME_ENCODING = os.environ.get("ZIP_FILENAME_ENCODING", "gbk")
