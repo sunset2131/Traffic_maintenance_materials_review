@@ -1,1 +1,26 @@
+# 模板参考材料
 材料/
+
+# 上传 & 输出
+uploads/
+outputs/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.env
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+.DS_Store
+desktop.ini
