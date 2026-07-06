@@ -65,8 +65,33 @@ def _parse_txt(file_path: str) -> str:
 
 
 def _parse_docx(file_path: str) -> str:
-    """解析 .docx Word 文档（python-docx，正文 + 表格，Step 3 实现）"""
-    return ""
+    """解析 .docx Word 文档（python-docx，正文 + 表格）。
+
+    流程：Document 加载 → 遍历 doc.paragraphs 取 p.text（strip 后过滤空行）→
+         遍历 doc.tables，每行单元格 \t 拼、行间 \n、表间空行。
+         正文段落后接表格。返回原始文本，clean_text 由 parse_file 统一调用。
+    """
+    from docx import Document
+
+    doc = Document(file_path)
+
+    parts = []
+
+    # 正文段落（过滤空行）
+    for p in doc.paragraphs:
+        text = p.text.strip() if p.text else ""
+        if text:
+            parts.append(text)
+
+    # 表格：每行单元格 \t 拼、行间 \n、表间（及正文与首表间）空行
+    for table in doc.tables:
+        if parts:
+            parts.append("")  # 表前空行，分隔正文/上一张表
+        for row in table.rows:
+            cells = [cell.text.strip() if cell.text else "" for cell in row.cells]
+            parts.append("\t".join(cells))
+
+    return "\n".join(parts)
 
 
 def _parse_doc(file_path: str) -> str:

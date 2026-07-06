@@ -57,9 +57,9 @@
 - 前端脚手架：App.vue / main.js / api/index.js（axios uploadZip）/ package.json
 - doc_parser 骨架 ✅（Step0-1，2026-07-06）：requirements 删 python-doc；doc_parser.py 已有 SUPPORTED_EXTS/_PARSERS 分发表/六个 _parse_xxx 桩/parse_file 分发框架（含 clean_text）。导入用绝对 `from utils.text_utils import clean_text`（pipeline 是顶层包，.. 越界）。
 - doc_parser Step2 _parse_txt ✅（2026-07-06）：rb 读→chardet.detect→回退链[chardet结果,utf-8,gbk]去重→decode(errors="replace")，LookupError 跳下一候选，末尾 utf-8 兜底；返回原文，clean 交 parse_file。6 样本验证通过（utf8/gbk/utf8bom/ascii/empty/mixed），中文无 U+FFFD。注意 chardet 常把 GBK 报成 GB2312（子集，常见字无损）。
+- doc_parser Step3 _parse_docx ✅（2026-07-06）：`from docx import Document`（函数内导入）→ paragraphs 取 p.text.strip() 过滤空行 → tables 每行单元格 \t 拼、行间 \n、表前空行（首表与正文间/表间）→ join 返回原文，clean 交 parse_file。BM 域 9 个 docx 全验证通过（8 含表格/1 纯正文），U+FFFD=0 无乱码。
 
-doc_parser 待实现（按 Day2-3 计划，下一步从 Step 3 开始）：
-- Step3 _parse_docx（python-docx，正文+表格）
+doc_parser 待实现（按 Day2-3 计划，下一步从 Step 4 开始）：
 - Step4 _parse_xlsx（openpyxl，保留表头）
 - Step5 _parse_xls（xlrd 2.0）
 - Step6 _parse_pdf（pdfplumber；实际材料无 pdf）
