@@ -58,12 +58,12 @@
 - doc_parser 骨架 ✅（Step0-1，2026-07-06）：requirements 删 python-doc；doc_parser.py 已有 SUPPORTED_EXTS/_PARSERS 分发表/六个 _parse_xxx 桩/parse_file 分发框架（含 clean_text）。导入用绝对 `from utils.text_utils import clean_text`（pipeline 是顶层包，.. 越界）。
 - doc_parser Step2 _parse_txt ✅（2026-07-06）：rb 读→chardet.detect→回退链[chardet结果,utf-8,gbk]去重→decode(errors="replace")，LookupError 跳下一候选，末尾 utf-8 兜底；返回原文，clean 交 parse_file。6 样本验证通过（utf8/gbk/utf8bom/ascii/empty/mixed），中文无 U+FFFD。注意 chardet 常把 GBK 报成 GB2312（子集，常见字无损）。
 - doc_parser Step3 _parse_docx ✅（2026-07-06）：`from docx import Document`（函数内导入）→ paragraphs 取 p.text.strip() 过滤空行 → tables 每行单元格 \t 拼、行间 \n、表前空行（首表与正文间/表间）→ join 返回原文，clean 交 parse_file。BM 域 9 个 docx 全验证通过（8 含表格/1 纯正文），U+FFFD=0 无乱码。
+- doc_parser Step4 _parse_xlsx ✅（2026-07-06）：`from openpyxl import load_workbook`（函数内导入）→ load_workbook(read_only=True, data_only=True) → 逐 sheet（idx>0 插 `=== sheet.title ===` 分隔）→ iter_rows(values_only=True) 每行 str(cell) if not None else "" → \t 拼行 → join 返回原文，clean 交 parse_file。**踩坑**：read_only Workbook 不支持 with 语句，改 try/finally+wb.close()。BM 域 5 个 xlsx 全验证通过（4 单sheet/1 6-sheet），U+FFFD=0 无乱码。
+- doc_parser Step5 _parse_xls ✅（2026-07-06）：`import xlrd`（函数内导入）→ open_workbook(path) → 遍历 book.sheets()（idx>0 插 `=== sheet.name ===`）→ range(sheet.nrows) 逐行 row_values(i) → str(cell) if not None else "" → \t 拼行 → join 返回原文。不用 formatting_info（2.0 已移除）。注意 xlrd sheet 用 .name（非 .title）。BM 域 2 个 xls 全验证通过，U+FFFD=0。观察点：xlrd 数字读成 float（1→"1.0"）是标准行为非 bug，MVP 不优化。
+- doc_parser Step6 _parse_pdf ✅（2026-07-06）：`import pdfplumber`（函数内导入）→ `with pdfplumber.open(path) as pdf`（支持 with）→ 遍历 pdf.pages 逐页 `page.extract_text() or ""`（None 兜底""）→ `"\n\n".join(parts)` 页间双换行。实际材料无 pdf，自造最小合法 PDF（单页+两页，纯字节流+正确 xref）验证：单页提取完整、两页页间分隔符正好 `\n\n`、parse_file 异常兜底返回 None。pdfplumber 0.11.10。
+- doc_parser Step7 _parse_doc ✅（2026-07-06）：纯标准库启发式，零依赖跨平台。顶部加 import re。流程：rb 读→`raw.decode('utf-16-le',errors='ignore')`→SEGMENT_RE `[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u0020-\u007e\r\n]+` findall 提取连续段（丢弃 len≤1）→逐行去书签 `_Toc\d+`+过滤域代码行 FIELD_RE（行首关键字+`\s|$`）+开关行 SWITCH_RE（`^\\[a-zA-Z*#]`）→join→`len<20` 返回 None+warning（clean_text(None)→""→parse_file 返回 None，已验证）。**踩坑**：初版 FIELD_RE 用 `(...)\s` 漏过单独成行的关键字残片，改 `(...)(\s|$)` 修复。BM+S域+OpenAPI 共 10 个 .doc 全验证通过（U+FFFD=0/域代码残留0/书签残留0）。**已知局限**：OLE 元数据 UTF-16LE 解码产生"伪汉字"噪声（橢橢/閦誦楻等），纯标准库无法去除，用户已确认可接受。
 
-doc_parser 待实现（按 Day2-3 计划，下一步从 Step 4 开始）：
-- Step4 _parse_xlsx（openpyxl，保留表头）
-- Step5 _parse_xls（xlrd 2.0）
-- Step6 _parse_pdf（pdfplumber；实际材料无 pdf）
-- Step7 _parse_doc（纯标准库启发式：UTF-16LE 解码+CJK 段提取+Word 域代码过滤；有效文本<20字返回 None）
+doc_parser 待实现（按 Day2-3 计划，下一步从 Step 8 开始）：
 - Step8 parse_file 补 path 相对化 + parse_directory（os.walk+~$双保险+排序）
 - Step9 独立验证脚本（系统临时目录，覆盖六格式）
 - Step10 接入管道 + 给 test_pipeline 加 4_parse 专步 + 验证

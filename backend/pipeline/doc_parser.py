@@ -4,6 +4,7 @@
 """
 import logging
 import os
+import re
 
 import chardet
 
@@ -95,23 +96,128 @@ def _parse_docx(file_path: str) -> str:
 
 
 def _parse_doc(file_path: str) -> str:
-    """解析 .doc 旧格式 Word 文档（纯标准库启发式，Step 7 实现）"""
-    return ""
+    """解析 .doc 旧格式 Word 文档（纯标准库启发式，零依赖跨平台）。
+
+    方案：.doc 正文以 UTF-16LE 存储，全文件 decode('utf-16-le', errors='ignore')
+    后用正则提取连续 CJK+ASCII 段，过滤 Word 域代码行 / 开关行 / 书签 _Toc\\d+。
+    有效文本 < 20 字符 → 返回 None（让 parse_directory 跳过 + warning）。
+    零第三方包、零机器依赖，跨平台。
+    """
+    # 连续段：CJK汉字 + CJK标点 + 全角符号 + ASCII可见 + 换行
+    SEGMENT_RE = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u0020-\u007e\r\n]+")
+    # 书签 _Toc123456
+    BOOKMARK_RE = re.compile(r"_Toc\d+")
+    # 域代码行：行首关键字 + 空白或行尾（$ 兜底单独成行的关键字残片）
+    FIELD_RE = re.compile(
+        r"^(TOC|HYPERLINK|PAGEREF|MERGEFIELD|EMBED|SYMBOL|INCLUDEPICTURE|"
+        r"INCLUDETEXT|NOTEREF|STYLEREF|AUTOTEXT|BARCODE|REF|SET|ASK|XE|TA|"
+        r"TC|RD|EQ|SEQ|LINK|IMPORT|PRIVATE)(\s|$)"
+    )
+    # 域代码开关行：行首 \字母（如 \o \h \z \u \* \#）
+    SWITCH_RE = re.compile(r"^\\[a-zA-Z*#]")
+
+    with open(file_path, "rb") as f:
+        raw = f.read()
+
+    decoded = raw.decode("utf-16-le", errors="ignore")
+    segments = SEGMENT_RE.findall(decoded)
+
+    parts = []
+    for seg in segments:
+        if len(seg) <= 1:
+            continue
+        for line in seg.split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            # 去书签 _Toc\d+
+            line = BOOKMARK_RE.sub("", line).strip()
+            if not line:
+                continue
+            # 过滤域代码行
+            if FIELD_RE.match(line):
+                continue
+            # 过滤开关行
+            if SWITCH_RE.match(line):
+                continue
+            parts.append(line)
+
+    text = "\n".join(parts)
+
+    if len(text) < 20:
+        logger.warning(f".doc 有效文本不足 20 字符，跳过: {file_path} (len={len(text)})")
+        return None
+
+    return text
 
 
 def _parse_xlsx(file_path: str) -> str:
-    """解析 .xlsx Excel 文件（openpyxl，保留表头，Step 4 实现）"""
-    return ""
+    """解析 .xlsx Excel 文件（openpyxl，保留表头）。
+
+    流程：load_workbook(read_only=True, data_only=True) →
+         逐 sheet：首行作表头保留；所有行单元格 str(value) or ""，
+         \t 拼行、\n 拼行；sheet 间用 === sheet名 === 分隔。
+         返回原始文本，clean_text 由 parse_file 统一调用。
+
+    注：read_only 模式的 Workbook 不支持 with 语句（部分 openpyxl 版本），
+        故用 try/finally + wb.close() 保证资源释放。
+    """
+    from openpyxl import load_workbook
+
+    parts = []
+    wb = load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        for idx, sheet in enumerate(wb.worksheets):
+            if idx > 0:
+                parts.append("=== {} ===".format(sheet.title))
+            for row in sheet.iter_rows(values_only=True):
+                cells = [str(cell) if cell is not None else "" for cell in row]
+                parts.append("\t".join(cells))
+    finally:
+        wb.close()
+
+    return "\n".join(parts)
 
 
 def _parse_xls(file_path: str) -> str:
-    """解析 .xls 旧格式 Excel 文件（xlrd 2.0，Step 5 实现）"""
-    return ""
+    """解析 .xls 旧格式 Excel 文件（xlrd 2.0）。
+
+    流程：xlrd.open_workbook(path) → 遍历 book.sheets() →
+         sheet.row_values(i) 用 \t 拼、行间 \n、sheet 间用 === sheet名 === 分隔。
+         不用 formatting_info（xlrd 2.0 已移除，且仅支持 .xls 不支持 .xlsx）。
+         返回原始文本，clean_text 由 parse_file 统一调用。
+    """
+    import xlrd
+
+    book = xlrd.open_workbook(file_path)
+    parts = []
+    for idx, sheet in enumerate(book.sheets()):
+        if idx > 0:
+            parts.append("=== {} ===".format(sheet.name))
+        for i in range(sheet.nrows):
+            row = sheet.row_values(i)
+            cells = [str(cell) if cell is not None else "" for cell in row]
+            parts.append("\t".join(cells))
+
+    return "\n".join(parts)
 
 
 def _parse_pdf(file_path: str) -> str:
-    """解析 .pdf 文件（pdfplumber，Step 6 实现）"""
-    return ""
+    """解析 .pdf 文件（pdfplumber）。
+
+    流程：with pdfplumber.open(path) as pdf → 逐页 page.extract_text() or ""，
+         页间用 \\n\\n 分隔。返回原始文本，clean_text 由 parse_file 统一调用。
+
+    注：实际交维材料无 pdf 样本，路径已实现但本轮无真实样本可测，验收时说明。
+    """
+    import pdfplumber
+
+    parts = []
+    with pdfplumber.open(file_path) as pdf:
+        for page in pdf.pages:
+            parts.append(page.extract_text() or "")
+
+    return "\n\n".join(parts)
 
 
 def parse_file(file_path: str) -> dict | None:
