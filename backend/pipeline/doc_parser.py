@@ -1,6 +1,10 @@
 """
 六种格式文档解析器（.docx / .doc / .xlsx / .xls / .pdf / .txt）
 统一输出结构：{"file_name": str, "path": str, "content": str}
+
+外部依赖：.doc 解析依赖 antiword 二进制（需在 PATH，或本机 PortableGit
+mingw64/bin）。命令 `antiword -m UTF-8.txt <file>`。antiword 不可用时
+.doc 返回 None（原纯标准库启发式方案已注释保留在 _parse_doc 末尾）。
 """
 import logging
 import os
@@ -95,62 +99,98 @@ def _parse_docx(file_path: str) -> str:
     return "\n".join(parts)
 
 
-def _parse_doc(file_path: str) -> str:
-    """解析 .doc 旧格式 Word 文档（纯标准库启发式，零依赖跨平台）。
+def _parse_doc(file_path: str) -> str | None:
+    """解析 .doc 旧格式 Word 文档（antiword 主路径）。
 
-    方案：.doc 正文以 UTF-16LE 存储，全文件 decode('utf-16-le', errors='ignore')
-    后用正则提取连续 CJK+ASCII 段，过滤 Word 域代码行 / 开关行 / 书签 _Toc\\d+。
-    有效文本 < 20 字符 → 返回 None（让 parse_directory 跳过 + warning）。
-    零第三方包、零机器依赖，跨平台。
+    antiword 提取 OLE 文本流，跳过图片/对象二进制流，输出干净 UTF-8 文本
+    （图片位置标 [pic]，不做 OCR）。相比纯标准库 UTF-16LE 启发式，彻底消除
+    大文件伪汉字噪声（4.1.doc 8.4MB：纯代码 758997 字符/可读18% → antiword
+    19953 字符/可读85%）。clean_text 由 parse_file 统一调用。
+
+    依赖：antiword 二进制（需在 PATH，或本机 PortableGit mingw64/bin）。
+    antiword 不可用或解析失败时返回 None（不作自动回退到纯代码方案）。
     """
-    # 连续段：CJK汉字 + CJK标点 + 全角符号 + ASCII可见 + 换行
-    SEGMENT_RE = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u0020-\u007e\r\n]+")
-    # 书签 _Toc123456
-    BOOKMARK_RE = re.compile(r"_Toc\d+")
-    # 域代码行：行首关键字 + 空白或行尾（$ 兜底单独成行的关键字残片）
-    # 含文档属性/变量/日期域：DOCPROPERTY/DOCVARIABLE/PRINTDATE/SAVEDATE/CREATEDATE/MODDATE
-    FIELD_RE = re.compile(
-        r"^(TOC|HYPERLINK|PAGEREF|MERGEFIELD|EMBED|SYMBOL|INCLUDEPICTURE|"
-        r"INCLUDETEXT|NOTEREF|STYLEREF|AUTOTEXT|BARCODE|REF|SET|ASK|XE|TA|"
-        r"TC|RD|EQ|SEQ|LINK|IMPORT|PRIVATE|DOCPROPERTY|DOCVARIABLE|"
-        r"PRINTDATE|SAVEDATE|CREATEDATE|MODDATE)(\s|$)"
-    )
-    # 域代码开关行：行首 \字母（如 \o \h \z \u \* \#）
-    SWITCH_RE = re.compile(r"^\\[a-zA-Z*#]")
+    import shutil
+    import subprocess
 
-    with open(file_path, "rb") as f:
-        raw = f.read()
-
-    decoded = raw.decode("utf-16-le", errors="ignore")
-    segments = SEGMENT_RE.findall(decoded)
-
-    parts = []
-    for seg in segments:
-        if len(seg) <= 1:
-            continue
-        for line in seg.split("\n"):
-            line = line.strip()
-            if not line:
-                continue
-            # 去书签 _Toc\d+
-            line = BOOKMARK_RE.sub("", line).strip()
-            if not line:
-                continue
-            # 过滤域代码行
-            if FIELD_RE.match(line):
-                continue
-            # 过滤开关行
-            if SWITCH_RE.match(line):
-                continue
-            parts.append(line)
-
-    text = "\n".join(parts)
-
-    if len(text) < 20:
-        logger.warning(f".doc 有效文本不足 20 字符，跳过: {file_path} (len={len(text)})")
+    # 找 antiword：优先 PATH，回退本机 PortableGit 已知路径
+    antiword = shutil.which("antiword") or \
+        r"C:\Users\sunset\.workbuddy\vendor\PortableGit\mingw64\bin\antiword.exe"
+    if not antiword or not os.path.exists(antiword):
+        logger.warning(f"antiword 未找到，.doc 解析失败: {file_path}")
         return None
 
-    return text
+    try:
+        result = subprocess.run(
+            [antiword, "-m", "UTF-8.txt", file_path],
+            capture_output=True, timeout=60,
+        )
+        if result.returncode != 0:
+            logger.warning(
+                f"antiword 解析失败 rc={result.returncode}: {file_path} — "
+                f"{result.stderr.decode('utf-8', 'replace')[:200]}"
+            )
+            return None
+        text = result.stdout.decode("utf-8", errors="replace")
+        if len(text) < 20:
+            logger.warning(f"antiword 有效文本不足 20 字符，跳过: {file_path} (len={len(text)})")
+            return None
+        return text
+    except subprocess.TimeoutExpired:
+        logger.warning(f"antiword 超时: {file_path}")
+        return None
+    except Exception as e:
+        logger.warning(f"antiword 异常: {file_path} — {e}")
+        return None
+
+    # ============================================================
+    # 以下为原纯标准库启发式方案（已注释保留，作 antiword 不可用时的备选）
+    # 启用方法：删除上方 antiword 逻辑，取消下方注释。
+    # 已知局限：把整个 OLE 文件（含图片二进制流）当 UTF-16LE 解码，
+    # 大文件产生海量"伪汉字"噪声（4.1.doc 8.4MB → 75万字符，可读仅18%）。
+    # ============================================================
+    # # 连续段：CJK汉字 + CJK标点 + 全角符号 + ASCII可见 + 换行
+    # SEGMENT_RE = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u0020-\u007e\r\n]+")
+    # # 书签 _Toc123456
+    # BOOKMARK_RE = re.compile(r"_Toc\d+")
+    # # 域代码行：行首关键字 + 空白或行尾（含文档属性/变量/日期域）
+    # FIELD_RE = re.compile(
+    #     r"^(TOC|HYPERLINK|PAGEREF|MERGEFIELD|EMBED|SYMBOL|INCLUDEPICTURE|"
+    #     r"INCLUDETEXT|NOTEREF|STYLEREF|AUTOTEXT|BARCODE|REF|SET|ASK|XE|TA|"
+    #     r"TC|RD|EQ|SEQ|LINK|IMPORT|PRIVATE|DOCPROPERTY|DOCVARIABLE|"
+    #     r"PRINTDATE|SAVEDATE|CREATEDATE|MODDATE)(\s|$)"
+    # )
+    # # 域代码开关行：行首 \字母（如 \o \h \z \u \* \#）
+    # SWITCH_RE = re.compile(r"^\\[a-zA-Z*#]")
+    #
+    # with open(file_path, "rb") as f:
+    #     raw = f.read()
+    # decoded = raw.decode("utf-16-le", errors="ignore")
+    # segments = SEGMENT_RE.findall(decoded)
+    # parts = []
+    # for seg in segments:
+    #     if len(seg) <= 1:
+    #         continue
+    #     for line in seg.split("\n"):
+    #         line = line.strip()
+    #         if not line:
+    #             continue
+    #         # 去书签 _Toc\d+
+    #         line = BOOKMARK_RE.sub("", line).strip()
+    #         if not line:
+    #             continue
+    #         # 过滤域代码行
+    #         if FIELD_RE.match(line):
+    #             continue
+    #         # 过滤开关行
+    #         if SWITCH_RE.match(line):
+    #             continue
+    #         parts.append(line)
+    # text = "\n".join(parts)
+    # if len(text) < 20:
+    #     logger.warning(f".doc 有效文本不足 20 字符，跳过: {file_path} (len={len(text)})")
+    #     return None
+    # return text
 
 
 def _parse_xlsx(file_path: str) -> str:
