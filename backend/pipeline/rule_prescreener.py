@@ -21,5 +21,21 @@ def prescreen(check_item: dict, extracted: dict) -> dict:
             "extra_fields": ["字段E"],                # AI 额外发现的字段
         }
     """
-    # TODO: Day 3-4 实现
-    raise NotImplementedError("prescreen 尚未实现")
+    required_fields = check_item.get("required_fields", [])
+
+    found_fields = []
+    missing_fields = []
+    for f in required_fields:
+        entry = extracted.get(f)
+        if isinstance(entry, dict) and entry.get("found") is True:
+            found_fields.append(f)
+        else:
+            missing_fields.append(f)
+
+    extra_fields = [k for k in extracted.keys() if k not in required_fields]
+
+    return {
+        "missing_fields": missing_fields,
+        "found_fields": found_fields,
+        "extra_fields": extra_fields,
+    }

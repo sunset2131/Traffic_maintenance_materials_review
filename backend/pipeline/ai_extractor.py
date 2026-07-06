@@ -53,7 +53,14 @@ def extract_fields(check_item: dict, docs: list[dict]) -> dict:
     text, _was_truncated = truncate_text(joined, MAX_TEXT_LENGTH)
 
     prompt = check_item.get("extract_prompt", "")
-    system_msg = "你是交维材料信息提取助手。严格使用提示词中列出的字段名作为 JSON 的键，只返回 JSON，不要解释。"
+    system_msg = (
+        "你是交维材料信息提取助手。"
+        "严格使用提示词中列出的字段名作为 JSON 的键。"
+        "每个字段的值必须是固定结构：{\"found\": true/false, \"value\": \"原始值或空字符串\"}。"
+        "found 表示是否在材料中找到该字段，value 为提取到的原始内容（未找到时为空字符串）。"
+        "不要使用其他键名（如\"发现\"\"原始值\"等中文键），不要嵌套子对象。"
+        "只返回 JSON，不要解释。"
+    )
     user_msg = prompt + "\n\n材料内容：\n" + text
 
     client = _get_client()
@@ -107,20 +114,38 @@ def _normalize_value(v) -> str | None:
     return str(v)
 
 
+# found 标志键候选（按优先级，兼容 AI 中英文键名）
+_FOUND_KEYS = ("found", "发现", "是否发现", "是否存在", "is_found", "exists")
+# value 键候选（按优先级，兼容 AI 中英文键名）
+_VALUE_KEYS = ("value", "原始值", "值", "内容", "result")
+
+
 def _normalize_entry(raw) -> dict:
     """将单个字段的 AI 返回值归一为 {"found": bool, "value": str|None}。
 
-    覆盖四种形态：
-    - dict 含 found：取 found（稳健解析）/ value
-    - dict 无 found：用 value 推断 found（非空 → True）
+    兼容 AI 多种返回形态：
+    - dict 含 found 标志键（found/发现/是否存在…）：取 found（稳健解析）/ value
+    - dict 无 found 标志但有 value 键（value/原始值/值…）：用 value 推断 found
+    - dict 既无 found 也无 value（自由嵌套）：取任意非空子值作 value，found=True
     - 非 dict 值：转 str 并据此推断 found
     - None / 空串：found=False, value=None
     """
     if isinstance(raw, dict):
-        if "found" in raw:
-            return {"found": _to_bool(raw.get("found")), "value": _normalize_value(raw.get("value"))}
-        val = _normalize_value(raw.get("value"))
-        return {"found": val is not None, "value": val}
+        found_key = next((k for k in _FOUND_KEYS if k in raw), None)
+        value_key = next((k for k in _VALUE_KEYS if k in raw), None)
+        if found_key is not None:
+            return {
+                "found": _to_bool(raw[found_key]),
+                "value": _normalize_value(raw[value_key]) if value_key else None,
+            }
+        if value_key is not None:
+            val = _normalize_value(raw[value_key])
+            return {"found": val is not None, "value": val}
+        # dict 既无 found 也无 value：自由嵌套，取任意非空子值兜底
+        for v in raw.values():
+            if v is not None and str(v).strip() != "":
+                return {"found": True, "value": str(v)}
+        return {"found": False, "value": None}
     if raw is None:
         return {"found": False, "value": None}
     val = _normalize_value(raw)

@@ -8,7 +8,7 @@
 - 后端：Python FastAPI（入口 backend/main.py，端口 8000）
 - 前端：Vue3 + Element Plus + Vite（入口 frontend/src/App.vue）
 - 文档解析：python-docx（.docx）/ openpyxl（.xlsx）/ xlrd（.xls）/ pdfplumber（.pdf）/ chardet（编码检测）；.doc 主路径 antiword（外部二进制），纯标准库启发式作注释备选
-- AI：OpenAI 兼容接口（config.py 用环境变量 AI_API_KEY/AI_BASE_URL/AI_MODEL，默认 gpt-5）
+- AI：OpenAI 兼容接口（config.py 内置凭证：AI_API_KEY/AI_BASE_URL=https://api.xiaomimimo.com/v1/AI_MODEL=mimo-v2.5/AI_TIMEOUT=60/AI_MAX_RETRIES=3；亦可被环境变量覆盖，默认 gpt-5）
 - 存储：内存 + JSON（rules.json 驱动审核规则）
 
 ## 运行环境（关键）
@@ -67,11 +67,14 @@
   - parse_directory（os.walk+relpath 正斜杠+~$过滤+sort）✅
   - 4_parse 专步接入 test_pipeline + 端到端验证 ✅（BM 18文件/S 10文件/~$泄漏0）
 - 8000 端口冲突：被两个顽固旧进程占用（PID 33028/43912），需管理员权限杀，验证用 8001 绕开。
+- ai_extractor 第一阶段 AI 提取 ✅（2026-07-06，详见当日日志）：_get_client 懒加载单例 + extract_fields（拼文档→truncate 8000→mimo-v2.5 调用→重试3次→失败降级全 not found 不抛异常）+ _normalize_extracted/_normalize_entry/_normalize_value/_to_bool 强制契约 {字段:{found,value}}。关键坑：mimo-v2.5 会返回中文键名"发现/原始值"，system_msg 显式禁止 + _FOUND_KEYS/_VALUE_KEYS 候选列表兼容，避免误判全 not found。
+- rule_prescreener 规则预判 ✅（2026-07-06）：prescreen 精确键名匹配 required_fields，按 extracted[f].found 判定 found/missing，额外字段归 extra_fields。不做同义词（留第二阶段）。
+- 端到端验证 ✅：test_BM.zip 10 项 reason 从"extract_fields 尚未实现"推进为"make_decision 尚未实现"；test_S.zip 6 项通过；错 key 异常路径 10 项 pass=None 走占位不崩。
 
-**doc_parser 全部 10 步完成 ✅**。下一步：ai_extractor（第一阶段 AI 信息提取）。
+**Day3-4 完成 ✅**（ai_extractor + rule_prescreener 均已实现并通过端到端验证）。下一步 Day4-5：ai_decision.make_decision（第二阶段 AI 审核：同义词+语义判断+PASS/FAIL）+ report_builder（报告生成）。
 
 其余待实现（均 raise NotImplementedError）：
-- ai_extractor / rule_prescreener / ai_decision / report_builder
+- ai_decision / report_builder
 - 前端 4 组件：UploadZone / ReviewResult / CheckItemCard / CoverageTable（占位 stub）
 
 ## 测试材料
@@ -80,5 +83,5 @@
 - test_BM.zip / test_S.zip（根目录）；uploads/ 有历史记录；outputs/ 空
 
 ## 开发计划（计划书.md）
-6-8 天单人。当前进度：Day2-3 末（脚手架 + 文件处理/域识别 + 文档解析器 doc_parser 全 10 步均已完成并通过验证）。下一步 Day3-4：ai_extractor（第一阶段 AI 提取）+ rule_prescreener（规则预判），两者当前均为 raise NotImplementedError stub；ai_decision / report_builder / 前端 4 组件亦为 stub。orchestrator.run() 已用 try/except NotImplementedError 搭好占位通路，填入实现即自动生效。
+6-8 天单人。当前进度：Day3-4 完成（脚手架 + 文件处理/域识别 + doc_parser 全 10 步 + ai_extractor 第一阶段 AI 提取 + rule_prescreener 规则预判 均已完成并通过端到端验证）。下一步 Day4-5：ai_decision（第二阶段 AI 审核：同义词识别+语义判断+PASS/FAIL+reason+suggestions）+ report_builder（报告生成），两者当前仍为 raise NotImplementedError stub。Day5-6（前端4组件）/ Day6-7（联调）亦 stub。orchestrator.run() 已用 try/except NotImplementedError 搭好占位通路，填入实现即自动生效。
 验收：BM/S 各跑通完整审核闭环；同义表达正确识别；全程无人参与。
