@@ -19,7 +19,7 @@
 - **主路径 = antiword**：提取 OLE 文本流，跳过图片/对象二进制流，输出干净 UTF-8（图片标 [pic]，不做 OCR）。实测 4.1.doc 8.4MB：纯代码 758997 字符/可读18% → antiword 19953 字符/可读85%/标点比0.0315。彻底消除大文件伪汉字噪声。
 - **备选（注释保留）= 纯标准库启发式**：UTF-16LE 解码 + CJK 段提取 + Word 域代码过滤（FIELD_RE 含 TOC/HYPERLINK/DOCPROPERTY 等 + SWITCH_RE + BOOKMARK_RE）。零依赖跨平台，但大文件噪声爆炸。不作自动回退，antiword 失败返 None；启用方法：取消注释。
 - 三方案质量排序：win32com > antiword > 纯代码。win32com 质量最高但强机器依赖（需 Word + CoInitialize），未采用。
-- 迁移状态：**方案已定，代码未改**（_parse_doc 仍为纯标准库启发式，L98-153）。
+- 迁移状态：**已完成 ✅**（2026-07-06 执行）。_parse_doc 已改为 antiword 主路径，原纯标准库启发式 # 注释保留。已知局限：5.1 应急演练报告.doc（OpenAPI 材料）OLE2 缺 1Table 流，antiword 不认返 None（按设计无回退）；该文件仅在 OpenAPI 测试材料中，不影响 BM/S 实际审核。
 
 ## doc_parser 接口契约（backend/pipeline/doc_parser.py）
 - `parse_file(file_path) -> {"file_name","path","content"} | None`；解析失败返回 None。
