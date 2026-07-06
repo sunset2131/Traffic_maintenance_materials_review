@@ -80,5 +80,5 @@
 - test_BM.zip / test_S.zip（根目录）；uploads/ 有历史记录；outputs/ 空
 
 ## 开发计划（计划书.md）
-6-8 天单人。当前约 Day1-2 末（doc_parser 完成，ai_extractor 待做）。
+6-8 天单人。当前进度：Day2-3 末（脚手架 + 文件处理/域识别 + 文档解析器 doc_parser 全 10 步均已完成并通过验证）。下一步 Day3-4：ai_extractor（第一阶段 AI 提取）+ rule_prescreener（规则预判），两者当前均为 raise NotImplementedError stub；ai_decision / report_builder / 前端 4 组件亦为 stub。orchestrator.run() 已用 try/except NotImplementedError 搭好占位通路，填入实现即自动生效。
 验收：BM/S 各跑通完整审核闭环；同义表达正确识别；全程无人参与。

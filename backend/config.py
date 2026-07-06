@@ -14,9 +14,9 @@ UPLOAD_DIR = BASE_DIR / "uploads"
 OUTPUT_DIR = BASE_DIR / "outputs"
 
 # --- AI 服务配置（OpenAI 兼容接口）---
-AI_API_KEY = os.environ.get("AI_API_KEY", "sk-your-api-key-here")
-AI_BASE_URL = os.environ.get("AI_BASE_URL", "https://api.openai.com/v1")
-AI_MODEL = os.environ.get("AI_MODEL", "gpt-5")
+AI_API_KEY = os.environ.get("AI_API_KEY", "sk-cc4ypv7z6mt26zfnpxtm2hsdna5zxqqepr915z2otaw4qnon")
+AI_BASE_URL = os.environ.get("AI_BASE_URL", "https://api.xiaomimimo.com/v1")
+AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "60"))        # 请求超时（秒）
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
 

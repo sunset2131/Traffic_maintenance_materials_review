@@ -3,9 +3,29 @@
 调用 LLM 从材料文本中提取结构化字段信息，仅提取不做判断。
 """
 import json
+import logging
 import re
 
-from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, AI_MAX_RETRIES
+from openai import OpenAI
+
+from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, AI_MAX_RETRIES, MAX_TEXT_LENGTH
+from utils.text_utils import truncate_text
+
+logger = logging.getLogger(__name__)
+
+_client = None
+
+
+def _get_client() -> OpenAI:
+    """OpenAI 客户端懒加载单例：构造时不校验 key，调用时才校验，故懒加载安全。"""
+    global _client
+    if _client is None:
+        _client = OpenAI(
+            api_key=AI_API_KEY,
+            base_url=AI_BASE_URL,
+            timeout=AI_TIMEOUT,
+        )
+    return _client
 
 
 def extract_fields(check_item: dict, docs: list[dict]) -> dict:
@@ -22,8 +42,106 @@ def extract_fields(check_item: dict, docs: list[dict]) -> dict:
             ...
         }
     """
-    # TODO: Day 3-4 实现
-    raise NotImplementedError("extract_fields 尚未实现")
+    required_fields = check_item.get("required_fields", [])
+
+    # docs 为空：直接降级，不调 AI（让 prescreen 判全 missing）
+    if not docs:
+        return {f: {"found": False, "value": None} for f in required_fields}
+
+    # 拼接全部文档（与 orchestrator 4d 的 evidence 拼法保持一致）
+    joined = "\n\n".join(f"--- {d['file_name']} ---\n{d['content']}" for d in docs)
+    text, _was_truncated = truncate_text(joined, MAX_TEXT_LENGTH)
+
+    prompt = check_item.get("extract_prompt", "")
+    system_msg = "你是交维材料信息提取助手。严格使用提示词中列出的字段名作为 JSON 的键，只返回 JSON，不要解释。"
+    user_msg = prompt + "\n\n材料内容：\n" + text
+
+    client = _get_client()
+    last_raw = ""
+    for attempt in range(AI_MAX_RETRIES):
+        try:
+            kwargs = {
+                "model": AI_MODEL,
+                "messages": [
+                    {"role": "system", "content": system_msg},
+                    {"role": "user", "content": user_msg},
+                ],
+                "temperature": 0,
+            }
+            # response_format 部分兼容接口不支持，先尝试带，失败则降级去掉该参数
+            try:
+                resp = client.chat.completions.create(
+                    response_format={"type": "json_object"}, **kwargs
+                )
+            except Exception:
+                resp = client.chat.completions.create(**kwargs)
+            last_raw = resp.choices[0].message.content or ""
+        except Exception as e:
+            logger.warning(f"AI 调用失败 (attempt {attempt + 1}/{AI_MAX_RETRIES}): {e}")
+            last_raw = ""
+
+        parsed = _parse_ai_json(last_raw)
+        if parsed:
+            return _normalize_extracted(parsed, required_fields)
+
+    # 重试耗尽：降级返回全 not found，不抛异常，保证管道继续
+    logger.error(f"extract_fields 重试耗尽，降级全 not found: {check_item.get('name')}")
+    return {f: {"found": False, "value": None} for f in required_fields}
+
+
+def _to_bool(v) -> bool:
+    """稳健解析 found 标志：bool 原样；字符串 'true'/'false'（不区分大小写）按字面意；其他走 truthy。"""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1", "yes", "y", "t")
+    return bool(v)
+
+
+def _normalize_value(v) -> str | None:
+    """将任意值归一为 str 或 None：None / 空白串 → None；str 原样；其他转 str。"""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v if v.strip() != "" else None
+    return str(v)
+
+
+def _normalize_entry(raw) -> dict:
+    """将单个字段的 AI 返回值归一为 {"found": bool, "value": str|None}。
+
+    覆盖四种形态：
+    - dict 含 found：取 found（稳健解析）/ value
+    - dict 无 found：用 value 推断 found（非空 → True）
+    - 非 dict 值：转 str 并据此推断 found
+    - None / 空串：found=False, value=None
+    """
+    if isinstance(raw, dict):
+        if "found" in raw:
+            return {"found": _to_bool(raw.get("found")), "value": _normalize_value(raw.get("value"))}
+        val = _normalize_value(raw.get("value"))
+        return {"found": val is not None, "value": val}
+    if raw is None:
+        return {"found": False, "value": None}
+    val = _normalize_value(raw)
+    return {"found": val is not None, "value": val}
+
+
+def _normalize_extracted(parsed: dict, required_fields: list[str]) -> dict:
+    """
+    将 AI 返回的不稳定 JSON 结构规范化为统一契约：
+        {"字段名": {"found": bool, "value": str|None}, ...}
+
+    - 每个 required_field 都生成条目（缺失 → found=False）。
+    - AI 额外发现的字段（不在 required 里）也以同结构保留，供 prescreen 的 extra_fields。
+    """
+    result = {}
+    for f in required_fields:
+        result[f] = _normalize_entry(parsed.get(f))
+    for k, v in parsed.items():
+        if k not in result:
+            result[k] = _normalize_entry(v)
+    return result
 
 
 def _parse_ai_json(raw: str) -> dict:
