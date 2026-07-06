@@ -14,6 +14,7 @@ from pipeline.orchestrator import run as run_pipeline
 from pipeline.orchestrator import load_rules, match_check_items
 from pipeline.archive_handler import extract_and_filter
 from pipeline.domain_detector import detect_domain
+from pipeline.doc_parser import parse_directory
 
 # 日志配置
 logging.basicConfig(
@@ -140,7 +141,8 @@ async def test_pipeline(file: UploadFile = File(...)):
     - Step 1: ZIP 解压 + 临时文件过滤
     - Step 2: BM/S 域识别 + 目录名标准化
     - Step 3: 规则匹配（rules.json）
-    - Step 4-7: 文档解析 / AI 提取 / 规则预判 / AI 决策 / 报告 → 待实现
+    - Step 4: 文档解析（parse_directory，六格式）
+    - Step 5: 完整管道（AI 提取 / 规则预判 / AI 决策 / 报告 → 待实现）
     """
     if not file.filename or not file.filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="仅支持 .zip 格式的压缩包")
@@ -213,7 +215,38 @@ async def test_pipeline(file: UploadFile = File(...)):
         steps["3_rules"] = {"status": "error", "detail": str(e)}
         return {"test": "pipeline", "steps": steps, "summary": "规则匹配失败，管道中止"}
 
-    # ---- Step 4-7: 完整管道（含占位模块） ----
+    # ---- Step 4: 文档解析（parse_directory 独立验证，不依赖下游 stub）----
+    try:
+        parse_results = []
+        total_files_parsed = 0
+        for item in items:
+            check_dir_path = item["dir"]["path"]
+            docs = parse_directory(check_dir_path)
+            files_info = [
+                {
+                    "file_name": d["file_name"],
+                    "path": d["path"],
+                    "len": len(d["content"]),
+                }
+                for d in docs
+            ]
+            parse_results.append({
+                "item_name": item["rule"]["name"],
+                "dir_path": check_dir_path,
+                "file_count": len(docs),
+                "files": files_info,
+            })
+            total_files_parsed += len(docs)
+        steps["4_parse"] = {
+            "status": "ok",
+            "total_items": len(items),
+            "total_files_parsed": total_files_parsed,
+            "items": parse_results,
+        }
+    except Exception as e:
+        steps["4_parse"] = {"status": "error", "detail": str(e)}
+
+    # ---- Step 5: 完整管道（含占位模块） ----
     try:
         report = run_pipeline(zip_bytes)
         # 判断各模块是否已实现
@@ -225,13 +258,13 @@ async def test_pipeline(file: UploadFile = File(...)):
             else:
                 module_status[decision.get("item_name", "?")] = "implemented"
 
-        steps["4_pipeline"] = {
+        steps["5_pipeline"] = {
             "status": "ok",
             "module_status": module_status,
             "report": report,
         }
     except Exception as e:
-        steps["4_pipeline"] = {"status": "error", "detail": str(e)}
+        steps["5_pipeline"] = {"status": "error", "detail": str(e)}
 
     # ---- 汇总 ----
     implemented = sum(1 for s in steps.values() if s["status"] == "ok")

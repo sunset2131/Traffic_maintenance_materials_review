@@ -108,10 +108,12 @@ def _parse_doc(file_path: str) -> str:
     # 书签 _Toc123456
     BOOKMARK_RE = re.compile(r"_Toc\d+")
     # 域代码行：行首关键字 + 空白或行尾（$ 兜底单独成行的关键字残片）
+    # 含文档属性/变量/日期域：DOCPROPERTY/DOCVARIABLE/PRINTDATE/SAVEDATE/CREATEDATE/MODDATE
     FIELD_RE = re.compile(
         r"^(TOC|HYPERLINK|PAGEREF|MERGEFIELD|EMBED|SYMBOL|INCLUDEPICTURE|"
         r"INCLUDETEXT|NOTEREF|STYLEREF|AUTOTEXT|BARCODE|REF|SET|ASK|XE|TA|"
-        r"TC|RD|EQ|SEQ|LINK|IMPORT|PRIVATE)(\s|$)"
+        r"TC|RD|EQ|SEQ|LINK|IMPORT|PRIVATE|DOCPROPERTY|DOCVARIABLE|"
+        r"PRINTDATE|SAVEDATE|CREATEDATE|MODDATE)(\s|$)"
     )
     # 域代码开关行：行首 \字母（如 \o \h \z \u \* \#）
     SWITCH_RE = re.compile(r"^\\[a-zA-Z*#]")
