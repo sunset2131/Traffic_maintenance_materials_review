@@ -70,6 +70,8 @@
 - ai_extractor 第一阶段 AI 提取 ✅（2026-07-06，详见当日日志）：_get_client 懒加载单例 + extract_fields（拼文档→truncate 8000→mimo-v2.5 调用→重试3次→失败降级全 not found 不抛异常）+ _normalize_extracted/_normalize_entry/_normalize_value/_to_bool 强制契约 {字段:{found,value}}。关键坑：mimo-v2.5 会返回中文键名"发现/原始值"，system_msg 显式禁止 + _FOUND_KEYS/_VALUE_KEYS 候选列表兼容，避免误判全 not found。
 - rule_prescreener 规则预判 ✅（2026-07-06）：prescreen 精确键名匹配 required_fields，按 extracted[f].found 判定 found/missing，额外字段归 extra_fields。不做同义词（留第二阶段）。
 - 端到端验证 ✅：test_BM.zip 10 项 reason 从"extract_fields 尚未实现"推进为"make_decision 尚未实现"；test_S.zip 6 项通过；错 key 异常路径 10 项 pass=None 走占位不崩。
+- orchestrator 占位回填 ✅（2026-07-06）：make_decision stub 抛 NotImplementedError 时，except 占位 dict 现回填 fields=extracted、missing_fields=prescreen_result.missing_fields、新增 prescreen 键，使一阶段提取结果可通过 /api/test/raw 与 /api/test/pipeline Step5 直接查看。try 前预初始化 extracted={}/prescreen_result={} 防早期异常未定义。make_decision 实现后此分支不再走到，prescreen 调试键自然消失。
+- 已知问题（待 Day4-5 ai_decision 解决）：AI 偶尔用带括号扩展字段名（如"联系人（包括姓名、联系方式等）"）而非 rules.json 精确字段名（"联系人"），导致 prescreen 误判 missing 但 extra_fields 里其实 found=True。test_BM 10 项中 [1]统一服务台/[9]资源容量管理/[10]后台账号管理 均命中此现象。属同义词/语义匹配范畴，第二阶段 make_decision 需把 extra 匹配回 required。
 
 **Day3-4 完成 ✅**（ai_extractor + rule_prescreener 均已实现并通过端到端验证）。下一步 Day4-5：ai_decision.make_decision（第二阶段 AI 审核：同义词+语义判断+PASS/FAIL）+ report_builder（报告生成）。
 

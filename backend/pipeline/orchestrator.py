@@ -96,6 +96,10 @@ def run(zip_bytes: bytes) -> dict:
         rule = item["rule"]
         check_dir = item["dir"]
 
+        # 预初始化，便于 except 占位时回填（Day4-5 make_decision 实现后此分支不再走到）
+        extracted = {}
+        prescreen_result = {}
+
         try:
             # 4a. 文档解析
             docs = parse_directory(check_dir["path"])
@@ -121,13 +125,15 @@ def run(zip_bytes: bytes) -> dict:
         except NotImplementedError as e:
             logger.warning(f"检查项 '{rule.get('name')}' 模块尚未实现: {e}")
             # 占位结果，后续模块实现后自动生效
+            # 一阶段提取与规则预判已跑出，回填便于查看（make_decision 实现后此分支不再走到）
             decisions.append({
                 "item_name": rule.get("name", "未知"),
                 "pass": None,
                 "reason": f"模块尚未实现: {e}",
-                "missing_fields": [],
+                "missing_fields": prescreen_result.get("missing_fields", []),
                 "suggestions": [],
-                "fields": {},
+                "fields": extracted,
+                "prescreen": prescreen_result,
             })
 
     # 5. 材料覆盖分析
