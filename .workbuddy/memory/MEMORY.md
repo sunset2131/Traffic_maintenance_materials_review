@@ -67,11 +67,12 @@
   - parse_directory（os.walk+relpath 正斜杠+~$过滤+sort）✅
   - 4_parse 专步接入 test_pipeline + 端到端验证 ✅（BM 18文件/S 10文件/~$泄漏0）
 - 8000 端口冲突：被两个顽固旧进程占用（PID 33028/43912），需管理员权限杀，验证用 8001 绕开。
-- ai_extractor 第一阶段 AI 提取 ✅（2026-07-06，详见当日日志）：_get_client 懒加载单例 + extract_fields（拼文档→truncate 8000→mimo-v2.5 调用→重试3次→失败降级全 not found 不抛异常）+ _normalize_extracted/_normalize_entry/_normalize_value/_to_bool 强制契约 {字段:{found,value}}。关键坑：mimo-v2.5 会返回中文键名"发现/原始值"，system_msg 显式禁止 + _FOUND_KEYS/_VALUE_KEYS 候选列表兼容，避免误判全 not found。
+- ai_extractor 第一阶段 AI 提取（证据驱动 v0.2）✅（2026-07-06，详见当日日志）：_get_client 懒加载单例 + extract_fields（拼文档→truncate 8000→mimo-v2.5 调用→重试3次→失败降级全 not found 不抛异常）。v0.2 升级（提示词优化方案落地）：COMMON_PROMPT 常量（信息识别/内容优先/多位置归并/真实性 4 原则 + 联系人/接口/架构/运维文档/业务连续性 5 项专项识别增强）+ build_field_prompt(required_fields, synonyms) 动态生成字段提示（配置驱动，rules.json 不再维护 extract_prompt）+ 输出契约扩展 {found,value,source,evidence,confidence}（found/value 必填兼容 prescreen，source/evidence/confidence 可选供 make_decision 解释）+ _normalize_entry/_pick 兼容中英文键名（_FOUND_KEYS/_VALUE_KEYS/_SOURCE_KEYS/_EVIDENCE_KEYS/_CONFIDENCE_KEYS）+ _empty_entry。extract_fields 接受 synonyms 参数。
 - rule_prescreener 规则预判 ✅（2026-07-06）：prescreen 精确键名匹配 required_fields，按 extracted[f].found 判定 found/missing，额外字段归 extra_fields。不做同义词（留第二阶段）。
 - 端到端验证 ✅：test_BM.zip 10 项 reason 从"extract_fields 尚未实现"推进为"make_decision 尚未实现"；test_S.zip 6 项通过；错 key 异常路径 10 项 pass=None 走占位不崩。
 - orchestrator 占位回填 ✅（2026-07-06）：make_decision stub 抛 NotImplementedError 时，except 占位 dict 现回填 fields=extracted、missing_fields=prescreen_result.missing_fields、新增 prescreen 键，使一阶段提取结果可通过 /api/test/raw 与 /api/test/pipeline Step5 直接查看。try 前预初始化 extracted={}/prescreen_result={} 防早期异常未定义。make_decision 实现后此分支不再走到，prescreen 调试键自然消失。
-- 已知问题（待 Day4-5 ai_decision 解决）：AI 偶尔用带括号扩展字段名（如"联系人（包括姓名、联系方式等）"）而非 rules.json 精确字段名（"联系人"），导致 prescreen 误判 missing 但 extra_fields 里其实 found=True。test_BM 10 项中 [1]统一服务台/[9]资源容量管理/[10]后台账号管理 均命中此现象。属同义词/语义匹配范畴，第二阶段 make_decision 需把 extra 匹配回 required。
+- 字段名漂移问题 ✅ 已解决（v0.2 配置驱动 + 统一提示词）：v0.1 时 AI 偶尔用带括号扩展字段名（如"联系人（包括姓名、联系方式等）"）而非 rules.json 精确字段名，导致 prescreen 误判 missing 但 extra_fields found=True。v0.2 移除 extract_prompt、改 COMMON_PROMPT 显式要求"JSON 键名必须使用字段名本身不带括号"+ build_field_prompt 统一生成字段列表，test_BM 重跑 10 项 extra 全部为空，[1]/[9]/[10] 三项 found 数从 14/3/3 提升至 17/3/3，漂移彻底消除。
+- 占位符误判修复 ✅（v0.2.1，2026-07-06）：v0.2 首跑发现 AI 把模板占位文本（如"姓名/电话/Email"）当 value 误判 found=true。根因：1.1 系统相关联系人.xls 是未填写模板（表头+1 行数据，数据行全是"姓名/电话/Email"格式占位）。修复：强化 COMMON_PROMPT 内容优先原则（加"姓名/电话/Email"/"XXX"/"待填写"占位反例）+ 真实性原则（明确格式说明型占位/模板未填写行/占位符三类场景必须 found=false，真实内容须具体人名+真实联系方式）。test_BM 重跑：[1]统一服务台 9 个联系人字段从误判 found=true 全部修正为 found=false（正确识别模板未填），接口字段（真实数据）仍 found=true；总计 found 40→29（去除 9 误判+1 方法名，正确性提升非倒退）；[6]安全加固安全负责人被正确识别 found=true。
 
 **Day3-4 完成 ✅**（ai_extractor + rule_prescreener 均已实现并通过端到端验证）。下一步 Day4-5：ai_decision.make_decision（第二阶段 AI 审核：同义词+语义判断+PASS/FAIL）+ report_builder（报告生成）。
 

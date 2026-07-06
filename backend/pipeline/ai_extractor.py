@@ -1,6 +1,14 @@
 """
-第一阶段：AI 信息提取
-调用 LLM 从材料文本中提取结构化字段信息，仅提取不做判断。
+第一阶段：AI 信息提取（证据驱动 v0.2）
+调用 LLM 按"证据识别"原则从材料文本中提取结构化字段信息，仅提取不做判断。
+
+设计要点（提示词优化方案落地）：
+- 统一提示词框架：COMMON_PROMPT（证据驱动原则 + 专项识别增强）+ build_field_prompt
+  （按 required_fields + global_synonyms 动态生成字段列表）。
+- 配置驱动：rules.json 仅维护 name / domains / required_fields / global_synonyms，
+  不再维护 extract_prompt；新增审核项只改 JSON，不改代码、不改 prompt。
+- 输出标准化：{found, value, source, evidence, confidence}，支持可解释性与来源追溯；
+  found/value 必填保持，source/evidence/confidence 可选，prescreen 仅读 found 不受影响。
 """
 import json
 import logging
@@ -16,6 +24,85 @@ logger = logging.getLogger(__name__)
 _client = None
 
 
+# ===== 统一提示词框架 =====
+
+COMMON_PROMPT = """你是交维材料 AI 审核引擎的信息提取模块。请按"证据驱动"原则从材料中提取字段信息。
+
+【信息识别原则】
+1. 不要求字段名称完全一致。允许同义词、近义词、缩写、行业惯用叫法。
+2. 信息可能出现于：Word 正文、Excel 表格、PDF 文字、图片说明、图标题、页眉页脚、备注栏、附件引用。
+3. 即使未出现标准字段名称，只要材料中存在能够证明该信息存在的内容，即判定为"发现"。
+4. 附件引用也算（如出现《XXX运维手册》即视为维护手册存在）。
+
+【内容优先原则】
+提取实际业务内容，不要只返回字段标题或格式占位符。
+- 错误：联系人 = "联系人"（字段标题）
+- 错误：联系人 = "姓名/电话/Email"（格式占位，非真实数据）
+- 错误：联系人 = "XXX" / "待填写" / "示例：张三"（模板占位）
+- 正确：联系人 = "张三 13812345678 zhangsan@xx.com"
+
+【多位置归并原则】
+同一字段信息分散在多位置时，自动归并整理后输出。
+- 如姓名在联系人表、电话在通讯录，应组合输出"张三 138xxxx8888"。
+
+【真实性原则 — 关键】
+仅出现字段标题或格式占位而无实际业务内容，必须判定为未发现（found=false）。典型占位场景：
+- 字段标题后为空（如"联系人："后面无内容）
+- 格式说明型占位：值是"姓名/电话/Email"、"姓名/手机号/邮箱"、"姓名/工号/联系方式"等格式提示文本，而非真实姓名电话
+- 模板未填写：表格数据行整行都是"姓名/电话/Email"等占位文本，说明模板未填真实数据
+- 占位符："XXX"、"待填写"、"TBD"、"示例"、"略"等
+真实内容示例：联系人="张三 13812345678 zhangsan@xx.com"（具体的人名 + 真实联系方式）
+若无法区分是真实内容还是占位，confidence 标 low 并在 evidence 写明疑点。
+
+【专项识别增强】
+- 联系人/接口人/负责人类：识别"角色+联系方式"（手机/固话/邮箱/企业微信/QQ/钉钉），
+  角色含运维负责人/技术负责人/值班人员/开发主管/需求主管/系统管理员等。
+- 接口信息类：识别 REST/SOAP/WebService/OpenAPI/RPC/MQ/Kafka/FTP/SFTP/ETL，
+  以及 http/https/ws URL、GET/POST 等请求方式；有调用示例即视为发现。
+- 系统架构类：架构图/部署图/拓扑图/微服务架构/K8s 部署图/主备架构/容灾架构/数据流向图，
+  仅有图标题也视为发现。
+- 运维文档类：运维/维护/操作/部署/安装/故障处理/应急/巡检手册，文件名引用即视为存在。
+- 业务连续性类：备份策略（全量/增量/差异/热备/冷备/主从同步/RPO/备份周期）、
+  演练方案（应急/容灾/主备切换/高可用演练）、演练报告（演练记录/截图/总结/结果）。
+
+【输出要求】
+严格使用下方"待提取字段"列表中的字段名作为 JSON 的键（不要带括号说明，不要扩展字段名）。
+每个字段的值必须是固定结构：
+{
+  "found": true/false,
+  "value": "提取到的实际内容，未发现时为空字符串",
+  "source": "来源文件名（如 系统相关联系人.xls），未发现时为空字符串",
+  "evidence": "材料中证明该信息存在的原始证据片段，未发现时为空字符串",
+  "confidence": "high/medium/low，表示提取置信度，未发现时为 low"
+}
+不要使用其他键名（如"发现""原始值"等中文键），不要嵌套子对象。
+只返回 JSON 对象，不要解释。
+"""
+
+
+def build_field_prompt(required_fields: list[str], synonyms: dict) -> str:
+    """根据 required_fields + global_synonyms 动态生成字段提取提示。
+
+    输出形如：
+        【待提取字段】（括号内为同义词/近义词，AI 应识别这些及其他等价表达；
+        JSON 键名必须使用字段名本身，不带括号）
+        - 联系人（运维联系人/维护负责人/技术负责人/...）
+        - 系统开发厂家（软件开发单位/研发厂商/...）
+        - ...
+    """
+    lines = [
+        "\n【待提取字段】（括号内为同义词/近义词，AI 应识别这些及其他等价表达；"
+        "JSON 键名必须使用字段名本身，不带括号）"
+    ]
+    for f in required_fields:
+        syns = synonyms.get(f, [])
+        if syns:
+            lines.append(f"- {f}（{'/'.join(syns)}）")
+        else:
+            lines.append(f"- {f}")
+    return "\n".join(lines)
+
+
 def _get_client() -> OpenAI:
     """OpenAI 客户端懒加载单例：构造时不校验 key，调用时才校验，故懒加载安全。"""
     global _client
@@ -28,17 +115,24 @@ def _get_client() -> OpenAI:
     return _client
 
 
-def extract_fields(check_item: dict, docs: list[dict]) -> dict:
+def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = None) -> dict:
     """
-    将检查项的全部材料文本发送给 AI，提取指定字段信息。
+    将检查项的全部材料文本发送给 AI，按证据驱动原则提取指定字段信息。
 
     Args:
-        check_item: rules.json 中该检查项的配置（含 extract_prompt、required_fields 等）
+        check_item: rules.json 中该检查项的配置（含 name、required_fields）
         docs: 该检查项目录下全部文档的解析结果列表
+        synonyms: global_synonyms（字段→同义词列表），用于动态生成字段提示；为 None 时按无同义词处理
 
     Returns:
         {
-            "字段名": {"found": True/False, "value": "原始值" or None},
+            "字段名": {
+                "found": bool,
+                "value": str|None,
+                "source": str|None,
+                "evidence": str|None,
+                "confidence": str|None
+            },
             ...
         }
     """
@@ -46,22 +140,14 @@ def extract_fields(check_item: dict, docs: list[dict]) -> dict:
 
     # docs 为空：直接降级，不调 AI（让 prescreen 判全 missing）
     if not docs:
-        return {f: {"found": False, "value": None} for f in required_fields}
+        return {f: _empty_entry() for f in required_fields}
 
     # 拼接全部文档（与 orchestrator 4d 的 evidence 拼法保持一致）
     joined = "\n\n".join(f"--- {d['file_name']} ---\n{d['content']}" for d in docs)
     text, _was_truncated = truncate_text(joined, MAX_TEXT_LENGTH)
 
-    prompt = check_item.get("extract_prompt", "")
-    system_msg = (
-        "你是交维材料信息提取助手。"
-        "严格使用提示词中列出的字段名作为 JSON 的键。"
-        "每个字段的值必须是固定结构：{\"found\": true/false, \"value\": \"原始值或空字符串\"}。"
-        "found 表示是否在材料中找到该字段，value 为提取到的原始内容（未找到时为空字符串）。"
-        "不要使用其他键名（如\"发现\"\"原始值\"等中文键），不要嵌套子对象。"
-        "只返回 JSON，不要解释。"
-    )
-    user_msg = prompt + "\n\n材料内容：\n" + text
+    field_prompt = build_field_prompt(required_fields, synonyms or {})
+    user_msg = COMMON_PROMPT + field_prompt + "\n\n【材料内容】\n" + text
 
     client = _get_client()
     last_raw = ""
@@ -70,7 +156,10 @@ def extract_fields(check_item: dict, docs: list[dict]) -> dict:
             kwargs = {
                 "model": AI_MODEL,
                 "messages": [
-                    {"role": "system", "content": system_msg},
+                    {
+                        "role": "system",
+                        "content": "你是交维材料 AI 审核引擎的信息提取模块。严格按用户指令的 JSON 结构返回，只返回 JSON 对象，不要任何解释。",
+                    },
                     {"role": "user", "content": user_msg},
                 ],
                 "temperature": 0,
@@ -93,7 +182,24 @@ def extract_fields(check_item: dict, docs: list[dict]) -> dict:
 
     # 重试耗尽：降级返回全 not found，不抛异常，保证管道继续
     logger.error(f"extract_fields 重试耗尽，降级全 not found: {check_item.get('name')}")
-    return {f: {"found": False, "value": None} for f in required_fields}
+    return {f: _empty_entry() for f in required_fields}
+
+
+def _empty_entry() -> dict:
+    """未发现字段的空条目（统一契约 5 字段）。"""
+    return {"found": False, "value": None, "source": None, "evidence": None, "confidence": None}
+
+
+# found 标志键候选（按优先级，兼容 AI 中英文键名）
+_FOUND_KEYS = ("found", "发现", "是否发现", "是否存在", "is_found", "exists")
+# value 键候选（按优先级，兼容 AI 中英文键名）
+_VALUE_KEYS = ("value", "原始值", "值", "内容", "result")
+# source 键候选
+_SOURCE_KEYS = ("source", "来源", "来源文件", "文件", "file")
+# evidence 键候选
+_EVIDENCE_KEYS = ("evidence", "证据", "原始证据", "证据片段", "原文")
+# confidence 键候选
+_CONFIDENCE_KEYS = ("confidence", "置信度", "可信度", "confidence_level")
 
 
 def _to_bool(v) -> bool:
@@ -114,50 +220,76 @@ def _normalize_value(v) -> str | None:
     return str(v)
 
 
-# found 标志键候选（按优先级，兼容 AI 中英文键名）
-_FOUND_KEYS = ("found", "发现", "是否发现", "是否存在", "is_found", "exists")
-# value 键候选（按优先级，兼容 AI 中英文键名）
-_VALUE_KEYS = ("value", "原始值", "值", "内容", "result")
+def _pick(raw: dict, keys: tuple):
+    """从 raw 中按候选键优先级取第一个存在的值（不存在返回 None）。"""
+    for k in keys:
+        if k in raw:
+            return raw[k]
+    return None
 
 
 def _normalize_entry(raw) -> dict:
-    """将单个字段的 AI 返回值归一为 {"found": bool, "value": str|None}。
+    """将单个字段的 AI 返回值归一为统一契约：
+    {"found": bool, "value": str|None, "source": str|None, "evidence": str|None, "confidence": str|None}
 
     兼容 AI 多种返回形态：
-    - dict 含 found 标志键（found/发现/是否存在…）：取 found（稳健解析）/ value
-    - dict 无 found 标志但有 value 键（value/原始值/值…）：用 value 推断 found
-    - dict 既无 found 也无 value（自由嵌套）：取任意非空子值作 value，found=True
+    - dict 含 found 标志键：取 found（稳健解析）/ value / source / evidence / confidence
+    - dict 无 found 标志但有 value 键：用 value 推断 found
+    - dict 既无 found 也无 value（自由嵌套）：取任意非空子值兜底
     - 非 dict 值：转 str 并据此推断 found
-    - None / 空串：found=False, value=None
+    - None / 空串：全空条目
+    兼容旧版仅 {found, value} 结构（source/evidence/confidence 缺省 None）。
     """
     if isinstance(raw, dict):
+        source = _normalize_value(_pick(raw, _SOURCE_KEYS))
+        evidence = _normalize_value(_pick(raw, _EVIDENCE_KEYS))
+        confidence_raw = _pick(raw, _CONFIDENCE_KEYS)
+        confidence = _normalize_value(confidence_raw) if confidence_raw is not None else None
+
         found_key = next((k for k in _FOUND_KEYS if k in raw), None)
         value_key = next((k for k in _VALUE_KEYS if k in raw), None)
         if found_key is not None:
             return {
                 "found": _to_bool(raw[found_key]),
                 "value": _normalize_value(raw[value_key]) if value_key else None,
+                "source": source,
+                "evidence": evidence,
+                "confidence": confidence,
             }
         if value_key is not None:
             val = _normalize_value(raw[value_key])
-            return {"found": val is not None, "value": val}
+            return {
+                "found": val is not None,
+                "value": val,
+                "source": source,
+                "evidence": evidence,
+                "confidence": confidence,
+            }
         # dict 既无 found 也无 value：自由嵌套，取任意非空子值兜底
         for v in raw.values():
             if v is not None and str(v).strip() != "":
-                return {"found": True, "value": str(v)}
-        return {"found": False, "value": None}
+                return {
+                    "found": True,
+                    "value": str(v),
+                    "source": source,
+                    "evidence": evidence,
+                    "confidence": confidence,
+                }
+        return _empty_entry()
     if raw is None:
-        return {"found": False, "value": None}
+        return _empty_entry()
     val = _normalize_value(raw)
-    return {"found": val is not None, "value": val}
+    if val is None:
+        return _empty_entry()
+    return {"found": True, "value": val, "source": None, "evidence": None, "confidence": None}
 
 
 def _normalize_extracted(parsed: dict, required_fields: list[str]) -> dict:
     """
     将 AI 返回的不稳定 JSON 结构规范化为统一契约：
-        {"字段名": {"found": bool, "value": str|None}, ...}
+        {"字段名": {"found": bool, "value": str|None, "source": ..., "evidence": ..., "confidence": ...}, ...}
 
-    - 每个 required_field 都生成条目（缺失 → found=False）。
+    - 每个 required_field 都生成条目（缺失 → 空条目 found=False）。
     - AI 额外发现的字段（不在 required 里）也以同结构保留，供 prescreen 的 extra_fields。
     """
     result = {}

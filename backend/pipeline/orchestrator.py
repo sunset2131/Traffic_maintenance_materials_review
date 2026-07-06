@@ -31,6 +31,14 @@ def load_rules() -> list[dict]:
     return data.get("check_items", [])
 
 
+def load_synonyms() -> dict:
+    """加载 rules.json 的 global_synonyms（字段→同义词列表），供 ai_extractor 动态生成字段提示。"""
+    rules_path = BACKEND_DIR / "rules.json"
+    with open(rules_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data.get("global_synonyms", {})
+
+
 def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) -> list[dict]:
     """
     将解压目录中的检查项目录与 rules.json 中的规则进行匹配。
@@ -85,6 +93,7 @@ def run(zip_bytes: bytes) -> dict:
 
     # 3. 加载规则并匹配
     rules = load_rules()
+    synonyms = load_synonyms()
     items = match_check_items(domain, check_dirs, rules)
     logger.info(f"匹配到 {len(items)} 个检查项")
 
@@ -105,8 +114,8 @@ def run(zip_bytes: bytes) -> dict:
             docs = parse_directory(check_dir["path"])
             all_docs.extend(docs)
 
-            # 4b. 第一阶段 AI：信息提取
-            extracted = extract_fields(rule, docs)
+            # 4b. 第一阶段 AI：信息提取（证据驱动，传 synonyms 动态生成字段提示）
+            extracted = extract_fields(rule, docs, synonyms=synonyms)
 
             # 4c. 规则预判：识别缺失字段
             prescreen_result = prescreen(rule, extracted)
