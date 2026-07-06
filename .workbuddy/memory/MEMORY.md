@@ -62,10 +62,10 @@
 - doc_parser Step5 _parse_xls ✅（2026-07-06）：`import xlrd`（函数内导入）→ open_workbook(path) → 遍历 book.sheets()（idx>0 插 `=== sheet.name ===`）→ range(sheet.nrows) 逐行 row_values(i) → str(cell) if not None else "" → \t 拼行 → join 返回原文。不用 formatting_info（2.0 已移除）。注意 xlrd sheet 用 .name（非 .title）。BM 域 2 个 xls 全验证通过，U+FFFD=0。观察点：xlrd 数字读成 float（1→"1.0"）是标准行为非 bug，MVP 不优化。
 - doc_parser Step6 _parse_pdf ✅（2026-07-06）：`import pdfplumber`（函数内导入）→ `with pdfplumber.open(path) as pdf`（支持 with）→ 遍历 pdf.pages 逐页 `page.extract_text() or ""`（None 兜底""）→ `"\n\n".join(parts)` 页间双换行。实际材料无 pdf，自造最小合法 PDF（单页+两页，纯字节流+正确 xref）验证：单页提取完整、两页页间分隔符正好 `\n\n`、parse_file 异常兜底返回 None。pdfplumber 0.11.10。
 - doc_parser Step7 _parse_doc ✅（2026-07-06）：纯标准库启发式，零依赖跨平台。顶部加 import re。流程：rb 读→`raw.decode('utf-16-le',errors='ignore')`→SEGMENT_RE `[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u0020-\u007e\r\n]+` findall 提取连续段（丢弃 len≤1）→逐行去书签 `_Toc\d+`+过滤域代码行 FIELD_RE（行首关键字+`\s|$`）+开关行 SWITCH_RE（`^\\[a-zA-Z*#]`）→join→`len<20` 返回 None+warning（clean_text(None)→""→parse_file 返回 None，已验证）。**踩坑**：初版 FIELD_RE 用 `(...)\s` 漏过单独成行的关键字残片，改 `(...)(\s|$)` 修复。BM+S域+OpenAPI 共 10 个 .doc 全验证通过（U+FFFD=0/域代码残留0/书签残留0）。**已知局限**：OLE 元数据 UTF-16LE 解码产生"伪汉字"噪声（橢橢/閦誦楻等），纯标准库无法去除，用户已确认可接受。
+- doc_parser Step8 parse_directory ✅（2026-07-06）：os.path.isdir 防御→os.walk 递归→startswith('~$') 双保险过滤 Office 临时文件→逐个 parse_file（None 跳过）→path 相对化 relpath+正斜杠→sort(key=path) 升序保证稳定。parse_file 未动（path 先存绝对路径由 parse_directory 改写，单一职责）。冒烟：BM/1.统一服务台 2文件、S/1.监控服务 1文件，契约校验全绿（正斜杠/无~$泄漏/排序/keys 严格）。~$ 真实过滤验证：S域5.资产配置管理有 ~$8.1磐基化系统交接清单-2024.xlsx，原始3→解析后1，泄漏0。
+- doc_parser Step9 独立验证脚本 ✅（2026-07-06）：一次性脚本写系统 temp，对 BM 域指定检查项调 parse_directory 覆盖六格式（1.统一服务台 xls/xlsx、2.监控服务 docx、7.工程管理 doc、9.资源容量管理 doc、6.安全加固服务 txt）。结果：7 文件、U+FFFD=0、空 content=0、PASS。真实样本覆盖 .doc/.docx/.xls/.xlsx；.txt 真实为空占位→None 符合契约（_parse_txt Step2 自造样本已验证）；.pdf 实际材料无（Step6 自造已验证）。**发现瑕疵**：9.1.doc head 泄漏域代码行 `DOCPROPERTY 客户名称 \* MERGEFORMAT`（FIELD_RE 关键字遗漏 DOCPROPERTY，Step7 残留检查未覆盖），对 AI 审核影响极小，待用户决定是否补。
 
-doc_parser 待实现（按 Day2-3 计划，下一步从 Step 8 开始）：
-- Step8 parse_file 补 path 相对化 + parse_directory（os.walk+~$双保险+排序）
-- Step9 独立验证脚本（系统临时目录，覆盖六格式）
+doc_parser 待实现（按 Day2-3 计划，下一步从 Step 10 开始）：
 - Step10 接入管道 + 给 test_pipeline 加 4_parse 专步 + 验证
 
 其余待实现（均 raise NotImplementedError）：

@@ -258,11 +258,36 @@ def parse_directory(dir_path: str) -> list[dict]:
     """
     递归解析目录下所有支持的文件。
 
+    流程：os.walk 遍历 → 双保险过滤 ~$ 开头的 Office 临时文件
+         （archive_handler 解压时已滤过，此处防直接对未解压目录调用时混入）
+         → 逐个 parse_file → 收集非 None 结果 → path 字段相对化为相对
+         dir_path 的相对路径（统一正斜杠）→ 按 path 排序保证输出稳定可复现。
+
     Args:
-        dir_path: 检查项目录路径
+        dir_path: 检查项目录路径（绝对路径）
 
     Returns:
         [{"file_name": "xxx", "path": "相对路径", "content": "解析后文本"}, ...]
+        按 path 字典序升序排列。目录不存在或无可解析文件时返回空列表。
     """
-    # TODO: Step 8 实现
-    raise NotImplementedError("parse_directory 尚未实现")
+    if not os.path.isdir(dir_path):
+        logger.warning(f"目录不存在或非目录: {dir_path}")
+        return []
+
+    results = []
+    for root, _dirs, files in os.walk(dir_path):
+        for name in files:
+            # 双保险：过滤 Office 临时文件（~$ 开头，如 ~$xxx.docx）
+            if name.startswith("~$"):
+                continue
+            file_path = os.path.join(root, name)
+            doc = parse_file(file_path)
+            if doc is None:
+                continue
+            # path 相对化：相对检查项目录 dir_path，统一正斜杠（跨平台一致）
+            doc["path"] = os.path.relpath(file_path, dir_path).replace("\\", "/")
+            results.append(doc)
+
+    # 按 path 排序，保证输出稳定可复现（同目录多次解析结果一致）
+    results.sort(key=lambda d: d["path"])
+    return results
