@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import zipfile
 
-from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, ZIP_FILENAME_ENCODING
+from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, IGNORE_FILE_SUFFIXES, ZIP_FILENAME_ENCODING
 
 logger = logging.getLogger(__name__)
 
@@ -19,12 +19,18 @@ def _should_ignore(filename: str) -> bool:
 
     过滤规则：
     - 文件名以指定前缀开头（如 ~$、.）
+    - 文件名以指定后缀结尾（如 .tmp）
     - 文件名在系统文件黑名单中（如 Thumbs.db、.DS_Store）
     """
     basename = os.path.basename(filename)
+    lower_basename = basename.lower()
 
     for prefix in IGNORE_FILE_PREFIXES:
         if basename.startswith(prefix):
+            return True
+
+    for suffix in IGNORE_FILE_SUFFIXES:
+        if lower_basename.endswith(suffix.lower()):
             return True
 
     if basename in IGNORE_FILE_NAMES:

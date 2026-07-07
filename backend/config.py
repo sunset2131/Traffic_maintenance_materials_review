@@ -23,6 +23,11 @@ AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败�
 # --- 文本处理 ---
 MAX_TEXT_LENGTH = int(os.environ.get("MAX_TEXT_LENGTH", "8000"))  # 单检查项文本上限（字）
 
+# --- 外部解析工具 ---
+# .doc 旧 Word 格式解析依赖 antiword。为空时自动从 PATH 查找 antiword。
+ANTIWORD_PATH = os.environ.get("ANTIWORD_PATH", "C:\\Program Files\\Git\\mingw64\\bin\\antiword.exe")
+ANTIWORD_MAP = os.environ.get("ANTIWORD_MAP", "UTF-8.txt")
+
 # --- 域识别 ---
 # BM 域特有目录名（标准化后匹配，命中一个即判为 BM 域）
 BM_SIGNATURE_DIRS = [
@@ -33,8 +38,9 @@ BM_SIGNATURE_DIRS = [
 ]
 
 # --- 文件过滤 ---
-# 解压时忽略的文件名前缀/名称
+# 解压时忽略的文件名前缀/后缀/名称
 IGNORE_FILE_PREFIXES = ["~$", "."]
+IGNORE_FILE_SUFFIXES = [".tmp"]
 IGNORE_FILE_NAMES = ["Thumbs.db", ".DS_Store", "desktop.ini"]
 
 # --- ZIP 文件名编码 ---

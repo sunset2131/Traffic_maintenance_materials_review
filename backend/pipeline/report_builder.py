@@ -3,6 +3,37 @@
 汇总全部检查项审核结果 + 材料覆盖分析 → 生成最终审核报告。
 """
 
+import re
+
+
+PASS_THRESHOLD = 80
+
+
+# 计划书定义的 20 类材料覆盖项。第一版采用确定性关键词规则：
+# 文件名/路径优先，正文内容作为补充，避免为覆盖表额外增加 AI 调用成本。
+COVERAGE_RULES = {
+    "干系人联系列表": ["干系人", "联系人", "联系方式", "通讯录", "相关联系人", "联系列表"],
+    "相关管理办法": ["管理办法", "管理制度", "故障管理办法", "上线管理办法", "巡检管理办法", "监控管理办法"],
+    "服务清单": ["服务清单", "服务目录", "服务列表"],
+    "用户操作手册": ["用户手册", "操作手册", "使用手册", "用户操作", "常用操作手册"],
+    "常见问题 FAQ": ["faq", "常见问题", "问题解答", "q&a"],
+    "与其他系统接口资料": ["接口资料", "接口列表", "接口定义", "接口文档", "与其他系统"],
+    "系统监控策略表": ["监控策略", "监控策略表", "监控配置", "告警策略"],
+    "系统拓扑图": ["拓扑图", "部署图", "架构图", "网络拓扑", "业务流程图"],
+    "维护手册": ["维护手册", "运维手册", "系统维护手册", "维护文档"],
+    "系统集成方案": ["系统集成方案", "集成方案", "集成设计"],
+    "系统架构功能介绍": ["架构功能介绍", "系统架构", "功能介绍", "架构介绍"],
+    "系统详细设计书": ["详细设计", "详细设计说明书", "设计说明书"],
+    "日志说明文档": ["日志说明", "应用程序日志", "日志文档", "日志说明文档"],
+    "历史故障处理报告": ["历史故障", "故障记录", "故障处理报告", "故障台账", "历史故障记录"],
+    "应急演练报告": ["应急演练报告", "演练报告", "高可用演练实施报告", "备份恢复演练报告"],
+    "安全检查报告": ["安全检查报告", "安全检查", "安全评估", "安全扫描", "基线检查"],
+    "人员信息列表": ["人员信息", "人员列表", "人员信息列表", "维护人员", "运维人员"],
+    "业务资产清单": ["业务资产", "资产清单", "系统资产", "资产列表", "配置清单"],
+    "性能测试报告": ["性能测试", "压力测试", "容量测试", "负载测试", "压力测试报告"],
+    "后台管理账号": ["后台账号", "后台管理账号", "管理员账号", "系统后台账号", "账号权限"],
+}
+
 
 def build_report(
     domain_info: dict,
@@ -27,8 +58,47 @@ def build_report(
             "summary": { "total": int, "passed": int, "failed": int }
         }
     """
-    # TODO: Day 4-5 实现
-    raise NotImplementedError("build_report 尚未实现")
+    total = len(decisions)
+    passed = sum(1 for d in decisions if d.get("pass") is True)
+    failed = sum(1 for d in decisions if d.get("pass") is False)
+    unknown = total - passed - failed
+
+    scores = [
+        _to_number(d.get("score"))
+        for d in decisions
+        if _to_number(d.get("score")) is not None
+    ]
+    average_score = round(sum(scores) / len(scores), 2) if scores else 0
+    min_score = min(scores) if scores else 0
+    max_score = max(scores) if scores else 0
+
+    coverage_total = len(coverage)
+    coverage_found = sum(1 for found in coverage.values() if found is True)
+
+    summary = {
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "unknown": unknown,
+        "pass_rate": round(passed / total, 4) if total else 0,
+        "average_score": average_score,
+        "min_score": min_score,
+        "max_score": max_score,
+        "threshold": PASS_THRESHOLD,
+        "score_distribution": _score_distribution(decisions),
+        "coverage_total": coverage_total,
+        "coverage_found": coverage_found,
+        "coverage_missing": coverage_total - coverage_found,
+        "coverage_rate": round(coverage_found / coverage_total, 4) if coverage_total else 0,
+    }
+
+    return {
+        "system_name": domain_info.get("system_name", "未知"),
+        "domain": domain_info.get("domain", "未知"),
+        "check_results": decisions,
+        "coverage": coverage,
+        "summary": summary,
+    }
 
 
 def analyze_coverage(all_docs: list[dict]) -> dict:
@@ -41,5 +111,70 @@ def analyze_coverage(all_docs: list[dict]) -> dict:
     Returns:
         {"文档名": True/False, ...}
     """
-    # TODO: Day 4-5 实现
-    raise NotImplementedError("analyze_coverage 尚未实现")
+    coverage = {name: False for name in COVERAGE_RULES}
+
+    for doc in all_docs:
+        haystack = _doc_search_text(doc)
+        for name, keywords in COVERAGE_RULES.items():
+            if coverage[name]:
+                continue
+            if any(_contains_keyword(haystack, keyword) for keyword in keywords):
+                coverage[name] = True
+
+    return coverage
+
+
+def _score_distribution(decisions: list[dict]) -> dict:
+    distribution = {
+        "excellent": 0,
+        "pass": 0,
+        "warning": 0,
+        "fail": 0,
+        "unknown": 0,
+    }
+    for decision in decisions:
+        level = decision.get("score_level")
+        if level not in distribution:
+            score = _to_number(decision.get("score"))
+            level = _score_level(score) if score is not None else "unknown"
+        distribution[level] += 1
+    return distribution
+
+
+def _score_level(score: int | float | None) -> str:
+    if score is None:
+        return "unknown"
+    if score >= 90:
+        return "excellent"
+    if score >= 80:
+        return "pass"
+    if score >= 60:
+        return "warning"
+    return "fail"
+
+
+def _to_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return round(float(value), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def _doc_search_text(doc: dict) -> str:
+    parts = [
+        str(doc.get("file_name", "")),
+        str(doc.get("path", "")),
+        str(doc.get("content", "")),
+    ]
+    return _normalize_text("\n".join(parts))
+
+
+def _contains_keyword(text: str, keyword: str) -> bool:
+    return _normalize_text(keyword) in text
+
+
+def _normalize_text(value: str) -> str:
+    value = str(value or "").lower()
+    return re.sub(r"[\s_\-—/\\（）()【】\[\]<>《》:：.。]+", "", value)

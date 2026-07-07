@@ -35,10 +35,11 @@
 3. 第二阶段 AI（ai_decision.make_decision）：同义词识别、语义判断、PASS/FAIL + reason + missing_fields + suggestions。
 - 稳健性：单检查项文本 8000 字上限（text_utils.truncate_text）；AI JSON 解析正则+重试 3 次；超时 60s。
 
-## rules.json 结构
-- global_synonyms：35+ 同义词组（如 系统开发厂家→软件开发单位/研发厂商/建设厂商）。
+## rules.json 结构（v0.2.1，配置驱动）
+- _version 0.2.1。_prompt_mechanism 说明：prompt 由 ai_extractor.py 的 COMMON_PROMPT + build_field_prompt 动态生成，本文件不维护 extract_prompt。
+- global_synonyms：37 同义词组。接口字段已补全：方法名/参数/地址 独立条目；接口类型含 Servlet/REST/SOAP 等；URL地址含 地址/示例/URL；请求方法含 同步/异步。
 - check_items：10 项。BM 域 10 项全覆盖；S 域 6 项（监控/故障处理/业务连续性/工程管理/资产配置/后台账号）。
-- 每项含 name、domains、required_fields、extract_prompt。
+- 每项仅含 name、domains、required_fields（extract_prompt 已于 v0.2 全部移除）。
 
 ## 域识别逻辑（domain_detector）
 - BM 特征目录：统一服务台、巡检服务、安全加固服务、资源容量管理（命中任一即 BM 域）。

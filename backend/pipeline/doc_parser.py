@@ -2,19 +2,21 @@
 六种格式文档解析器（.docx / .doc / .xlsx / .xls / .pdf / .txt）
 统一输出结构：{"file_name": str, "path": str, "content": str}
 
-外部依赖：.doc 解析依赖 antiword 二进制（需在 PATH，或本机 PortableGit
-mingw64/bin）。命令 `antiword -m UTF-8.txt <file>`。antiword 不可用时
+外部依赖：.doc 解析依赖 antiword 二进制（通过 ANTIWORD_PATH 配置，
+或放在 PATH 中）。命令 `antiword -m UTF-8.txt <file>`。antiword 不可用时
 .doc 返回 None（原纯标准库启发式方案已注释保留在 _parse_doc 末尾）。
 """
 import logging
 import os
 import re
+import shutil
 
 import chardet
 
 # backend 在 sys.path 上（pipeline 为顶层包），故用绝对导入，
 # 与 orchestrator 的 `from config import ...` 风格一致。
 from utils.text_utils import clean_text
+from config import ANTIWORD_MAP, ANTIWORD_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -107,23 +109,24 @@ def _parse_doc(file_path: str) -> str | None:
     大文件伪汉字噪声（4.1.doc 8.4MB：纯代码 758997 字符/可读18% → antiword
     19953 字符/可读85%）。clean_text 由 parse_file 统一调用。
 
-    依赖：antiword 二进制（需在 PATH，或本机 PortableGit mingw64/bin）。
+    依赖：antiword 二进制（通过 ANTIWORD_PATH 配置，或放在 PATH 中）。
     antiword 不可用或解析失败时返回 None（不作自动回退到纯代码方案）。
     """
-    import shutil
     import subprocess
 
-    # 找 antiword：优先 PATH，回退本机 PortableGit 已知路径
-    antiword = shutil.which("antiword") or \
-        r"C:\Users\sunset\.workbuddy\vendor\PortableGit\mingw64\bin\antiword.exe"
+    antiword = _resolve_antiword_path()
     if not antiword or not os.path.exists(antiword):
-        logger.warning(f"antiword 未找到，.doc 解析失败: {file_path}")
+        logger.warning(
+            "antiword 未找到，.doc 解析失败: %s。请设置 ANTIWORD_PATH 或将 antiword 加入 PATH",
+            file_path,
+        )
         return None
 
     try:
         result = subprocess.run(
-            [antiword, "-m", "UTF-8.txt", file_path],
+            [antiword, "-m", ANTIWORD_MAP, file_path],
             capture_output=True, timeout=60,
+            env=_antiword_env(),
         )
         if result.returncode != 0:
             logger.warning(
@@ -191,6 +194,21 @@ def _parse_doc(file_path: str) -> str | None:
     #     logger.warning(f".doc 有效文本不足 20 字符，跳过: {file_path} (len={len(text)})")
     #     return None
     # return text
+
+
+def _resolve_antiword_path() -> str | None:
+    """解析 antiword 路径：配置优先，其次 PATH。"""
+    if ANTIWORD_PATH:
+        return ANTIWORD_PATH
+    return shutil.which("antiword")
+
+
+def _antiword_env() -> dict:
+    """为 antiword 准备环境变量；Windows 上部分构建需要 HOME。"""
+    env = os.environ.copy()
+    if not env.get("HOME") and env.get("USERPROFILE"):
+        env["HOME"] = env["USERPROFILE"]
+    return env
 
 
 def _parse_xlsx(file_path: str) -> str:

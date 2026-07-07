@@ -57,8 +57,16 @@ COMMON_PROMPT = """你是交维材料 AI 审核引擎的信息提取模块。请
 【专项识别增强】
 - 联系人/接口人/负责人类：识别"角色+联系方式"（手机/固话/邮箱/企业微信/QQ/钉钉），
   角色含运维负责人/技术负责人/值班人员/开发主管/需求主管/系统管理员等。
-- 接口信息类：识别 REST/SOAP/WebService/OpenAPI/RPC/MQ/Kafka/FTP/SFTP/ETL，
-  以及 http/https/ws URL、GET/POST 等请求方式；有调用示例即视为发现。
+- 接口信息类（重点）：材料常以"接口定义"表格形式呈现，需按以下行标签映射字段：
+  · "调用方式"行（如"同步"/"异步"）→ 请求方法
+  · "接口方式"行（如 Servlet/REST/SOAP/WebService/RPC/MQ/FTP）→ 接口类型
+  · "地址"行或"URL"行（如 http://ip+port/xxx、https://api.xxx.com/yyy）→ URL地址
+  · "方法名"行（如 doLogin/handleRequest，即使为空也要看是否有该行标签）→ 方法名
+  · "输入参数"行或"参数"表（如 token String token信息）→ 参数
+  · "输出参数"行（如 Json 返回结果）→ 参数（归并）
+  · "示例"行（如 http://172.16.1.87:12001/dmc/ssoAuth?token=xxx）→ URL地址（归并）
+  只要表格中出现这些行标签且有值或示例，即视为对应字段"发现"，value 填实际内容。
+  另外识别 REST/SOAP/WebService/OpenAPI/RPC/MQ/Kafka/FTP/SFTP/ETL，以及 GET/POST 等请求方式。
 - 系统架构类：架构图/部署图/拓扑图/微服务架构/K8s 部署图/主备架构/容灾架构/数据流向图，
   仅有图标题也视为发现。
 - 运维文档类：运维/维护/操作/部署/安装/故障处理/应急/巡检手册，文件名引用即视为存在。
@@ -103,6 +111,99 @@ def build_field_prompt(required_fields: list[str], synonyms: dict) -> str:
     return "\n".join(lines)
 
 
+def _collect_priority_terms(required_fields: list[str], synonyms: dict) -> list[str]:
+    """收集当前检查项的字段名和同义词，用于截断前的文档相关性排序。"""
+    terms = []
+    seen = set()
+    for field in required_fields:
+        for term in [field, *(synonyms.get(field, []) or [])]:
+            term = str(term).strip()
+            if len(term) < 2:
+                continue
+            key = term.lower()
+            if key not in seen:
+                seen.add(key)
+                terms.append(term)
+    return terms
+
+
+def _score_doc_for_fields(doc: dict, terms: list[str]) -> tuple[int, float]:
+    """根据字段相关词给文档打分，短且命中多的文档优先，避免被长文档吞掉窗口。"""
+    file_name = str(doc.get("file_name", ""))
+    content = str(doc.get("content", ""))
+    file_name_lower = file_name.lower()
+    content_lower = content.lower()
+
+    score = 0
+    for term in terms:
+        t = term.lower()
+        if t in file_name_lower:
+            score += 20
+        if t in content_lower:
+            score += 3
+
+    density = score / max(len(content) / 1000, 1)
+    return score, density
+
+
+def _excerpt_around_terms(content: str, terms: list[str], limit: int) -> str:
+    """超长文档截取包含字段相关词的片段，而不是机械取开头。"""
+    if len(content) <= limit:
+        return content
+
+    content_lower = content.lower()
+    positions = [
+        content_lower.find(term.lower())
+        for term in terms
+        if len(term) >= 2 and content_lower.find(term.lower()) >= 0
+    ]
+    if not positions:
+        return content[:limit] + "\n...（后文已截断）"
+
+    pos = min(positions)
+    start = max(0, pos - limit // 4)
+    if start + limit > len(content):
+        start = max(0, len(content) - limit)
+    prefix = "...（前文已截断）\n" if start > 0 else ""
+    suffix = "\n...（后文已截断）" if start + limit < len(content) else ""
+    return prefix + content[start : start + limit] + suffix
+
+
+def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms: dict) -> str:
+    """在全局截断前优先保留与当前 required_fields 最相关的文档内容。"""
+    terms = _collect_priority_terms(required_fields, synonyms)
+    scored_docs = []
+    for idx, doc in enumerate(docs):
+        score, density = _score_doc_for_fields(doc, terms)
+        scored_docs.append((idx, doc, score, density))
+
+    scored_docs.sort(key=lambda item: (-item[3], -item[2], item[0]))
+
+    file_catalog = "\n".join(
+        f"- {d.get('file_name', '')}" for d in docs if d.get("file_name")
+    )
+    chunks = [f"【文件清单】\n{file_catalog}"] if file_catalog else []
+    used = sum(len(c) for c in chunks)
+
+    for _, doc, _score, _density in scored_docs:
+        file_name = doc.get("file_name", "")
+        content = str(doc.get("content", ""))
+        if not content.strip():
+            continue
+
+        remaining = MAX_TEXT_LENGTH - used - 32
+        if remaining <= 500:
+            break
+
+        per_doc_limit = min(len(content), 5000, max(1200, remaining))
+        excerpt = _excerpt_around_terms(content, terms, per_doc_limit)
+        chunk = f"--- {file_name} ---\n{excerpt}"
+        chunks.append(chunk)
+        used += len(chunk) + 2
+
+    return "\n\n".join(chunks)
+
+
 def _get_client() -> OpenAI:
     """OpenAI 客户端懒加载单例：构造时不校验 key，调用时才校验，故懒加载安全。"""
     global _client
@@ -142,8 +243,8 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
     if not docs:
         return {f: _empty_entry() for f in required_fields}
 
-    # 拼接全部文档（与 orchestrator 4d 的 evidence 拼法保持一致）
-    joined = "\n\n".join(f"--- {d['file_name']} ---\n{d['content']}" for d in docs)
+    # 拼接文档前先按当前检查项字段相关性排序，避免关键材料被长文档截断挤出上下文。
+    joined = _build_evidence_text(docs, required_fields, synonyms or {})
     text, _was_truncated = truncate_text(joined, MAX_TEXT_LENGTH)
 
     field_prompt = build_field_prompt(required_fields, synonyms or {})

@@ -82,6 +82,7 @@ def detect_domain(extract_dir: str) -> dict:
     else:
         # 无包装目录，尝试从目录名推断系统名称
         logger.info("无包装目录，直接扫描检查项目录")
+        system_name = _infer_system_name_from_tree(extract_dir)
 
     # 标准化目录名并构建检查项列表
     check_dirs = []
@@ -130,3 +131,89 @@ def _extract_system_name(dirname: str) -> str:
         dirname = re.sub(suffix, "", dirname)
 
     return dirname.strip("_")
+
+
+def _infer_system_name_from_tree(root_dir: str) -> str:
+    """
+    从解压后的目录/文件名中推断系统名称。
+
+    无包装目录时，材料通常直接包含检查项目录，但文件名会带系统名：
+      "OPENAPI系统-服务清单.xlsx" → "OPENAPI系统"
+      "XX系统-后台账号.xls"       → "XX系统"
+
+    若存在一个非检查项包装目录名，也优先尝试从该目录名提取。
+    """
+    candidates = []
+
+    try:
+        top_entries = os.listdir(root_dir)
+    except OSError:
+        return "未知系统"
+
+    # 先看顶层非编号目录名，兼容“系统名/1.统一服务台/...”这类轻包装结构。
+    for name in top_entries:
+        full_path = os.path.join(root_dir, name)
+        if os.path.isdir(full_path) and not _NUMBER_PREFIX_RE.match(name):
+            extracted = _extract_system_name(name)
+            if extracted and extracted != name:
+                candidates.append(extracted)
+            candidates.extend(_extract_system_name_candidates(name))
+
+    # 再扫描一批文件/目录名。文件名通常最可靠，且成本很低。
+    for current_root, dirs, files in os.walk(root_dir):
+        rel_parts = os.path.relpath(current_root, root_dir).split(os.sep)
+        if len(rel_parts) > 3:
+            dirs[:] = []
+            continue
+        for name in list(dirs) + list(files):
+            candidates.extend(_extract_system_name_candidates(name))
+
+    best = _pick_best_system_name(candidates)
+    return best or "未知系统"
+
+
+def _extract_system_name_candidates(name: str) -> list[str]:
+    """从单个目录名/文件名提取可能的“XXX系统”候选。"""
+    stem = os.path.splitext(os.path.basename(name))[0]
+    stem = normalize_dirname(stem)
+
+    # 去掉常见文件编号前缀，如 "1.1 OPENAPI系统-服务清单"。
+    stem = re.sub(r"^\d+(?:\.\d+)*[\.\-\s]*", "", stem).strip()
+
+    patterns = [
+        # 最常见：OPENAPI系统-服务清单、XX系统_后台账号
+        r"([A-Za-z0-9_\-\u4e00-\u9fff]{2,80}?系统)(?=[\-_－—\s]|$)",
+        # 兼容“广东移动OPENAPI平台系统性能测试方案”
+        r"([A-Za-z0-9_\-\u4e00-\u9fff]{2,80}?平台系统)(?=[\-_－—\s]|$)",
+    ]
+    candidates = []
+    for pattern in patterns:
+        for match in re.finditer(pattern, stem):
+            candidate = _clean_system_name(match.group(1))
+            if candidate:
+                candidates.append(candidate)
+    return candidates
+
+
+def _clean_system_name(name: str) -> str:
+    """清洗系统名候选，去掉明显不是系统名主体的修饰。"""
+    name = str(name or "").strip(" _-－—")
+    if not name or len(name) < 3:
+        return ""
+    # 避免把模板目录名识别成系统名。
+    blocked = ["统一运维纳管文档"]
+    if any(word in name for word in blocked):
+        return ""
+    return name
+
+
+def _pick_best_system_name(candidates: list[str]) -> str:
+    """选择出现频率最高、长度较短的系统名候选。"""
+    counts = {}
+    for candidate in candidates:
+        if not candidate:
+            continue
+        counts[candidate] = counts.get(candidate, 0) + 1
+    if not counts:
+        return ""
+    return sorted(counts.items(), key=lambda item: (-item[1], len(item[0]), item[0]))[0][0]

@@ -9,6 +9,7 @@
 """
 import json
 import logging
+import os
 
 from config import BACKEND_DIR
 
@@ -100,6 +101,7 @@ def run(zip_bytes: bytes) -> dict:
     # 4. 逐检查项处理
     decisions = []
     all_docs = []  # 收集全部文档用于材料覆盖分析
+    coverage_docs = []  # 覆盖分析额外扫描文件名/路径，即使正文解析失败也可识别材料存在
 
     for item in items:
         rule = item["rule"]
@@ -113,6 +115,7 @@ def run(zip_bytes: bytes) -> dict:
             # 4a. 文档解析
             docs = parse_directory(check_dir["path"])
             all_docs.extend(docs)
+            coverage_docs.extend(_collect_coverage_docs(check_dir["path"]))
 
             # 4b. 第一阶段 AI：信息提取（证据驱动，传 synonyms 动态生成字段提示）
             extracted = extract_fields(rule, docs, synonyms=synonyms)
@@ -121,13 +124,13 @@ def run(zip_bytes: bytes) -> dict:
             prescreen_result = prescreen(rule, extracted)
             missing = prescreen_result.get("missing_fields", [])
 
-            # 4d. 第二阶段 AI：审核决策
+            # 4d. 第二阶段 AI：评分决策
             # 拼接证据链（所有文档内容摘要）
             evidence = "\n\n".join(
                 f"--- {d['file_name']} ---\n{d['content']}" for d in docs
             )
 
-            decision = make_decision(rule, extracted, missing, evidence)
+            decision = make_decision(rule, extracted, missing, evidence, synonyms=synonyms)
             decision["item_name"] = rule.get("name", check_dir["name"])
             decisions.append(decision)
 
@@ -147,7 +150,7 @@ def run(zip_bytes: bytes) -> dict:
 
     # 5. 材料覆盖分析
     try:
-        coverage = analyze_coverage(all_docs)
+        coverage = analyze_coverage(coverage_docs + all_docs)
     except NotImplementedError as e:
         logger.warning(f"材料覆盖分析尚未实现: {e}")
         coverage = {"status": "module_not_implemented", "detail": str(e)}
@@ -171,3 +174,29 @@ def run(zip_bytes: bytes) -> dict:
         }
 
     return report
+
+
+def _collect_coverage_docs(dir_path: str) -> list[dict]:
+    """
+    为材料覆盖分析收集文件名/路径清单。
+
+    coverage 关注“材料是否存在”，即使正文解析失败（例如 .doc 不是有效 Word）
+    也应能通过文件名识别存在性。该清单不参与 AI 字段提取。
+    """
+    docs = []
+    if not os.path.isdir(dir_path):
+        return docs
+
+    for root, _dirs, files in os.walk(dir_path):
+        for name in files:
+            if name.startswith("~$"):
+                continue
+            file_path = os.path.join(root, name)
+            rel_path = os.path.relpath(file_path, dir_path).replace("\\", "/")
+            docs.append({
+                "file_name": name,
+                "path": rel_path,
+                "content": "",
+            })
+
+    return docs
