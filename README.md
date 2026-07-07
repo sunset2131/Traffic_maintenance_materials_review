@@ -7,6 +7,9 @@
 ## 快速开始
 
 ```bash
+# 配置
+cp .env.example .env
+
 # 后端
 cd backend
 pip install -r requirements.txt
@@ -23,7 +26,7 @@ npm run dev
 | 层 | 技术 |
 |----|------|
 | 后端框架 | Python FastAPI |
-| 前端框架 | Vue 3 + Element Plus |
+| 前端框架 | Vue 3 + Tailwind CSS + Motion |
 | 文档解析 | python-docx、python-doc、openpyxl、xlrd、pdfplumber、chardet |
 | AI 模型 | GPT-5 / 企业内部大模型（如小米 MiMo 2.5） |
 | 数据存储 | 内存 + JSON 文件（MVP 阶段无数据库） |

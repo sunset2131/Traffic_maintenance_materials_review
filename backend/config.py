@@ -9,12 +9,42 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent  # AI-1/
 BACKEND_DIR = Path(__file__).resolve().parent       # AI-1/backend/
 
+
+def _load_root_env() -> None:
+    """Load root .env without overriding real environment variables."""
+    env_path = BASE_DIR / ".env"
+    if not env_path.exists():
+        return
+
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, value)
+
+
+def _path_from_env(name: str, default: str) -> Path:
+    value = os.environ.get(name, default)
+    path = Path(value)
+    if not path.is_absolute():
+        path = BASE_DIR / path
+    return path
+
+
+_load_root_env()
+
 # --- 上传 & 输出 ---
-UPLOAD_DIR = BASE_DIR / "uploads"
-OUTPUT_DIR = BASE_DIR / "outputs"
+BACKEND_HOST = os.environ.get("BACKEND_HOST", "127.0.0.1")
+BACKEND_PORT = int(os.environ.get("BACKEND_PORT", "8000"))
+UPLOAD_DIR = _path_from_env("UPLOAD_DIR", "uploads")
+OUTPUT_DIR = _path_from_env("OUTPUT_DIR", "outputs")
 
 # --- AI 服务配置（OpenAI 兼容接口）---
-AI_API_KEY = os.environ.get("AI_API_KEY", "sk-cc4ypv7z6mt26zfnpxtm2hsdna5zxqqepr915z2otaw4qnon")
+AI_API_KEY = os.environ.get("AI_API_KEY", "")
 AI_BASE_URL = os.environ.get("AI_BASE_URL", "https://api.xiaomimimo.com/v1")
 AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "60"))        # 请求超时（秒）
@@ -25,7 +55,7 @@ MAX_TEXT_LENGTH = int(os.environ.get("MAX_TEXT_LENGTH", "8000"))  # 单检查项
 
 # --- 外部解析工具 ---
 # .doc 旧 Word 格式解析依赖 antiword。为空时自动从 PATH 查找 antiword。
-ANTIWORD_PATH = os.environ.get("ANTIWORD_PATH", "C:\\Program Files\\Git\\mingw64\\bin\\antiword.exe")
+ANTIWORD_PATH = os.environ.get("ANTIWORD_PATH", "")
 ANTIWORD_MAP = os.environ.get("ANTIWORD_MAP", "UTF-8.txt")
 
 # --- 域识别 ---

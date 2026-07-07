@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import UPLOAD_DIR, OUTPUT_DIR
+from config import BACKEND_HOST, BACKEND_PORT, UPLOAD_DIR, OUTPUT_DIR
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.orchestrator import load_rules, match_check_items
 from pipeline.archive_handler import extract_and_filter
@@ -276,3 +276,9 @@ async def test_pipeline(file: UploadFile = File(...)):
         "summary": f"已实现: {implemented}, 待实现: {pending}, 错误: {errors}",
         "steps": steps,
     }
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("main:app", host=BACKEND_HOST, port=BACKEND_PORT, reload=True)
