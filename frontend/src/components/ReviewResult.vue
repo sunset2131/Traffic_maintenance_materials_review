@@ -1,16 +1,124 @@
 <template>
-  <div class="review-result">
-    <!-- TODO: Day 5-6 实现审核结果展示 -->
-    <p>ReviewResult - 待实现</p>
-  </div>
+  <section class="work-panel min-h-[420px] p-4 sm:p-5">
+    <div class="flex flex-col gap-3 border-b border-slate-200 pb-4 xl:flex-row xl:items-center xl:justify-between">
+      <div>
+        <h2 class="section-title">审核结果</h2>
+        <p class="muted mt-1">
+          {{ fileName ? `当前文件：${fileName}` : '上传后展示 summary、单项评分、扣分原因和整改建议。' }}
+        </p>
+      </div>
+      <span v-if="pipelineText" class="status-pill bg-slate-100 text-slate-600">{{ pipelineText }}</span>
+    </div>
+
+    <div v-if="loading" class="flex min-h-80 flex-col items-center justify-center text-center">
+      <div class="h-10 w-10 animate-spin rounded-full border-2 border-slate-200 border-t-teal-600"></div>
+      <p class="mt-4 text-sm font-semibold text-slate-900">正在解析材料并调用 AI 审核</p>
+      <p class="muted mt-1">完整 BM/S 管道可能需要几十秒，请稍等。</p>
+    </div>
+
+    <div v-else-if="!report" class="flex min-h-80 flex-col items-center justify-center text-center">
+      <div class="flex h-12 w-12 items-center justify-center rounded bg-slate-100 text-lg font-semibold text-slate-500">0</div>
+      <p class="mt-4 text-sm font-semibold text-slate-900">暂无报告</p>
+      <p class="muted mt-1">选择 ZIP 后开始预审，结果会在这里形成第一阶段工作台视图。</p>
+    </div>
+
+    <div v-else class="result-panel mt-5 flex flex-col gap-5">
+      <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div v-for="metric in summaryMetrics" :key="metric.label" class="metric-tile">
+          <p class="text-xs font-medium text-slate-500">{{ metric.label }}</p>
+          <p class="mt-2 text-2xl font-semibold text-slate-950">{{ metric.value }}</p>
+          <p class="mt-1 text-xs text-slate-500">{{ metric.hint }}</p>
+        </div>
+      </div>
+
+      <div class="grid gap-5 2xl:grid-cols-[minmax(0,1fr)_320px]">
+        <div class="min-w-0">
+          <div class="mb-3 flex items-center justify-between">
+            <h3 class="section-title">检查项评分</h3>
+            <span class="text-xs text-slate-500">{{ checkResults.length }} 项</span>
+          </div>
+          <div class="flex flex-col gap-3">
+            <CheckItemCard
+              v-for="(item, index) in checkResults"
+              :key="`${item.item_name}-${index}`"
+              :item="item"
+              :index="index"
+            />
+          </div>
+        </div>
+
+        <CoverageTable :coverage="report.coverage" :summary="summary" />
+      </div>
+    </div>
+  </section>
 </template>
 
 <script setup>
-// TODO: 展示审核汇总（通过/不通过、域类型、系统名称等）
-</script>
+import { computed, nextTick, watch } from 'vue'
+import { animate, stagger } from 'motion'
+import CheckItemCard from './CheckItemCard.vue'
+import CoverageTable from './CoverageTable.vue'
 
-<style scoped>
-.review-result {
-  padding: 20px;
+const props = defineProps({
+  result: {
+    type: Object,
+    default: null,
+  },
+  loading: {
+    type: Boolean,
+    default: false,
+  },
+  fileName: {
+    type: String,
+    default: '',
+  },
+})
+
+const report = computed(() => props.result?.steps?.['5_pipeline']?.report || props.result)
+const summary = computed(() => report.value?.summary || {})
+const checkResults = computed(() => report.value?.check_results || [])
+const pipelineText = computed(() => props.result?.summary || '')
+
+const summaryMetrics = computed(() => [
+  {
+    label: '系统 / 域',
+    value: `${report.value?.system_name || '未知系统'} · ${report.value?.domain || '-'}`,
+    hint: '来自域识别与目录解析',
+  },
+  {
+    label: '通过情况',
+    value: `${summary.value.passed ?? 0}/${summary.value.total ?? checkResults.value.length}`,
+    hint: `失败 ${summary.value.failed ?? 0} 项`,
+  },
+  {
+    label: '平均分',
+    value: formatScore(summary.value.average_score),
+    hint: `阈值 ${summary.value.threshold ?? 80} 分`,
+  },
+  {
+    label: '材料覆盖率',
+    value: formatPercent(summary.value.coverage_rate),
+    hint: `${summary.value.coverage_found ?? 0}/${summary.value.coverage_total ?? 0} 项材料`,
+  },
+])
+
+function formatScore(value) {
+  if (value === undefined || value === null || Number.isNaN(Number(value))) return '-'
+  return Number(value).toFixed(1)
 }
-</style>
+
+function formatPercent(value) {
+  if (value === undefined || value === null || Number.isNaN(Number(value))) return '-'
+  return `${Math.round(Number(value) * 100)}%`
+}
+
+watch(
+  () => props.result,
+  async (value) => {
+    if (!value) return
+    await nextTick()
+    animate('.result-panel', { opacity: [0, 1], y: [8, 0] }, { duration: 0.35 })
+    animate('.check-card', { opacity: [0, 1], y: [8, 0] }, { duration: 0.32, delay: stagger(0.04) })
+  },
+)
+</script>

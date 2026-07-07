@@ -2,7 +2,7 @@ import axios from 'axios'
 
 const api = axios.create({
   baseURL: '/api',
-  timeout: 120000,  // 审核可能较耗时，给 2 分钟超时
+  timeout: 180000,
 })
 
 /**
@@ -16,4 +16,13 @@ export function uploadZip(file) {
   return api.post('/review', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
+}
+
+export async function uploadPipelineZip(file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  const response = await api.post('/test/pipeline', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return response.data
 }
