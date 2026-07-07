@@ -3,7 +3,7 @@
     <div class="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
       <div>
         <h2 class="section-title">上传交维材料 ZIP</h2>
-        <p class="muted mt-1">调用开发测试管道 `/api/test/pipeline`，生成当前阶段的评分报告。</p>
+        <p class="muted mt-1">调用审核接口 `/api/review`，生成当前阶段的评分报告。</p>
       </div>
       <div class="flex flex-wrap gap-2">
         <span class="status-pill bg-slate-100 text-slate-600">ZIP</span>

@@ -33,17 +33,48 @@
 
       <div class="grid gap-5 2xl:grid-cols-[minmax(0,1fr)_320px]">
         <div class="min-w-0">
-          <div class="mb-3 flex items-center justify-between">
-            <h3 class="section-title">检查项评分</h3>
-            <span class="text-xs text-slate-500">{{ checkResults.length }} 项</span>
+          <div class="mb-3 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+            <div class="flex items-center gap-2">
+              <h3 class="section-title">检查项评分</h3>
+              <span class="text-xs text-slate-500">{{ visibleCheckResults.length }}/{{ checkResults.length }} 项</span>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <div class="inline-flex overflow-hidden border border-slate-200 bg-white">
+                <button
+                  v-for="option in filterOptions"
+                  :key="option.value"
+                  type="button"
+                  :class="[
+                    'h-8 px-3 text-xs font-semibold transition',
+                    resultFilter === option.value
+                      ? 'bg-teal-600 text-white'
+                      : 'bg-white text-slate-600 hover:bg-slate-50'
+                  ]"
+                  @click="resultFilter = option.value"
+                >
+                  {{ option.label }}
+                </button>
+              </div>
+              <select
+                v-model="scoreSort"
+                class="h-8 border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-600 outline-none transition hover:bg-slate-50"
+              >
+                <option value="default">默认顺序</option>
+                <option value="score-desc">评分从高到低</option>
+                <option value="score-asc">评分从低到高</option>
+              </select>
+            </div>
           </div>
           <div class="flex flex-col gap-3">
             <CheckItemCard
-              v-for="(item, index) in checkResults"
+              v-for="(item, index) in visibleCheckResults"
               :key="`${item.item_name}-${index}`"
               :item="item"
               :index="index"
             />
+            <div v-if="!visibleCheckResults.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+              当前筛选条件下没有检查项。
+            </div>
           </div>
         </div>
 
@@ -54,7 +85,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { animate, stagger } from 'motion'
 import CheckItemCard from './CheckItemCard.vue'
 import CoverageTable from './CoverageTable.vue'
@@ -77,7 +108,35 @@ const props = defineProps({
 const report = computed(() => props.result?.steps?.['5_pipeline']?.report || props.result)
 const summary = computed(() => report.value?.summary || {})
 const checkResults = computed(() => report.value?.check_results || [])
-const pipelineText = computed(() => props.result?.summary || '')
+const pipelineText = computed(() => {
+  const value = props.result?.summary
+  return typeof value === 'string' ? value : ''
+})
+const resultFilter = ref('all')
+const scoreSort = ref('default')
+
+const filterOptions = [
+  { label: '全部', value: 'all' },
+  { label: '通过', value: 'pass' },
+  { label: '不通过', value: 'fail' },
+]
+
+const visibleCheckResults = computed(() => {
+  const filtered = checkResults.value.filter((item) => {
+    if (resultFilter.value === 'pass') return item.pass === true
+    if (resultFilter.value === 'fail') return item.pass !== true
+    return true
+  })
+
+  const withIndex = filtered.map((item, index) => ({ item, index }))
+  if (scoreSort.value === 'score-desc') {
+    withIndex.sort((a, b) => toScore(b.item.score) - toScore(a.item.score))
+  } else if (scoreSort.value === 'score-asc') {
+    withIndex.sort((a, b) => toScore(a.item.score) - toScore(b.item.score))
+  }
+
+  return withIndex.map(({ item }) => item)
+})
 
 const summaryMetrics = computed(() => [
   {
@@ -105,6 +164,11 @@ const summaryMetrics = computed(() => [
 function formatScore(value) {
   if (value === undefined || value === null || Number.isNaN(Number(value))) return '-'
   return Number(value).toFixed(1)
+}
+
+function toScore(value) {
+  const score = Number(value)
+  return Number.isNaN(score) ? -1 : score
 }
 
 function formatPercent(value) {

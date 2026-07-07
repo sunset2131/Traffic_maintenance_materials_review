@@ -75,7 +75,7 @@ import { onMounted, ref } from 'vue'
 import { animate, stagger } from 'motion'
 import UploadZone from './components/UploadZone.vue'
 import ReviewResult from './components/ReviewResult.vue'
-import { uploadPipelineZip } from './api'
+import { uploadZip } from './api'
 
 const loading = ref(false)
 const errorMessage = ref('')
@@ -118,7 +118,7 @@ async function handleUpload(file) {
   currentFileName.value = file.name
 
   try {
-    pipelineResult.value = await uploadPipelineZip(file)
+    pipelineResult.value = await uploadZip(file)
   } catch (error) {
     const detail = error?.response?.data?.detail
     errorMessage.value = typeof detail === 'string'

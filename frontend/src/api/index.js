@@ -15,7 +15,7 @@ export function uploadZip(file) {
   formData.append('file', file)
   return api.post('/review', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
-  })
+  }).then((response) => response.data)
 }
 
 export async function uploadPipelineZip(file) {

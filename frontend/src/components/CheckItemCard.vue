@@ -6,8 +6,8 @@
           <span class="text-xs font-semibold text-slate-400">#{{ String(index + 1).padStart(2, '0') }}</span>
           <h4 class="text-base font-semibold text-slate-950">{{ item.item_name || '未命名检查项' }}</h4>
           <span :class="['status-pill', levelClass]">{{ levelText }}</span>
-          <span :class="['status-pill', item.pass ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700']">
-            {{ item.pass ? '通过' : '待整改' }}
+          <span :class="['status-pill', passStatus.className]">
+            {{ passStatus.text }}
           </span>
         </div>
         <p class="mt-3 text-sm leading-6 text-slate-600">{{ item.reason || '暂无审核说明。' }}</p>
@@ -46,7 +46,7 @@
           >
             <span class="shrink-0 font-semibold">{{ idx + 1 }}.</span>
             <span class="min-w-0">
-              <strong class="font-semibold">{{ deduction.dimension || 'dimension' }} -{{ deduction.points ?? 0 }}：</strong>
+              <strong class="font-semibold">{{ formatDimension(deduction.dimension) }} -{{ deduction.points ?? 0 }}：</strong>
               {{ deduction.reason || '未给出原因' }}
             </span>
           </li>
@@ -114,9 +114,29 @@ const levelMap = {
 
 const levelText = computed(() => levelMap[props.item.score_level]?.text || props.item.score_level || '未评级')
 const levelClass = computed(() => levelMap[props.item.score_level]?.className || 'bg-slate-100 text-slate-600')
+const passStatus = computed(() => {
+  if (props.item.pass === true) {
+    return { text: '通过', className: 'bg-emerald-50 text-emerald-700' }
+  }
+  if (props.item.score_level === 'warning') {
+    return { text: '待整改', className: 'bg-amber-50 text-amber-700' }
+  }
+  return { text: '不通过', className: 'bg-red-50 text-red-700' }
+})
 const scoreRingStyle = computed(() => ({
   background: `conic-gradient(#14b8a6 ${Math.min(score.value, 100)}%, #e2e8f0 0)`,
 }))
+
+const dimensionMap = {
+  completeness: '完整性',
+  compliance: '合规性',
+  evidence_quality: '证据可信度',
+  defect_risk: '历史缺陷风险',
+}
+
+function formatDimension(dimension) {
+  return dimensionMap[dimension] || dimension || '评分维度'
+}
 
 const scoreDetails = computed(() => {
   const detail = props.item.score_detail || {}
