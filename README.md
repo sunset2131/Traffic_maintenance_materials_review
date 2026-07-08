@@ -1,24 +1,36 @@
 # 交维材料 AI 审核系统
 
-基于 AI 双阶段审核机制的交维材料自动审核工具。接收交维材料压缩包（ZIP），自动解压并识别 BM 域或 S 域，解析 Word、Excel、PDF 等文档内容，通过双阶段 AI 审核引擎完成信息提取与合规判定，最终输出含审核理由和整改建议的汇总报告。
+基于 AI 双阶段审核机制的交维材料自动审核工作台。系统接收交维材料 ZIP 压缩包，自动解压并识别 BM 域或 S 域，解析 Word、Excel、PDF、TXT 等材料内容，通过“信息提取 + 评分决策”的双阶段 AI 管道完成审核，并将每次完整审核和复审保存为可追踪的历史记录。
 
-详细设计见 [计划书.md](计划书.md)。
+当前版本已完成第二阶段主体能力：系统列表、审核历史、复审未通过项、重新完整审核、原始 JSON 查看与下载、SQLite 持久化。
 
 ## 快速开始
 
-```bash
-# 配置
-cp .env.example .env
-
+```powershell
 # 后端
-cd backend
+cd D:\All\xinju\AI-1\backend
 pip install -r requirements.txt
 python main.py
 
 # 前端
-cd frontend
+cd D:\All\xinju\AI-1\frontend
 npm install
-npm run dev
+npm.cmd run dev
+```
+
+当前 `.env` 推荐端口配置：
+
+```env
+BACKEND_PORT=8005
+FRONTEND_PORT=8000
+VITE_API_PROXY_TARGET=http://localhost:8005
+DATABASE_URL=sqlite:///../data/ai_review.db
+```
+
+访问前端：
+
+```text
+http://localhost:8000/
 ```
 
 ## 技术栈
@@ -27,47 +39,135 @@ npm run dev
 |----|------|
 | 后端框架 | Python FastAPI |
 | 前端框架 | Vue 3 + Tailwind CSS + Motion |
-| 文档解析 | python-docx、python-doc、openpyxl、xlrd、pdfplumber、chardet |
-| AI 模型 | GPT-5 / 企业内部大模型（如小米 MiMo 2.5） |
-| 数据存储 | 内存 + JSON 文件（MVP 阶段无数据库） |
+| 文档解析 | python-docx、antiword、openpyxl、xlrd、pdfplumber、chardet |
+| AI 模型 | OpenAI 兼容接口 / 企业内部大模型（如小米 MiMo 2.5） |
+| 数据存储 | SQLite + SQLAlchemy |
 
 ## 核心流程
 
-```
-上传ZIP → 解压 → 域识别(BM/S) → 文档解析 → AI信息提取(第一阶段) → 规则预判 → AI审核决策(第二阶段) → 汇总报告
+```text
+上传 ZIP
+→ 解压过滤
+→ BM/S 域识别
+→ 规则匹配
+→ 文档解析
+→ AI 信息提取
+→ 规则预判
+→ AI 评分决策
+→ 汇总报告
+→ 保存系统、审核批次、单项结果和原始 JSON
 ```
 
-AI 审核采用双阶段机制：第一阶段负责从材料中提取结构化字段信息；第二阶段负责同义词识别、语义判断并生成最终 PASS/FAIL 结论、审核理由和整改建议。
+复审流程：
+
+```text
+选择系统
+→ 读取最新审核记录
+→ 筛选未通过项
+→ 只审核未通过项
+→ 与上一轮已通过项合并
+→ 保存新的复审历史
+```
+
+## 当前功能
+
+- 上传新系统材料并执行完整审核
+- 按系统维度保存历史记录
+- 左侧系统列表展示最新状态、均分和审核次数
+- 点击系统查看系统概览、审核历史和报告详情
+- 对未通过系统复审未通过项
+- 对已有系统重新完整审核
+- 查看 `raw_report` 和 `merged_report`
+- 复制或下载格式化 JSON
+- SQLite 持久化保存 `systems`、`review_runs`、`review_items`
 
 ## 审核项
 
-**BM 域（10 项）：** 统一服务台、监控服务、巡检服务、系统故障处理服务、业务连续性保障服务、安全加固服务、工程管理、资产配置管理、资源容量管理、后台账号管理
+**BM 域（10 项）：**
 
-**S 域（6 项）：** 监控服务、系统故障处理服务、业务连续性保障服务、工程管理、资产配置管理、后台账号管理
+统一服务台、监控服务、巡检服务、系统故障处理服务、业务连续性保障服务、安全加固服务、工程管理、资产配置管理、资源容量管理、后台账号管理
+
+**S 域（6 项）：**
+
+监控服务、系统故障处理服务、业务连续性保障服务、工程管理、资产配置管理、后台账号管理
+
+## 后端接口
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `POST` | `/api/review/full` | 上传新系统材料，执行完整审核并保存 |
+| `POST` | `/api/systems/{system_id}/review/full` | 对已有系统重新完整审核 |
+| `POST` | `/api/systems/{system_id}/recheck` | 复审最新审核中的未通过项 |
+| `GET` | `/api/systems` | 获取系统列表 |
+| `GET` | `/api/systems/{system_id}/runs` | 获取某系统审核历史 |
+| `GET` | `/api/review-runs/{run_id}` | 获取某次审核详情 |
+| `GET` | `/api/review-runs/{run_id}/raw` | 获取某次审核原始 JSON 和合并 JSON |
+
+旧测试接口仍保留：
+
+```text
+POST /api/review
+POST /api/test/raw
+POST /api/test/pipeline
+```
 
 ## 项目结构
 
-```
+```text
 AI-1/
-├── backend/                     # FastAPI 后端
-│   ├── main.py                  # 入口
+├── backend/
+│   ├── main.py                  # FastAPI 入口与接口
 │   ├── config.py                # 全局配置
 │   ├── rules.json               # 审核规则配置
-│   └── pipeline/                # 审核管道模块
-├── frontend/                    # Vue3 前端
-│   └── src/components/          # 页面组件
-├── 统一运维纳管文档_BM域_V2.0/   # BM 域模板参考
-├── 统一运维纳管文档_S域_V2.0/   # S 域模板参考
-├── 计划书.md                    # 原始计划书
-└── 计划书-2.md                  # 实施方案 v2
+│   ├── db/                      # SQLAlchemy 模型和会话
+│   ├── services/                # 审核保存、复审、系统服务
+│   ├── pipeline/                # 审核管道
+│   └── utils/
+├── frontend/
+│   ├── src/App.vue              # 工作台主页面
+│   ├── src/api/                 # 前端 API 封装
+│   └── src/components/          # 上传区、报告、检查项组件
+├── data/                        # SQLite 数据库运行目录（忽略提交）
+├── uploads/                     # 上传 ZIP 保存目录（忽略提交）
+├── outputs/                     # 输出和交接文件目录（忽略提交）
+├── 材料/                        # 样例材料和模板参考（忽略提交）
+└── 归档/                        # 阶段计划书归档
 ```
 
-## MVP 范围
+## 数据库
 
-- ZIP 上传 + 自动解压 + BM/S 域识别
-- 六种格式文档解析（.doc / .docx / .xls / .xlsx / .pdf / .txt）
-- 双阶段 AI 审核（信息提取 + 审核决策）
-- 审核理由 + 整改建议 + 材料覆盖分析
-- 前端审核汇总页面
+默认数据库：
 
-暂不包含：数据库、用户系统、权限系统、历史记录、审批流程。
+```text
+data/ai_review.db
+```
+
+核心表：
+
+```text
+systems
+review_runs
+review_items
+```
+
+常用查看命令：
+
+```powershell
+cd D:\All\xinju\AI-1
+& 'C:\Program Files\sqlite-tools-win-x64-3530300\sqlite3.exe' data\ai_review.db '.tables'
+```
+
+## 文档归档
+
+计划书已归档到：
+
+```text
+归档/第一阶段计划书.md
+归档/计划书2.md
+```
+
+## 注意事项
+
+- `.doc` 旧 Word 解析依赖 antiword，可通过 `ANTIWORD_PATH` 配置。
+- `data/`、`uploads/`、`outputs/`、`frontend/dist/` 为运行产物或构建产物，不建议提交。
+- PowerShell 下如果 `npm run dev` 受执行策略影响，可使用 `npm.cmd run dev`。
