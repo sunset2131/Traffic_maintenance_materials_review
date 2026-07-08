@@ -1,0 +1,101 @@
+"""
+SQLAlchemy ORM models for audit history.
+"""
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def utc_now() -> datetime:
+    return datetime.utcnow()
+
+
+class System(Base):
+    __tablename__ = "systems"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    system_key: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    system_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    normalized_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    domain: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    latest_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latest_status: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    latest_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    latest_review_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=utc_now,
+        onupdate=utc_now,
+        nullable=False,
+    )
+
+    runs: Mapped[list["ReviewRun"]] = relationship(
+        back_populates="system",
+        cascade="all, delete-orphan",
+    )
+    items: Mapped[list["ReviewItem"]] = relationship(
+        back_populates="system",
+        cascade="all, delete-orphan",
+    )
+
+
+class ReviewRun(Base):
+    __tablename__ = "review_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id"), nullable=False, index=True)
+    run_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    review_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    source_file_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    source_file_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    result_message: Mapped[str] = mapped_column(String(255), nullable=False)
+    domain: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    system_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    passed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pass_rate: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    average_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    min_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    coverage_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target_item_names_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    merged_report_json: Mapped[str] = mapped_column(Text, nullable=False)
+    raw_report_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False, index=True)
+
+    system: Mapped["System"] = relationship(back_populates="runs")
+    items: Mapped[list["ReviewItem"]] = relationship(
+        back_populates="run",
+        cascade="all, delete-orphan",
+    )
+
+
+class ReviewItem(Base):
+    __tablename__ = "review_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), nullable=False, index=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id"), nullable=False, index=True)
+    item_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pass_threshold: Mapped[int] = mapped_column(Integer, default=80, nullable=False)
+    passed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    score_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    missing_fields_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    suggestions_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deductions_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fields_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw_item_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+
+    run: Mapped["ReviewRun"] = relationship(back_populates="items")
+    system: Mapped["System"] = relationship(back_populates="items")

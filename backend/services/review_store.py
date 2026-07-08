@@ -1,0 +1,321 @@
+"""
+Persistence service for review results.
+"""
+import json
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from db.models import ReviewItem, ReviewRun, System
+
+from .system_service import build_system_key, normalize_system_name
+
+
+PASS_MESSAGE = "交维材料审核通过"
+FAIL_MESSAGE = "交维材料审核未通过，请复审"
+
+
+def save_full_review(
+    db: Session,
+    report: dict,
+    source_file_name: str | None = None,
+    source_file_size: int | None = None,
+) -> dict:
+    """Save a full pipeline report as system, run, and item rows."""
+    system_name = str(report.get("system_name") or "未知系统")
+    domain = str(report.get("domain") or "未知")
+    normalized_name = normalize_system_name(system_name)
+    system_key = build_system_key(system_name, domain)
+
+    try:
+        system = _get_or_create_system(
+            db=db,
+            system_key=system_key,
+            system_name=system_name,
+            normalized_name=normalized_name,
+            domain=domain,
+        )
+
+        summary = report.get("summary") or {}
+        status = _status_from_summary(summary)
+        result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
+        run_no = _next_run_no(db, system.id)
+        report_json = _json_dumps(report)
+
+        run = ReviewRun(
+            system_id=system.id,
+            run_no=run_no,
+            review_type="full",
+            source_file_name=source_file_name,
+            source_file_size=source_file_size,
+            status=status,
+            result_message=result_message,
+            domain=domain,
+            system_name=system_name,
+            total=_to_int(summary.get("total")),
+            passed=_to_int(summary.get("passed")),
+            failed=_to_int(summary.get("failed")),
+            pass_rate=_to_float(summary.get("pass_rate"), 0),
+            average_score=_to_optional_float(summary.get("average_score")),
+            min_score=_to_optional_float(summary.get("min_score")),
+            max_score=_to_optional_float(summary.get("max_score")),
+            coverage_rate=_to_optional_float(summary.get("coverage_rate")),
+            target_item_names_json=None,
+            merged_report_json=report_json,
+            raw_report_json=report_json,
+        )
+        db.add(run)
+        db.flush()
+
+        for item in report.get("check_results") or []:
+            db.add(_build_review_item(run=run, system=system, item=item))
+
+        system.system_name = system_name
+        system.normalized_name = normalized_name
+        system.domain = domain
+        system.latest_run_id = run.id
+        system.latest_status = status
+        system.latest_score = _to_optional_float(summary.get("average_score"))
+        system.latest_review_at = run.created_at or datetime.utcnow()
+
+        db.commit()
+        db.refresh(system)
+        db.refresh(run)
+
+        return {
+            "system": system_to_dict(system),
+            "run": run_to_dict(run),
+            "report": report,
+        }
+    except Exception:
+        db.rollback()
+        raise
+
+
+def system_to_dict(system: System) -> dict:
+    return {
+        "id": system.id,
+        "system_key": system.system_key,
+        "system_name": system.system_name,
+        "normalized_name": system.normalized_name,
+        "domain": system.domain,
+        "latest_run_id": system.latest_run_id,
+        "latest_status": system.latest_status,
+        "latest_score": system.latest_score,
+        "latest_review_at": _dt(system.latest_review_at),
+        "created_at": _dt(system.created_at),
+        "updated_at": _dt(system.updated_at),
+    }
+
+
+def run_to_dict(run: ReviewRun) -> dict:
+    return {
+        "id": run.id,
+        "system_id": run.system_id,
+        "run_no": run.run_no,
+        "review_type": run.review_type,
+        "source_file_name": run.source_file_name,
+        "source_file_size": run.source_file_size,
+        "status": run.status,
+        "result_message": run.result_message,
+        "domain": run.domain,
+        "system_name": run.system_name,
+        "total": run.total,
+        "passed": run.passed,
+        "failed": run.failed,
+        "pass_rate": run.pass_rate,
+        "average_score": run.average_score,
+        "min_score": run.min_score,
+        "max_score": run.max_score,
+        "coverage_rate": run.coverage_rate,
+        "target_item_names": _loads_json(run.target_item_names_json),
+        "created_at": _dt(run.created_at),
+    }
+
+
+def list_systems(db: Session) -> dict:
+    run_counts = dict(
+        db.execute(
+            select(ReviewRun.system_id, func.count(ReviewRun.id))
+            .group_by(ReviewRun.system_id)
+        ).all()
+    )
+    systems = db.execute(
+        select(System)
+        .order_by(System.latest_review_at.desc().nullslast(), System.updated_at.desc())
+    ).scalars().all()
+
+    items = []
+    for system in systems:
+        row = system_to_dict(system)
+        row["run_count"] = int(run_counts.get(system.id, 0))
+        items.append(row)
+    return {"items": items}
+
+
+def get_system_runs(db: Session, system_id: int) -> dict | None:
+    system = db.get(System, system_id)
+    if system is None:
+        return None
+
+    runs = db.execute(
+        select(ReviewRun)
+        .where(ReviewRun.system_id == system_id)
+        .order_by(ReviewRun.created_at.desc(), ReviewRun.id.desc())
+    ).scalars().all()
+
+    return {
+        "system": system_to_dict(system),
+        "runs": [run_to_dict(run) for run in runs],
+    }
+
+
+def get_review_run_detail(db: Session, run_id: int) -> dict | None:
+    run = db.get(ReviewRun, run_id)
+    if run is None:
+        return None
+
+    items = db.execute(
+        select(ReviewItem)
+        .where(ReviewItem.run_id == run_id)
+        .order_by(ReviewItem.id.asc())
+    ).scalars().all()
+
+    return {
+        "run": run_to_dict(run),
+        "report": _loads_json(run.merged_report_json) or {},
+        "items": [item_to_dict(item) for item in items],
+    }
+
+
+def get_review_run_raw(db: Session, run_id: int) -> dict | None:
+    run = db.get(ReviewRun, run_id)
+    if run is None:
+        return None
+
+    return {
+        "run_id": run.id,
+        "review_type": run.review_type,
+        "raw_report": _loads_json(run.raw_report_json) or {},
+        "merged_report": _loads_json(run.merged_report_json) or {},
+    }
+
+
+def item_to_dict(item: ReviewItem) -> dict:
+    return {
+        "id": item.id,
+        "run_id": item.run_id,
+        "system_id": item.system_id,
+        "item_name": item.item_name,
+        "score": item.score,
+        "pass_threshold": item.pass_threshold,
+        "passed": item.passed,
+        "pass": item.passed,
+        "score_level": item.score_level,
+        "reason": item.reason,
+        "missing_fields": _loads_json(item.missing_fields_json) or [],
+        "suggestions": _loads_json(item.suggestions_json) or [],
+        "deductions": _loads_json(item.deductions_json) or [],
+        "fields": _loads_json(item.fields_json) or {},
+        "raw_item": _loads_json(item.raw_item_json) or {},
+        "created_at": _dt(item.created_at),
+    }
+
+
+def _get_or_create_system(
+    db: Session,
+    system_key: str,
+    system_name: str,
+    normalized_name: str,
+    domain: str,
+) -> System:
+    system = db.execute(
+        select(System).where(System.system_key == system_key)
+    ).scalar_one_or_none()
+    if system is not None:
+        return system
+
+    system = System(
+        system_key=system_key,
+        system_name=system_name,
+        normalized_name=normalized_name,
+        domain=domain,
+    )
+    db.add(system)
+    db.flush()
+    return system
+
+
+def _next_run_no(db: Session, system_id: int) -> int:
+    latest = db.execute(
+        select(func.max(ReviewRun.run_no)).where(ReviewRun.system_id == system_id)
+    ).scalar_one()
+    return int(latest or 0) + 1
+
+
+def _build_review_item(run: ReviewRun, system: System, item: dict) -> ReviewItem:
+    return ReviewItem(
+        run_id=run.id,
+        system_id=system.id,
+        item_name=str(item.get("item_name") or "未命名检查项"),
+        score=_to_optional_float(item.get("score")),
+        pass_threshold=_to_int(item.get("pass_threshold"), 80),
+        passed=item.get("pass") is True,
+        score_level=item.get("score_level"),
+        reason=item.get("reason"),
+        missing_fields_json=_json_dumps(item.get("missing_fields") or []),
+        suggestions_json=_json_dumps(item.get("suggestions") or []),
+        deductions_json=_json_dumps(item.get("deductions") or []),
+        fields_json=_json_dumps(item.get("fields") or {}),
+        raw_item_json=_json_dumps(item),
+    )
+
+
+def _status_from_summary(summary: dict) -> str:
+    return "passed" if _to_int(summary.get("failed")) == 0 else "failed"
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _loads_json(value: str | None):
+    if not value:
+        return None
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return None
+
+
+def _to_int(value, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_float(value, default: float = 0) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_optional_float(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _dt(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None

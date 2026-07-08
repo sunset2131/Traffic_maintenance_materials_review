@@ -9,12 +9,21 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import BACKEND_HOST, BACKEND_PORT, UPLOAD_DIR, OUTPUT_DIR
+from config import BACKEND_HOST, BACKEND_PORT, DATABASE_URL, UPLOAD_DIR, OUTPUT_DIR
+from db.init_db import init_db
+from db.session import SessionLocal
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.orchestrator import load_rules, match_check_items
 from pipeline.archive_handler import extract_and_filter
 from pipeline.domain_detector import detect_domain
 from pipeline.doc_parser import parse_directory
+from services.review_store import (
+    get_review_run_detail,
+    get_review_run_raw,
+    get_system_runs,
+    list_systems,
+    save_full_review,
+)
 
 # 日志配置
 logging.basicConfig(
@@ -26,11 +35,13 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """应用生命周期：启动时确保必要目录存在"""
+    """应用生命周期：启动时确保必要目录和数据库表存在"""
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    init_db()
     logger.info(f"上传目录: {UPLOAD_DIR}")
     logger.info(f"输出目录: {OUTPUT_DIR}")
+    logger.info(f"数据库连接: {DATABASE_URL}")
     yield
 
 
@@ -108,6 +119,104 @@ async def review_archive(file: UploadFile = File(...)):
         )
 
     return report
+
+
+@app.post("/api/review/full")
+async def review_archive_full(file: UploadFile = File(...)):
+    """
+    上传交维材料 ZIP 压缩包，执行完整审核并保存审核记录。
+
+    Returns:
+        {
+            "system": {...},
+            "run": {...},
+            "report": {...}
+        }
+    """
+    if not file.filename or not file.filename.lower().endswith(".zip"):
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 .zip 格式的压缩包",
+        )
+
+    zip_bytes = await file.read()
+    if not zip_bytes:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+
+    saved_name = f"{int(time.time())}_{file.filename}"
+    saved_path = UPLOAD_DIR / saved_name
+    saved_path.write_bytes(zip_bytes)
+    logger.info(f"文件已保存: {saved_path}")
+
+    try:
+        report = run_pipeline(zip_bytes)
+    except NotImplementedError as e:
+        raise HTTPException(
+            status_code=501,
+            detail={
+                "error": "部分功能尚未实现",
+                "detail": str(e),
+                "hint": "后续开发阶段将逐步实现各模块",
+            },
+        )
+    except Exception as e:
+        logger.exception("完整审核管道执行失败")
+        raise HTTPException(
+            status_code=500,
+            detail=f"审核处理失败: {str(e)}",
+        )
+
+    try:
+        with SessionLocal() as db:
+            return save_full_review(
+                db=db,
+                report=report,
+                source_file_name=file.filename,
+                source_file_size=len(zip_bytes),
+            )
+    except Exception as e:
+        logger.exception("审核结果保存失败")
+        raise HTTPException(
+            status_code=500,
+            detail=f"审核结果保存失败: {str(e)}",
+        )
+
+
+@app.get("/api/systems")
+async def get_system_list():
+    """获取已审核系统列表。"""
+    with SessionLocal() as db:
+        return list_systems(db)
+
+
+@app.get("/api/systems/{system_id}/runs")
+async def get_system_run_history(system_id: int):
+    """获取某个系统的审核/复审历史。"""
+    with SessionLocal() as db:
+        result = get_system_runs(db, system_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="系统不存在")
+    return result
+
+
+@app.get("/api/review-runs/{run_id}")
+async def get_review_run(run_id: int):
+    """获取某次审核的合并报告详情。"""
+    with SessionLocal() as db:
+        result = get_review_run_detail(db, run_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="审核记录不存在")
+    return result
+
+
+@app.get("/api/review-runs/{run_id}/raw")
+async def get_review_run_raw_report(run_id: int):
+    """获取某次审核的原始 JSON 和合并后 JSON。"""
+    with SessionLocal() as db:
+        result = get_review_run_raw(db, run_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="审核记录不存在")
+    return result
 
 
 # --- 开发测试接口（随代码进度自动扩展） ---

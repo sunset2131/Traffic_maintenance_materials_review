@@ -4,6 +4,7 @@
 # 上传 & 输出
 uploads/
 outputs/
+data/
 test_*.zip
 
 # Python

@@ -35,6 +35,30 @@ def _path_from_env(name: str, default: str) -> Path:
     return path
 
 
+def _sqlite_url_for_path(path: Path) -> str:
+    return f"sqlite:///{path.as_posix()}"
+
+
+def _database_from_env() -> tuple[str, Path | None]:
+    raw_url = (os.environ.get("DATABASE_URL") or "sqlite:///../data/ai_review.db").strip()
+
+    if raw_url == "sqlite:///:memory:":
+        return raw_url, None
+
+    if raw_url.startswith("sqlite:////"):
+        return raw_url, None
+
+    if raw_url.startswith("sqlite:///"):
+        raw_path = raw_url.removeprefix("sqlite:///")
+        db_path = Path(raw_path)
+        if not db_path.is_absolute():
+            db_path = BACKEND_DIR / db_path
+        db_path = db_path.resolve()
+        return _sqlite_url_for_path(db_path), db_path
+
+    return raw_url, None
+
+
 _load_root_env()
 
 # --- 上传 & 输出 ---
@@ -42,6 +66,8 @@ BACKEND_HOST = os.environ.get("BACKEND_HOST", "127.0.0.1")
 BACKEND_PORT = int(os.environ.get("BACKEND_PORT", "8000"))
 UPLOAD_DIR = _path_from_env("UPLOAD_DIR", "uploads")
 OUTPUT_DIR = _path_from_env("OUTPUT_DIR", "outputs")
+DATA_DIR = BASE_DIR / "data"
+DATABASE_URL, DATABASE_PATH = _database_from_env()
 
 # --- AI 服务配置（OpenAI 兼容接口）---
 AI_API_KEY = os.environ.get("AI_API_KEY", "")
