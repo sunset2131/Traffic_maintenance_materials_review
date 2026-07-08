@@ -72,15 +72,16 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
     return matched
 
 
-def run(zip_bytes: bytes) -> dict:
+def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     """
-    执行完整审核管道。
+    执行审核管道。
 
     Args:
         zip_bytes: 上传 ZIP 文件的原始字节
+        target_item_names: 指定审核项名称；None 表示完整审核
 
     Returns:
-        完整审核报告 JSON
+        审核报告 JSON
     """
     # 1. 解压 + 过滤
     extract_dir = extract_and_filter(zip_bytes)
@@ -97,6 +98,18 @@ def run(zip_bytes: bytes) -> dict:
     synonyms = load_synonyms()
     items = match_check_items(domain, check_dirs, rules)
     logger.info(f"匹配到 {len(items)} 个检查项")
+
+    review_scope = "full" if target_item_names is None else "partial"
+    normalized_targets = _normalize_target_item_names(target_item_names)
+    missing_target_items = []
+    if target_item_names is not None:
+        items, missing_target_items = _filter_target_items(items, normalized_targets)
+        logger.info(
+            "指定审核项: %s，过滤后剩余 %s 个检查项，缺失 %s 个",
+            normalized_targets,
+            len(items),
+            len(missing_target_items),
+        )
 
     # 4. 逐检查项处理
     decisions = []
@@ -173,7 +186,58 @@ def run(zip_bytes: bytes) -> dict:
             },
         }
 
+    _apply_review_scope(
+        report=report,
+        review_scope=review_scope,
+        target_item_names=normalized_targets,
+        missing_target_items=missing_target_items,
+    )
+
     return report
+
+
+def _normalize_target_item_names(target_item_names: list[str] | None) -> list[str]:
+    if target_item_names is None:
+        return []
+    result = []
+    seen = set()
+    for name in target_item_names:
+        item_name = str(name or "").strip()
+        if not item_name or item_name in seen:
+            continue
+        seen.add(item_name)
+        result.append(item_name)
+    return result
+
+
+def _filter_target_items(
+    items: list[dict],
+    target_item_names: list[str],
+) -> tuple[list[dict], list[str]]:
+    target_set = set(target_item_names)
+    if not target_set:
+        return [], []
+
+    matched_names = {item["rule"].get("name", "") for item in items}
+    filtered = [
+        item
+        for item in items
+        if item["rule"].get("name", "") in target_set
+    ]
+    missing = [name for name in target_item_names if name not in matched_names]
+    return filtered, missing
+
+
+def _apply_review_scope(
+    report: dict,
+    review_scope: str,
+    target_item_names: list[str],
+    missing_target_items: list[str],
+) -> None:
+    report["review_scope"] = review_scope
+    report["target_item_names"] = target_item_names
+    if missing_target_items:
+        report["missing_target_items"] = missing_target_items
 
 
 def _collect_coverage_docs(dir_path: str) -> list[dict]:
