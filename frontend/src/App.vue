@@ -21,6 +21,20 @@
 
       <div class="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
         <aside class="motion-enter work-panel h-fit p-4">
+          <button
+            type="button"
+            :class="[
+              'mb-4 w-full border px-3 py-3 text-left transition',
+              activeView === 'upload'
+                ? 'border-teal-300 bg-teal-50 text-teal-950'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50',
+            ]"
+            @click="openUploadPage"
+          >
+            <span class="block text-sm font-semibold">上传新系统材料</span>
+            <span class="mt-1 block text-xs text-slate-500">新系统完整审核</span>
+          </button>
+
           <div class="flex items-center justify-between">
             <h2 class="section-title">系统列表</h2>
             <span class="text-xs font-medium text-slate-400">{{ systems.length }} 个系统</span>
@@ -40,6 +54,7 @@
               :class="[
                 'border px-3 py-3 text-left transition',
                 selectedSystemId === system.id
+                  && activeView === 'system'
                   ? 'border-teal-300 bg-teal-50 text-teal-950'
                   : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50',
               ]"
@@ -63,15 +78,48 @@
         </aside>
 
         <section class="flex min-w-0 flex-col gap-5">
+          <section v-if="activeView === 'upload'" class="flex flex-col gap-5">
+            <section class="work-panel p-4 sm:p-5">
+              <div class="flex flex-col gap-3 border-b border-slate-200 pb-4 xl:flex-row xl:items-center xl:justify-between">
+                <div>
+                  <h2 class="section-title">上传新系统材料</h2>
+                  <p class="muted mt-1">{{ uploadPageHint }}</p>
+                </div>
+                <span class="status-pill bg-slate-100 text-slate-600">新系统入口</span>
+              </div>
+              <div class="mt-4 grid gap-3 sm:grid-cols-2">
+                <div class="metric-tile">
+                  <p class="text-xs font-medium text-slate-500">处理范围</p>
+                  <p class="mt-2 text-lg font-semibold text-slate-950">完整审核</p>
+                  <p class="mt-1 text-xs text-slate-500">自动识别系统名称和 BM/S 域</p>
+                </div>
+                <div class="metric-tile">
+                  <p class="text-xs font-medium text-slate-500">保存方式</p>
+                  <p class="mt-2 text-lg font-semibold text-slate-950">新增或归档</p>
+                  <p class="mt-1 text-xs text-slate-500">按识别出的系统维度保存历史</p>
+                </div>
+              </div>
+            </section>
+
+            <UploadZone
+              :loading="loading"
+              :error-message="errorMessage"
+              :selected-system="null"
+              :allowed-modes="['new']"
+              @submit-file="handleUpload"
+            />
+          </section>
+
+          <template v-else>
           <UploadZone
-            class="motion-enter"
             :loading="loading"
             :error-message="errorMessage"
             :selected-system="selectedSystem"
+            :allowed-modes="['recheck', 'full']"
             @submit-file="handleUpload"
           />
 
-          <section class="motion-enter work-panel p-4 sm:p-5">
+          <section class="work-panel p-4 sm:p-5">
             <div class="flex flex-col gap-4 border-b border-slate-200 pb-4 xl:flex-row xl:items-center xl:justify-between">
               <div>
                 <h2 class="section-title">系统概览</h2>
@@ -94,7 +142,7 @@
             </div>
           </section>
 
-          <section class="motion-enter work-panel p-4 sm:p-5">
+          <section class="work-panel p-4 sm:p-5">
             <div class="mb-3 flex items-center justify-between">
               <h2 class="section-title">审核历史</h2>
               <span class="text-xs text-slate-500">{{ runs.length }} 条记录</span>
@@ -105,36 +153,32 @@
             <div v-else-if="!runs.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
               暂无审核历史。
             </div>
-            <div v-else class="grid gap-2 xl:grid-cols-2">
+            <div v-else class="flex flex-col gap-2">
               <button
                 v-for="run in runs"
                 :key="run.id"
                 type="button"
                 :class="[
-                  'border px-3 py-3 text-left transition',
+                  'border px-3 py-2.5 text-left transition',
                   selectedRunId === run.id
                     ? 'border-teal-300 bg-teal-50'
                     : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50',
                 ]"
                 @click="selectRun(run.id)"
               >
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2">
-                    <span class="text-sm font-semibold text-slate-950">第 {{ run.run_no }} 次</span>
-                    <span class="status-pill bg-slate-100 text-slate-600">{{ reviewTypeText(run.review_type) }}</span>
-                  </div>
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+                  <span class="font-semibold text-slate-950">第 {{ run.run_no }} 次</span>
+                  <span class="status-pill bg-slate-100 text-slate-600">{{ reviewTypeText(run.review_type) }}</span>
                   <span :class="['status-pill', statusClass(run.status)]">{{ statusText(run.status) }}</span>
-                </div>
-                <div class="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-500">
-                  <span>均分 {{ formatScore(run.average_score) }}</span>
-                  <span>失败 {{ run.failed ?? 0 }} 项</span>
-                  <span class="text-right">{{ formatDate(run.created_at) }}</span>
+                  <span class="text-slate-500">均分 {{ formatScore(run.average_score) }}</span>
+                  <span class="text-slate-500">失败 {{ run.failed ?? 0 }} 项</span>
+                  <span class="text-slate-500">{{ formatDate(run.created_at) }}</span>
                 </div>
               </button>
             </div>
           </section>
 
-          <section class="motion-enter work-panel overflow-hidden">
+          <section class="work-panel overflow-hidden">
             <div class="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
               <div>
                 <h2 class="section-title">报告详情</h2>
@@ -149,7 +193,7 @@
                     'h-9 px-3 text-xs font-semibold transition',
                     detailTab === tab.value ? 'bg-teal-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50',
                   ]"
-                  @click="detailTab = tab.value"
+                  @click="selectDetailTab(tab.value)"
                 >
                   {{ tab.label }}
                 </button>
@@ -180,18 +224,28 @@
                     <option value="raw">raw_report</option>
                     <option value="merged">merged_report</option>
                   </select>
-                  <button
-                    type="button"
-                    class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
-                    @click="copyJson"
-                  >
-                    复制 JSON
-                  </button>
+                  <div class="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
+                      @click="copyJson"
+                    >
+                      复制 JSON
+                    </button>
+                    <button
+                      type="button"
+                      class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
+                      @click="downloadJson"
+                    >
+                      下载 JSON
+                    </button>
+                  </div>
                 </div>
                 <pre class="max-h-[680px] overflow-auto border border-slate-200 bg-slate-950 p-4 text-xs leading-5 text-slate-100">{{ formattedJson }}</pre>
               </div>
             </div>
           </section>
+          </template>
         </section>
       </div>
     </div>
@@ -209,6 +263,7 @@ import {
   fetchSystemRuns,
   fetchSystems,
   recheckSystem,
+  reviewExistingSystemFull,
   uploadFullReview,
 } from './api'
 
@@ -216,8 +271,10 @@ const systems = ref([])
 const runs = ref([])
 const selectedSystemId = ref(null)
 const selectedRunId = ref(null)
+const activeView = ref('upload')
 const currentReport = ref(null)
 const rawPayload = ref(null)
+const rawPayloadRunId = ref(null)
 const currentFileName = ref('')
 const errorMessage = ref('')
 const loading = ref(false)
@@ -236,6 +293,10 @@ const detailTabs = [
 const selectedSystem = computed(() => systems.value.find((item) => item.id === selectedSystemId.value) || null)
 
 const selectedRun = computed(() => runs.value.find((item) => item.id === selectedRunId.value) || null)
+
+const uploadPageHint = computed(() => {
+  return '上传一个新的交维材料 ZIP，系统会自动识别系统名称和域类型，并保存为完整审核历史。'
+})
 
 const overviewMetrics = computed(() => {
   const summary = currentReport.value?.summary || {}
@@ -285,6 +346,7 @@ async function loadSystems(selectLatest = false) {
       selectedRunId.value = null
       currentReport.value = null
       rawPayload.value = null
+      rawPayloadRunId.value = null
     }
   } catch (error) {
     errorMessage.value = readError(error, '系统列表加载失败。')
@@ -294,9 +356,14 @@ async function loadSystems(selectLatest = false) {
 }
 
 async function selectSystem(systemId) {
+  activeView.value = 'system'
   if (selectedSystemId.value === systemId) return
   selectedSystemId.value = systemId
   await loadRuns(systemId, true)
+}
+
+function openUploadPage() {
+  activeView.value = 'upload'
 }
 
 async function loadRuns(systemId, selectFirst = false) {
@@ -320,9 +387,16 @@ async function selectRun(runId) {
   await loadRunDetail(runId)
 }
 
+async function selectDetailTab(tab) {
+  if (detailTab.value === tab) return
+  detailTab.value = tab
+  if (tab === 'json') await loadRawJson()
+}
+
 async function loadRunDetail(runId) {
   detailLoading.value = true
   rawPayload.value = null
+  rawPayloadRunId.value = null
   errorMessage.value = ''
   try {
     const data = await fetchReviewRun(runId)
@@ -337,11 +411,17 @@ async function loadRunDetail(runId) {
 
 async function loadRawJson(runId = selectedRunId.value) {
   if (!runId) return
+  if (rawPayload.value && rawPayloadRunId.value === runId) return
   rawLoading.value = true
   errorMessage.value = ''
   try {
-    rawPayload.value = await fetchReviewRunRaw(runId)
+    const payload = await fetchReviewRunRaw(runId)
+    if (selectedRunId.value === runId) {
+      rawPayload.value = payload
+      rawPayloadRunId.value = runId
+    }
   } catch (error) {
+    rawPayloadRunId.value = null
     errorMessage.value = readError(error, '原始 JSON 加载失败。')
   } finally {
     rawLoading.value = false
@@ -357,6 +437,8 @@ async function handleUpload({ file, mode }) {
     let result
     if (mode === 'recheck') {
       result = await recheckSystem(selectedSystemId.value, file)
+    } else if (mode === 'full') {
+      result = await reviewExistingSystemFull(selectedSystemId.value, file)
     } else {
       result = await uploadFullReview(file)
     }
@@ -372,9 +454,11 @@ async function handleUpload({ file, mode }) {
       await loadRuns(nextSystemId, true)
     }
     if (result.run?.id) {
+      activeView.value = 'system'
       selectedRunId.value = result.run.id
       currentReport.value = result.report
       rawPayload.value = null
+      rawPayloadRunId.value = null
     }
   } catch (error) {
     errorMessage.value = readError(error, '上传或审核失败，请稍后重试。')
@@ -390,6 +474,20 @@ async function copyJson() {
   } catch (_error) {
     errorMessage.value = '复制失败，请手动选择文本复制。'
   }
+}
+
+function downloadJson() {
+  if (!formattedJson.value || !selectedRunId.value) return
+  const mode = jsonMode.value === 'raw' ? 'raw' : 'merged'
+  const blob = new Blob([formattedJson.value], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `review-run-${selectedRunId.value}-${mode}.json`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
 }
 
 function statusText(status) {

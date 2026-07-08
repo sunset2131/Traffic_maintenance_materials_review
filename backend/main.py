@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from config import BACKEND_HOST, BACKEND_PORT, DATABASE_URL, UPLOAD_DIR, OUTPUT_DIR
 from db.init_db import init_db
+from db.models import System
 from db.session import SessionLocal
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.orchestrator import load_rules, match_check_items
@@ -23,6 +24,7 @@ from services.review_store import (
     get_system_runs,
     list_systems,
     save_full_review,
+    save_full_review_for_system,
 )
 from services.recheck_service import (
     RecheckNotFoundError,
@@ -181,6 +183,77 @@ async def review_archive_full(file: UploadFile = File(...)):
             )
     except Exception as e:
         logger.exception("审核结果保存失败")
+        raise HTTPException(
+            status_code=500,
+            detail=f"审核结果保存失败: {str(e)}",
+        )
+
+
+@app.post("/api/systems/{system_id}/review/full")
+async def review_existing_system_full(system_id: int, file: UploadFile = File(...)):
+    """
+    对已有系统重新执行完整审核，并保存为该系统的新一轮 full 历史记录。
+
+    返回结构尽量保持与 /api/review/full 一致：
+        {
+            "system": {...},
+            "run": {...},
+            "report": {...}
+        }
+    """
+    if not file.filename or not file.filename.lower().endswith(".zip"):
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 .zip 格式的压缩包",
+        )
+
+    with SessionLocal() as db:
+        if db.get(System, system_id) is None:
+            raise HTTPException(status_code=404, detail="系统不存在")
+
+    zip_bytes = await file.read()
+    if not zip_bytes:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+
+    saved_name = f"{int(time.time())}_{file.filename}"
+    saved_path = UPLOAD_DIR / saved_name
+    saved_path.write_bytes(zip_bytes)
+    logger.info(f"重新完整审核文件已保存: {saved_path}")
+
+    try:
+        report = run_pipeline(zip_bytes)
+    except NotImplementedError as e:
+        raise HTTPException(
+            status_code=501,
+            detail={
+                "error": "部分功能尚未实现",
+                "detail": str(e),
+                "hint": "后续开发阶段将逐步实现各模块",
+            },
+        )
+    except Exception as e:
+        logger.exception("重新完整审核管道执行失败")
+        raise HTTPException(
+            status_code=500,
+            detail=f"审核处理失败: {str(e)}",
+        )
+
+    try:
+        with SessionLocal() as db:
+            result = save_full_review_for_system(
+                db=db,
+                system_id=system_id,
+                report=report,
+                source_file_name=file.filename,
+                source_file_size=len(zip_bytes),
+            )
+            if result is None:
+                raise HTTPException(status_code=404, detail="系统不存在")
+            return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("重新完整审核结果保存失败")
         raise HTTPException(
             status_code=500,
             detail=f"审核结果保存失败: {str(e)}",

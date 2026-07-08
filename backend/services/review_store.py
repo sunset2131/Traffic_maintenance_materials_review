@@ -38,57 +38,40 @@ def save_full_review(
             domain=domain,
         )
 
-        summary = report.get("summary") or {}
-        status = _status_from_summary(summary)
-        result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
-        run_no = _next_run_no(db, system.id)
-        report_json = _json_dumps(report)
-
-        run = ReviewRun(
-            system_id=system.id,
-            run_no=run_no,
-            review_type="full",
+        return _save_full_review_to_system(
+            db=db,
+            system=system,
+            report=report,
             source_file_name=source_file_name,
             source_file_size=source_file_size,
-            status=status,
-            result_message=result_message,
-            domain=domain,
-            system_name=system_name,
-            total=_to_int(summary.get("total")),
-            passed=_to_int(summary.get("passed")),
-            failed=_to_int(summary.get("failed")),
-            pass_rate=_to_float(summary.get("pass_rate"), 0),
-            average_score=_to_optional_float(summary.get("average_score")),
-            min_score=_to_optional_float(summary.get("min_score")),
-            max_score=_to_optional_float(summary.get("max_score")),
-            coverage_rate=_to_optional_float(summary.get("coverage_rate")),
-            target_item_names_json=None,
-            merged_report_json=report_json,
-            raw_report_json=report_json,
+            update_system_identity=True,
         )
-        db.add(run)
-        db.flush()
+    except Exception:
+        db.rollback()
+        raise
 
-        for item in report.get("check_results") or []:
-            db.add(_build_review_item(run=run, system=system, item=item))
 
-        system.system_name = system_name
-        system.normalized_name = normalized_name
-        system.domain = domain
-        system.latest_run_id = run.id
-        system.latest_status = status
-        system.latest_score = _to_optional_float(summary.get("average_score"))
-        system.latest_review_at = run.created_at or datetime.utcnow()
+def save_full_review_for_system(
+    db: Session,
+    system_id: int,
+    report: dict,
+    source_file_name: str | None = None,
+    source_file_size: int | None = None,
+) -> dict | None:
+    """Save a full pipeline report as a new run under an existing system."""
+    system = db.get(System, system_id)
+    if system is None:
+        return None
 
-        db.commit()
-        db.refresh(system)
-        db.refresh(run)
-
-        return {
-            "system": system_to_dict(system),
-            "run": run_to_dict(run),
-            "report": report,
-        }
+    try:
+        return _save_full_review_to_system(
+            db=db,
+            system=system,
+            report=report,
+            source_file_name=source_file_name,
+            source_file_size=source_file_size,
+            update_system_identity=False,
+        )
     except Exception:
         db.rollback()
         raise
@@ -319,6 +302,70 @@ def _next_run_no(db: Session, system_id: int) -> int:
         select(func.max(ReviewRun.run_no)).where(ReviewRun.system_id == system_id)
     ).scalar_one()
     return int(latest or 0) + 1
+
+
+def _save_full_review_to_system(
+    db: Session,
+    system: System,
+    report: dict,
+    source_file_name: str | None,
+    source_file_size: int | None,
+    update_system_identity: bool,
+) -> dict:
+    system_name = str(report.get("system_name") or system.system_name or "未知系统")
+    domain = str(report.get("domain") or system.domain or "未知")
+    summary = report.get("summary") or {}
+    status = _status_from_summary(summary)
+    result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
+    run_no = _next_run_no(db, system.id)
+    report_json = _json_dumps(report)
+
+    run = ReviewRun(
+        system_id=system.id,
+        run_no=run_no,
+        review_type="full",
+        source_file_name=source_file_name,
+        source_file_size=source_file_size,
+        status=status,
+        result_message=result_message,
+        domain=domain,
+        system_name=system_name,
+        total=_to_int(summary.get("total")),
+        passed=_to_int(summary.get("passed")),
+        failed=_to_int(summary.get("failed")),
+        pass_rate=_to_float(summary.get("pass_rate"), 0),
+        average_score=_to_optional_float(summary.get("average_score")),
+        min_score=_to_optional_float(summary.get("min_score")),
+        max_score=_to_optional_float(summary.get("max_score")),
+        coverage_rate=_to_optional_float(summary.get("coverage_rate")),
+        target_item_names_json=None,
+        merged_report_json=report_json,
+        raw_report_json=report_json,
+    )
+    db.add(run)
+    db.flush()
+
+    for item in report.get("check_results") or []:
+        db.add(_build_review_item(run=run, system=system, item=item))
+
+    if update_system_identity:
+        system.system_name = system_name
+        system.normalized_name = normalize_system_name(system_name)
+        system.domain = domain
+    system.latest_run_id = run.id
+    system.latest_status = status
+    system.latest_score = _to_optional_float(summary.get("average_score"))
+    system.latest_review_at = run.created_at or datetime.utcnow()
+
+    db.commit()
+    db.refresh(system)
+    db.refresh(run)
+
+    return {
+        "system": system_to_dict(system),
+        "run": run_to_dict(run),
+        "report": report,
+    }
 
 
 def _build_review_item(run: ReviewRun, system: System, item: dict) -> ReviewItem:

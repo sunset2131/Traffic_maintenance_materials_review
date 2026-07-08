@@ -26,6 +26,14 @@ export function uploadFullReview(file) {
   }).then((response) => response.data)
 }
 
+export function reviewExistingSystemFull(systemId, file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  return api.post(`/systems/${systemId}/review/full`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }).then((response) => response.data)
+}
+
 export function recheckSystem(systemId, file) {
   const formData = new FormData()
   formData.append('file', file)

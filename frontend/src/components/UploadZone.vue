@@ -83,6 +83,10 @@ const props = defineProps({
     type: Object,
     default: null,
   },
+  allowedModes: {
+    type: Array,
+    default: () => ['new', 'recheck', 'full'],
+  },
 })
 
 const emit = defineEmits(['submit-file'])
@@ -96,11 +100,13 @@ const mode = ref('new')
 const canRecheck = computed(() => props.selectedSystem?.latest_status === 'failed')
 const hasSystem = computed(() => Boolean(props.selectedSystem?.id))
 
-const modeOptions = computed(() => [
+const allModeOptions = computed(() => [
   { label: '上传新系统材料', value: 'new', disabled: false },
   { label: '复审未通过项', value: 'recheck', disabled: !canRecheck.value },
   { label: '重新完整审核', value: 'full', disabled: !hasSystem.value },
 ])
+
+const modeOptions = computed(() => allModeOptions.value.filter((option) => props.allowedModes.includes(option.value)))
 
 const modeHint = computed(() => {
   if (mode.value === 'recheck') return '只复审当前系统最新记录中的未通过项。'
@@ -129,19 +135,31 @@ const submitDisabled = computed(() => {
 watch(
   () => props.selectedSystem?.id,
   () => {
-    if (mode.value !== 'new' && !hasSystem.value) mode.value = 'new'
-    if (mode.value === 'recheck' && !canRecheck.value) mode.value = 'new'
+    syncMode()
   },
 )
 
 watch(canRecheck, (value) => {
-  if (!value && mode.value === 'recheck') mode.value = 'new'
+  if (!value && mode.value === 'recheck') syncMode()
 })
+
+watch(
+  () => props.allowedModes,
+  () => syncMode(),
+  { immediate: true },
+)
 
 function selectMode(value) {
   const option = modeOptions.value.find((item) => item.value === value)
   if (!option || option.disabled) return
   mode.value = value
+}
+
+function syncMode() {
+  const current = modeOptions.value.find((item) => item.value === mode.value)
+  if (current && !current.disabled) return
+  const next = modeOptions.value.find((item) => !item.disabled) || modeOptions.value[0]
+  if (next) mode.value = next.value
 }
 
 function acceptFile(file) {
