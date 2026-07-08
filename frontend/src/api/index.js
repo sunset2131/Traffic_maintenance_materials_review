@@ -58,6 +58,12 @@ export function fetchReviewRunRaw(runId) {
   return api.get(`/review-runs/${runId}/raw`).then((response) => response.data)
 }
 
+export function downloadReviewRunPdf(runId) {
+  return api.get(`/review-runs/${runId}/report.pdf`, {
+    responseType: 'blob',
+  }).then((response) => response.data)
+}
+
 export async function uploadPipelineZip(file) {
   const formData = new FormData()
   formData.append('file', file)

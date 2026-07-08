@@ -298,6 +298,14 @@
                 </div>
                 <button
                   type="button"
+                  class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
+                  :disabled="!selectedRunId || pdfDownloading"
+                  @click="downloadPdfReport"
+                >
+                  {{ pdfDownloading ? '下载中...' : '下载报告' }}
+                </button>
+                <button
+                  type="button"
                   class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
                   @click="reportDetailExpanded = !reportDetailExpanded"
                 >
@@ -366,6 +374,7 @@ import { animate, stagger } from 'motion'
 import UploadZone from './components/UploadZone.vue'
 import ReviewResult from './components/ReviewResult.vue'
 import {
+  downloadReviewRunPdf,
   fetchReviewRun,
   fetchReviewRunRaw,
   fetchSystemRuns,
@@ -390,6 +399,7 @@ const systemsLoading = ref(false)
 const runsLoading = ref(false)
 const detailLoading = ref(false)
 const rawLoading = ref(false)
+const pdfDownloading = ref(false)
 const detailTab = ref('report')
 const jsonMode = ref('raw')
 const rectificationExpanded = ref(true)
@@ -405,7 +415,7 @@ const selectedSystem = computed(() => systems.value.find((item) => item.id === s
 const selectedRun = computed(() => runs.value.find((item) => item.id === selectedRunId.value) || null)
 
 const uploadPageHint = computed(() => {
-  return '上传一个新的交维材料 ZIP，系统会自动识别系统名称和域类型，并保存为完整审核历史。'
+  return '上传一个新的交维材料 ZIP，系统会自动识别系统名称和域类型，并保存为完整审核历史。 PS:每次提交的压缩包名称和文件夹尽量一致。'
 })
 
 const overviewMetrics = computed(() => {
@@ -609,6 +619,27 @@ function downloadJson() {
   URL.revokeObjectURL(url)
 }
 
+async function downloadPdfReport() {
+  if (!selectedRunId.value || pdfDownloading.value) return
+  pdfDownloading.value = true
+  errorMessage.value = ''
+  try {
+    const blob = await downloadReviewRunPdf(selectedRunId.value)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `review-run-${selectedRunId.value}-report.pdf`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (error) {
+    errorMessage.value = await readBlobError(error, 'PDF 报告下载失败。')
+  } finally {
+    pdfDownloading.value = false
+  }
+}
+
 function statusText(status) {
   if (status === 'passed') return '通过'
   if (status === 'failed') return '未通过'
@@ -732,6 +763,20 @@ function formatDate(value) {
 function readError(error, fallback) {
   const detail = error?.response?.data?.detail
   return typeof detail === 'string' ? detail : detail?.detail || error.message || fallback
+}
+
+async function readBlobError(error, fallback) {
+  const data = error?.response?.data
+  if (data instanceof Blob) {
+    try {
+      const text = await data.text()
+      const parsed = JSON.parse(text)
+      return typeof parsed.detail === 'string' ? parsed.detail : fallback
+    } catch (_error) {
+      return fallback
+    }
+  }
+  return readError(error, fallback)
 }
 
 onMounted(async () => {

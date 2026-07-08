@@ -1,6 +1,7 @@
 """
 交维材料 AI 审核系统 — FastAPI 入口
 """
+import json
 import logging
 import os
 import time
@@ -8,16 +9,18 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
 from config import BACKEND_HOST, BACKEND_PORT, DATABASE_URL, UPLOAD_DIR, OUTPUT_DIR
 from db.init_db import init_db
-from db.models import System
+from db.models import ReviewRun, System
 from db.session import SessionLocal
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.orchestrator import load_rules, match_check_items
 from pipeline.archive_handler import extract_and_filter
 from pipeline.domain_detector import detect_domain
 from pipeline.doc_parser import parse_directory
+from services.pdf_report import build_review_pdf
 from services.review_store import (
     get_review_run_detail,
     get_review_run_raw,
@@ -343,6 +346,40 @@ async def get_review_run_raw_report(run_id: int):
     if result is None:
         raise HTTPException(status_code=404, detail="审核记录不存在")
     return result
+
+
+@app.get("/api/review-runs/{run_id}/report.pdf")
+async def download_review_run_pdf(run_id: int):
+    """下载某次审核的 PDF 报告。"""
+    with SessionLocal() as db:
+        run = db.get(ReviewRun, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="审核记录不存在")
+        try:
+            merged_report = json.loads(run.merged_report_json)
+        except json.JSONDecodeError:
+            logger.exception("审核记录 JSON 解析失败: run_id=%s", run_id)
+            raise HTTPException(status_code=500, detail="审核记录 JSON 解析失败")
+
+        if not isinstance(merged_report, dict):
+            raise HTTPException(status_code=500, detail="审核记录 JSON 格式异常")
+
+        try:
+            pdf_bytes = build_review_pdf(run, merged_report)
+        except RuntimeError as e:
+            raise HTTPException(status_code=501, detail=str(e))
+        except Exception as e:
+            logger.exception("PDF 报告生成失败: run_id=%s", run_id)
+            raise HTTPException(status_code=500, detail=f"PDF 报告生成失败: {str(e)}")
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="review-run-{run_id}-report.pdf"',
+    }
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers=headers,
+    )
 
 
 # --- 开发测试接口（随代码进度自动扩展） ---

@@ -2,7 +2,7 @@
 Persistence service for review results.
 """
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
@@ -431,4 +431,8 @@ def _to_optional_float(value) -> float | None:
 
 
 def _dt(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.isoformat().replace("+00:00", "Z")
