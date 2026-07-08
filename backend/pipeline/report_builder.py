@@ -96,9 +96,39 @@ def build_report(
         "system_name": domain_info.get("system_name", "未知"),
         "domain": domain_info.get("domain", "未知"),
         "check_results": decisions,
+        "rectification_items": build_rectification_items(decisions),
         "coverage": coverage,
         "summary": summary,
     }
+
+
+def build_rectification_items(decisions: list[dict]) -> list[dict]:
+    """
+    Build a deterministic rectification checklist from failed check results.
+
+    Passed items are excluded by default to keep the checklist focused on
+    work that blocks acceptance.
+    """
+    items = []
+    for decision in decisions:
+        if decision.get("pass") is True:
+            continue
+
+        missing_fields = _ensure_list(decision.get("missing_fields"))
+        score = _to_number(decision.get("score"))
+        item = {
+            "item_name": str(decision.get("item_name") or "未命名检查项"),
+            "priority": _rectification_priority(score, missing_fields),
+            "score": score,
+            "missing_fields": missing_fields,
+            "suggestions": _dedupe_text_list(_ensure_list(decision.get("suggestions"))),
+            "deductions": _ensure_list(decision.get("deductions")),
+            "reason": str(decision.get("reason") or ""),
+        }
+        items.append(item)
+
+    items.sort(key=_rectification_sort_key)
+    return items
 
 
 def analyze_coverage(all_docs: list[dict]) -> dict:
@@ -160,6 +190,46 @@ def _to_number(value):
         return round(float(value), 2)
     except (TypeError, ValueError):
         return None
+
+
+def _rectification_priority(score: int | float | None, missing_fields: list) -> str:
+    if score is None or score < 60 or len(missing_fields) >= 3:
+        return "high"
+    if score < PASS_THRESHOLD or missing_fields:
+        return "medium"
+    return "low"
+
+
+def _rectification_sort_key(item: dict) -> tuple:
+    priority_order = {"high": 0, "medium": 1, "low": 2}
+    score = item.get("score")
+    score_sort = score if score is not None else -1
+    return (
+        priority_order.get(item.get("priority"), 3),
+        score_sort,
+        -len(item.get("missing_fields") or []),
+        str(item.get("item_name") or ""),
+    )
+
+
+def _ensure_list(value) -> list:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def _dedupe_text_list(values: list) -> list[str]:
+    result = []
+    seen = set()
+    for value in values:
+        text = str(value or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        result.append(text)
+    return result
 
 
 def _doc_search_text(doc: dict) -> str:

@@ -178,72 +178,180 @@
             </div>
           </section>
 
+          <section class="work-panel p-4 sm:p-5">
+            <div class="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 class="section-title">整改项清单</h2>
+                <p class="muted mt-1">基于当前报告未通过检查项汇总。</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="status-pill bg-slate-100 text-slate-600">{{ rectificationItems.length }} 项</span>
+                <button
+                  type="button"
+                  class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
+                  @click="rectificationExpanded = !rectificationExpanded"
+                >
+                  {{ rectificationExpanded ? '收起' : '展开' }}
+                </button>
+              </div>
+            </div>
+
+            <template v-if="rectificationExpanded">
+              <div v-if="!currentReport" class="mt-4 border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+                选择审核历史后查看整改项。
+              </div>
+              <div v-else-if="!rectificationItems.length" class="mt-4 border border-emerald-200 bg-emerald-50 px-4 py-8 text-center text-sm text-emerald-700">
+                当前报告暂无整改项。
+              </div>
+              <div v-else class="mt-4 flex flex-col gap-3">
+                <article
+                  v-for="item in rectificationItems"
+                  :key="item.item_name"
+                  class="border border-slate-200 bg-white p-4"
+                >
+                  <div class="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
+                    <div class="min-w-0">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <h3 class="text-base font-semibold text-slate-950">{{ item.item_name || '未命名检查项' }}</h3>
+                        <span :class="['status-pill', priorityClass(item.priority)]">
+                          {{ priorityText(item.priority) }}
+                        </span>
+                      </div>
+                      <p class="mt-2 text-sm leading-6 text-slate-600">{{ item.reason || '暂无审核说明。' }}</p>
+                    </div>
+                    <div class="shrink-0 border border-slate-200 bg-slate-50 px-3 py-2 text-center">
+                      <p class="text-xs font-medium text-slate-500">评分</p>
+                      <p class="mt-1 text-xl font-semibold text-slate-950">{{ formatScore(item.score) }}</p>
+                    </div>
+                  </div>
+
+                  <div class="mt-4 grid gap-4 lg:grid-cols-3">
+                    <div>
+                      <p class="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">缺失字段</p>
+                      <div v-if="item.missing_fields?.length" class="mt-2 flex flex-wrap gap-2">
+                        <span
+                          v-for="field in item.missing_fields"
+                          :key="field"
+                          class="inline-flex min-h-8 max-w-full items-center border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium leading-5 text-red-700"
+                        >
+                          {{ field }}
+                        </span>
+                      </div>
+                      <p v-else class="mt-2 text-sm text-slate-500">暂无缺失字段。</p>
+                    </div>
+
+                    <div>
+                      <p class="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">整改建议</p>
+                      <ol v-if="item.suggestions?.length" class="mt-2 space-y-2">
+                        <li
+                          v-for="(suggestion, idx) in item.suggestions"
+                          :key="idx"
+                          class="flex gap-2 border border-sky-200 bg-sky-50 px-3 py-2 text-sm leading-6 text-sky-950"
+                        >
+                          <span class="shrink-0 font-semibold">{{ idx + 1 }}.</span>
+                          <span class="min-w-0 break-words">{{ suggestion }}</span>
+                        </li>
+                      </ol>
+                      <p v-else class="mt-2 text-sm text-slate-500">暂无整改建议。</p>
+                    </div>
+
+                    <div>
+                      <p class="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">扣分原因</p>
+                      <ol v-if="item.deductions?.length" class="mt-2 space-y-2">
+                        <li
+                          v-for="(deduction, idx) in item.deductions"
+                          :key="idx"
+                          class="flex gap-2 border border-amber-200 bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-950"
+                        >
+                          <span class="shrink-0 font-semibold">{{ idx + 1 }}.</span>
+                          <span class="min-w-0 break-words">{{ deduction.reason || '未给出原因' }}</span>
+                        </li>
+                      </ol>
+                      <p v-else class="mt-2 text-sm text-slate-500">暂无扣分项。</p>
+                    </div>
+                  </div>
+                </article>
+              </div>
+            </template>
+          </section>
+
           <section class="work-panel overflow-hidden">
             <div class="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
               <div>
                 <h2 class="section-title">报告详情</h2>
                 <p class="muted mt-1">{{ selectedRunId ? `当前记录 #${selectedRunId}` : '点击历史记录后查看报告。' }}</p>
               </div>
-              <div class="inline-flex overflow-hidden border border-slate-200 bg-white">
+              <div class="flex flex-wrap items-center gap-2">
+                <div v-if="reportDetailExpanded" class="inline-flex overflow-hidden border border-slate-200 bg-white">
+                  <button
+                    v-for="tab in detailTabs"
+                    :key="tab.value"
+                    type="button"
+                    :class="[
+                      'h-9 px-3 text-xs font-semibold transition',
+                      detailTab === tab.value ? 'bg-teal-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50',
+                    ]"
+                    @click="selectDetailTab(tab.value)"
+                  >
+                    {{ tab.label }}
+                  </button>
+                </div>
                 <button
-                  v-for="tab in detailTabs"
-                  :key="tab.value"
                   type="button"
-                  :class="[
-                    'h-9 px-3 text-xs font-semibold transition',
-                    detailTab === tab.value ? 'bg-teal-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50',
-                  ]"
-                  @click="selectDetailTab(tab.value)"
+                  class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
+                  @click="reportDetailExpanded = !reportDetailExpanded"
                 >
-                  {{ tab.label }}
+                  {{ reportDetailExpanded ? '收起' : '展开' }}
                 </button>
               </div>
             </div>
 
-            <ReviewResult
-              v-if="detailTab === 'report'"
-              :result="currentReport"
-              :loading="detailLoading || loading"
-              :file-name="currentFileName"
-              embedded
-            />
+            <template v-if="reportDetailExpanded">
+              <ReviewResult
+                v-if="detailTab === 'report'"
+                :result="currentReport"
+                :loading="detailLoading || loading"
+                :file-name="currentFileName"
+                embedded
+              />
 
-            <div v-else class="p-4 sm:p-5">
-              <div v-if="rawLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-                正在加载原始 JSON...
-              </div>
-              <div v-else-if="!rawPayload" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-                暂无原始 JSON。
-              </div>
-              <div v-else class="flex flex-col gap-3">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <select
-                    v-model="jsonMode"
-                    class="h-9 border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-600 outline-none"
-                  >
-                    <option value="raw">raw_report</option>
-                    <option value="merged">merged_report</option>
-                  </select>
-                  <div class="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
-                      @click="copyJson"
-                    >
-                      复制 JSON
-                    </button>
-                    <button
-                      type="button"
-                      class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
-                      @click="downloadJson"
-                    >
-                      下载 JSON
-                    </button>
-                  </div>
+              <div v-else class="p-4 sm:p-5">
+                <div v-if="rawLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+                  正在加载原始 JSON...
                 </div>
-                <pre class="max-h-[680px] overflow-auto border border-slate-200 bg-slate-950 p-4 text-xs leading-5 text-slate-100">{{ formattedJson }}</pre>
+                <div v-else-if="!rawPayload" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+                  暂无原始 JSON。
+                </div>
+                <div v-else class="flex flex-col gap-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <select
+                      v-model="jsonMode"
+                      class="h-9 border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-600 outline-none"
+                    >
+                      <option value="raw">raw_report</option>
+                      <option value="merged">merged_report</option>
+                    </select>
+                    <div class="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
+                        @click="copyJson"
+                      >
+                        复制 JSON
+                      </button>
+                      <button
+                        type="button"
+                        class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
+                        @click="downloadJson"
+                      >
+                        下载 JSON
+                      </button>
+                    </div>
+                  </div>
+                  <pre class="max-h-[680px] overflow-auto border border-slate-200 bg-slate-950 p-4 text-xs leading-5 text-slate-100">{{ formattedJson }}</pre>
+                </div>
               </div>
-            </div>
+            </template>
           </section>
           </template>
         </section>
@@ -284,6 +392,8 @@ const detailLoading = ref(false)
 const rawLoading = ref(false)
 const detailTab = ref('report')
 const jsonMode = ref('raw')
+const rectificationExpanded = ref(true)
+const reportDetailExpanded = ref(true)
 
 const detailTabs = [
   { label: '报告视图', value: 'report' },
@@ -322,6 +432,15 @@ const overviewMetrics = computed(() => {
       hint: selectedSystem.value?.domain || '-',
     },
   ]
+})
+
+const rectificationItems = computed(() => {
+  const report = currentReport.value
+  if (!report) return []
+  if (Array.isArray(report.rectification_items)) {
+    return report.rectification_items
+  }
+  return buildRectificationItems(report.check_results || [])
 })
 
 const formattedJson = computed(() => {
@@ -513,6 +632,84 @@ function resultMessage(status) {
 function reviewTypeText(type) {
   if (type === 'recheck') return '复审'
   return '完整审核'
+}
+
+function priorityText(priority) {
+  if (priority === 'high') return '高优先级'
+  if (priority === 'medium') return '中优先级'
+  if (priority === 'low') return '低优先级'
+  return '未分级'
+}
+
+function priorityClass(priority) {
+  if (priority === 'high') return 'bg-red-50 text-red-700'
+  if (priority === 'medium') return 'bg-amber-50 text-amber-700'
+  if (priority === 'low') return 'bg-sky-50 text-sky-700'
+  return 'bg-slate-100 text-slate-600'
+}
+
+function buildRectificationItems(checkResults) {
+  return checkResults
+    .filter((item) => (item.pass ?? item.passed) !== true)
+    .map((item) => {
+      const missingFields = ensureArray(item.missing_fields)
+      const score = toOptionalScore(item.score)
+      return {
+        item_name: item.item_name || '未命名检查项',
+        priority: rectificationPriority(score, missingFields),
+        score,
+        missing_fields: missingFields,
+        suggestions: dedupeTextList(ensureArray(item.suggestions)),
+        deductions: ensureArray(item.deductions),
+        reason: item.reason || '',
+      }
+    })
+    .sort(rectificationSort)
+}
+
+function rectificationPriority(score, missingFields) {
+  if (score === null || score < 60 || missingFields.length >= 3) return 'high'
+  if (score < 80 || missingFields.length) return 'medium'
+  return 'low'
+}
+
+function rectificationSort(a, b) {
+  const priorityOrder = { high: 0, medium: 1, low: 2 }
+  const aPriority = priorityOrder[a.priority] ?? 3
+  const bPriority = priorityOrder[b.priority] ?? 3
+  if (aPriority !== bPriority) return aPriority - bPriority
+
+  const aScore = a.score ?? -1
+  const bScore = b.score ?? -1
+  if (aScore !== bScore) return aScore - bScore
+
+  const missingDiff = (b.missing_fields?.length || 0) - (a.missing_fields?.length || 0)
+  if (missingDiff !== 0) return missingDiff
+
+  return String(a.item_name || '').localeCompare(String(b.item_name || ''), 'zh-CN')
+}
+
+function ensureArray(value) {
+  if (Array.isArray(value)) return value
+  if (value === undefined || value === null) return []
+  return [value]
+}
+
+function dedupeTextList(values) {
+  const seen = new Set()
+  const result = []
+  values.forEach((value) => {
+    const text = String(value || '').trim()
+    if (!text || seen.has(text)) return
+    seen.add(text)
+    result.push(text)
+  })
+  return result
+}
+
+function toOptionalScore(value) {
+  if (value === undefined || value === null || Number.isNaN(Number(value))) return null
+  return Number(value)
 }
 
 function formatScore(value) {
