@@ -1,5 +1,63 @@
 <template>
-  <article class="check-card border border-slate-200 bg-white p-4 shadow-sm">
+  <article
+    ref="cardRef"
+    class="check-card relative border border-slate-200 bg-white p-4 shadow-sm"
+    @mouseenter="handleCardEnter"
+    @mouseleave="handleCardLeave"
+  >
+    <div
+      v-if="showFieldPopover"
+      class="fixed z-50 max-h-[420px] w-[420px] max-w-[calc(100vw-2rem)] overflow-auto border border-slate-200 bg-white p-4 text-left shadow-xl"
+      :style="popoverStyle"
+      @mouseenter="handlePopoverEnter"
+      @mouseleave="handlePopoverLeave"
+    >
+      <div class="flex items-center justify-between border-b border-slate-200 pb-3">
+        <p class="text-sm font-semibold text-slate-950">提取信息</p>
+        <span class="text-xs text-slate-500">{{ fieldEntries.length }} 个字段</span>
+      </div>
+
+      <div v-if="fieldEntries.length" class="mt-3 flex flex-col gap-3">
+        <div
+          v-for="field in fieldEntries"
+          :key="field.name"
+          class="min-w-0 border border-slate-200 bg-slate-50 px-3 py-2"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="min-w-0 break-words text-sm font-semibold text-slate-950">{{ field.name }}</p>
+            <span :class="['status-pill', field.found ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700']">
+              {{ field.found ? '已发现' : '未发现' }}
+            </span>
+          </div>
+          <div v-if="field.found" class="mt-2 space-y-1 text-xs leading-5 text-slate-600">
+            <p class="min-w-0 break-words">
+              <span class="font-semibold text-slate-700">值：</span>{{ field.value }}
+            </p>
+            <p class="min-w-0 break-words text-slate-500">
+              <span class="font-semibold text-slate-600">来源：</span>{{ field.source }}
+            </p>
+            <p class="min-w-0 break-words">
+              <span class="font-semibold text-slate-700">置信度：</span>{{ field.confidence }}
+            </p>
+            <p class="min-w-0 break-words text-slate-500">
+              <span class="font-semibold text-slate-600">证据：</span>{{ field.evidence }}
+            </p>
+          </div>
+          <p v-else class="mt-2 text-xs leading-5 text-slate-500">
+            未发现
+          </p>
+          <div v-if="field.found && (field.matchedBy !== '-' || field.originalField !== '-')" class="mt-2 flex flex-wrap gap-2 text-xs text-slate-400">
+            <span v-if="field.matchedBy !== '-'" class="min-w-0 break-words">匹配：{{ field.matchedBy }}</span>
+            <span v-if="field.originalField !== '-'" class="min-w-0 break-words">原字段：{{ field.originalField }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div v-else class="mt-3 border border-slate-200 bg-slate-50 px-3 py-6 text-center text-sm text-slate-500">
+        暂无提取字段信息
+      </div>
+    </div>
+
     <div class="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
       <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-2">
@@ -87,7 +145,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 
 const props = defineProps({
   item: {
@@ -104,6 +162,32 @@ const score = computed(() => Number(props.item.score ?? 0))
 const deductions = computed(() => props.item.deductions || [])
 const suggestions = computed(() => props.item.suggestions || [])
 const missingFields = computed(() => props.item.missing_fields || [])
+const showFieldPopover = ref(false)
+const hoverTimer = ref(null)
+const hideTimer = ref(null)
+const cardRef = ref(null)
+const popoverPosition = ref({ left: 0, top: 0 })
+const fieldEntries = computed(() => {
+  const fields = props.item.fields || {}
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return []
+
+  return Object.entries(fields).map(([name, rawEntry]) => {
+    const entry = rawEntry && typeof rawEntry === 'object' && !Array.isArray(rawEntry)
+      ? rawEntry
+      : { found: Boolean(rawEntry), value: rawEntry }
+
+    return {
+      name: fallbackText(name),
+      found: entry.found === true,
+      value: truncateText(fallbackText(entry.value), 160),
+      source: fallbackText(entry.source),
+      evidence: truncateText(fallbackText(entry.evidence), 240),
+      confidence: fallbackText(entry.confidence),
+      matchedBy: fallbackText(entry.matched_by),
+      originalField: fallbackText(entry.original_field),
+    }
+  })
+})
 
 const levelMap = {
   excellent: { text: '优秀', className: 'bg-emerald-50 text-emerald-700' },
@@ -127,6 +211,10 @@ const passStatus = computed(() => {
 const scoreRingStyle = computed(() => ({
   background: `conic-gradient(#14b8a6 ${Math.min(score.value, 100)}%, #e2e8f0 0)`,
 }))
+const popoverStyle = computed(() => ({
+  left: `${popoverPosition.value.left}px`,
+  top: `${popoverPosition.value.top}px`,
+}))
 
 const dimensionMap = {
   completeness: '完整性',
@@ -138,6 +226,86 @@ const dimensionMap = {
 function formatDimension(dimension) {
   return dimensionMap[dimension] || dimension || '评分维度'
 }
+
+function fallbackText(value) {
+  if (value === undefined || value === null) return '-'
+  const text = String(value).trim()
+  return text || '-'
+}
+
+function truncateText(value, maxLength) {
+  const text = fallbackText(value)
+  if (text === '-' || text.length <= maxLength) return text
+  return `${text.slice(0, maxLength)}...`
+}
+
+function clearHoverTimer() {
+  if (!hoverTimer.value) return
+  window.clearTimeout(hoverTimer.value)
+  hoverTimer.value = null
+}
+
+function clearHideTimer() {
+  if (!hideTimer.value) return
+  window.clearTimeout(hideTimer.value)
+  hideTimer.value = null
+}
+
+function handleCardEnter() {
+  clearHoverTimer()
+  clearHideTimer()
+  hoverTimer.value = window.setTimeout(() => {
+    updatePopoverPosition()
+    showFieldPopover.value = true
+    hoverTimer.value = null
+  }, 600)
+}
+
+function handleCardLeave() {
+  clearHoverTimer()
+  schedulePopoverHide()
+}
+
+function handlePopoverEnter() {
+  clearHideTimer()
+}
+
+function handlePopoverLeave() {
+  schedulePopoverHide()
+}
+
+function schedulePopoverHide() {
+  clearHideTimer()
+  hideTimer.value = window.setTimeout(() => {
+    showFieldPopover.value = false
+    hideTimer.value = null
+  }, 250)
+}
+
+function updatePopoverPosition() {
+  const rect = cardRef.value?.getBoundingClientRect()
+  if (!rect) return
+
+  const gap = 12
+  const margin = 16
+  const popoverWidth = Math.min(420, window.innerWidth - margin * 2)
+  const popoverHeight = 420
+  const rightSideLeft = rect.right + gap
+  const left = rightSideLeft + popoverWidth <= window.innerWidth - margin
+    ? rightSideLeft
+    : Math.max(margin, window.innerWidth - margin - popoverWidth)
+  const top = Math.min(
+    Math.max(margin, rect.top),
+    Math.max(margin, window.innerHeight - margin - popoverHeight),
+  )
+
+  popoverPosition.value = { left, top }
+}
+
+onBeforeUnmount(() => {
+  clearHoverTimer()
+  clearHideTimer()
+})
 
 const scoreDetails = computed(() => {
   const detail = props.item.score_detail || {}
