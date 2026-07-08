@@ -114,8 +114,9 @@ const levelMap = {
 
 const levelText = computed(() => levelMap[props.item.score_level]?.text || props.item.score_level || '未评级')
 const levelClass = computed(() => levelMap[props.item.score_level]?.className || 'bg-slate-100 text-slate-600')
+const isPassed = computed(() => props.item.pass ?? props.item.passed)
 const passStatus = computed(() => {
-  if (props.item.pass === true) {
+  if (isPassed.value === true) {
     return { text: '通过', className: 'bg-emerald-50 text-emerald-700' }
   }
   if (props.item.score_level === 'warning') {

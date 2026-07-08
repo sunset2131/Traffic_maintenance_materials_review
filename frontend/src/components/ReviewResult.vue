@@ -1,6 +1,6 @@
 <template>
-  <section class="work-panel min-h-[420px] p-4 sm:p-5">
-    <div class="flex flex-col gap-3 border-b border-slate-200 pb-4 xl:flex-row xl:items-center xl:justify-between">
+  <section :class="[embedded ? 'min-h-[420px] p-4 sm:p-5' : 'work-panel min-h-[420px] p-4 sm:p-5']">
+    <div v-if="!embedded" class="flex flex-col gap-3 border-b border-slate-200 pb-4 xl:flex-row xl:items-center xl:justify-between">
       <div>
         <h2 class="section-title">审核结果</h2>
         <p class="muted mt-1">
@@ -103,6 +103,10 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  embedded: {
+    type: Boolean,
+    default: false,
+  },
 })
 
 const report = computed(() => props.result?.steps?.['5_pipeline']?.report || props.result)
@@ -123,8 +127,8 @@ const filterOptions = [
 
 const visibleCheckResults = computed(() => {
   const filtered = checkResults.value.filter((item) => {
-    if (resultFilter.value === 'pass') return item.pass === true
-    if (resultFilter.value === 'fail') return item.pass !== true
+    if (resultFilter.value === 'pass') return itemPass(item) === true
+    if (resultFilter.value === 'fail') return itemPass(item) !== true
     return true
   })
 
@@ -174,6 +178,10 @@ function toScore(value) {
 function formatPercent(value) {
   if (value === undefined || value === null || Number.isNaN(Number(value))) return '-'
   return `${Math.round(Number(value) * 100)}%`
+}
+
+function itemPass(item) {
+  return item.pass ?? item.passed
 }
 
 watch(

@@ -24,6 +24,11 @@ from services.review_store import (
     list_systems,
     save_full_review,
 )
+from services.recheck_service import (
+    RecheckNotFoundError,
+    RecheckStateError,
+    recheck_failed_items,
+)
 
 # 日志配置
 logging.basicConfig(
@@ -179,6 +184,54 @@ async def review_archive_full(file: UploadFile = File(...)):
         raise HTTPException(
             status_code=500,
             detail=f"审核结果保存失败: {str(e)}",
+        )
+
+
+@app.post("/api/systems/{system_id}/recheck")
+async def recheck_system_failed_items(system_id: int, file: UploadFile = File(...)):
+    """上传整改后的 ZIP，只复审目标系统最新审核中的未通过项。"""
+    if not file.filename or not file.filename.lower().endswith(".zip"):
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 .zip 格式的压缩包",
+        )
+
+    zip_bytes = await file.read()
+    if not zip_bytes:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+
+    saved_name = f"{int(time.time())}_{file.filename}"
+    saved_path = UPLOAD_DIR / saved_name
+    saved_path.write_bytes(zip_bytes)
+    logger.info(f"复审文件已保存: {saved_path}")
+
+    try:
+        with SessionLocal() as db:
+            return recheck_failed_items(
+                db=db,
+                system_id=system_id,
+                zip_bytes=zip_bytes,
+                source_file_name=file.filename,
+                source_file_size=len(zip_bytes),
+            )
+    except RecheckNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except RecheckStateError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except NotImplementedError as e:
+        raise HTTPException(
+            status_code=501,
+            detail={
+                "error": "部分功能尚未实现",
+                "detail": str(e),
+                "hint": "后续开发阶段将逐步实现各模块",
+            },
+        )
+    except Exception as e:
+        logger.exception("复审处理失败")
+        raise HTTPException(
+            status_code=500,
+            detail=f"复审处理失败: {str(e)}",
         )
 
 

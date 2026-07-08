@@ -94,6 +94,72 @@ def save_full_review(
         raise
 
 
+def save_recheck_review(
+    db: Session,
+    system: System,
+    raw_report: dict,
+    merged_report: dict,
+    target_item_names: list[str],
+    source_file_name: str | None = None,
+    source_file_size: int | None = None,
+) -> dict:
+    """Save a recheck run with raw partial report and merged final report."""
+    summary = merged_report.get("summary") or {}
+    status = _status_from_summary(summary)
+    result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
+    run_no = _next_run_no(db, system.id)
+
+    try:
+        run = ReviewRun(
+            system_id=system.id,
+            run_no=run_no,
+            review_type="recheck",
+            source_file_name=source_file_name,
+            source_file_size=source_file_size,
+            status=status,
+            result_message=result_message,
+            domain=str(merged_report.get("domain") or system.domain),
+            system_name=str(merged_report.get("system_name") or system.system_name),
+            total=_to_int(summary.get("total")),
+            passed=_to_int(summary.get("passed")),
+            failed=_to_int(summary.get("failed")),
+            pass_rate=_to_float(summary.get("pass_rate"), 0),
+            average_score=_to_optional_float(summary.get("average_score")),
+            min_score=_to_optional_float(summary.get("min_score")),
+            max_score=_to_optional_float(summary.get("max_score")),
+            coverage_rate=_to_optional_float(summary.get("coverage_rate")),
+            target_item_names_json=_json_dumps(target_item_names),
+            merged_report_json=_json_dumps(merged_report),
+            raw_report_json=_json_dumps(raw_report),
+        )
+        db.add(run)
+        db.flush()
+
+        for item in merged_report.get("check_results") or []:
+            db.add(_build_review_item(run=run, system=system, item=item))
+
+        system.system_name = run.system_name
+        system.domain = run.domain
+        system.latest_run_id = run.id
+        system.latest_status = status
+        system.latest_score = _to_optional_float(summary.get("average_score"))
+        system.latest_review_at = run.created_at or datetime.utcnow()
+
+        db.commit()
+        db.refresh(system)
+        db.refresh(run)
+
+        return {
+            "system": system_to_dict(system),
+            "run": run_to_dict(run),
+            "report": merged_report,
+            "raw_report": raw_report,
+        }
+    except Exception:
+        db.rollback()
+        raise
+
+
 def system_to_dict(system: System) -> dict:
     return {
         "id": system.id,

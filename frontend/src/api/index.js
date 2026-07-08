@@ -18,6 +18,38 @@ export function uploadZip(file) {
   }).then((response) => response.data)
 }
 
+export function uploadFullReview(file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  return api.post('/review/full', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }).then((response) => response.data)
+}
+
+export function recheckSystem(systemId, file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  return api.post(`/systems/${systemId}/recheck`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }).then((response) => response.data)
+}
+
+export function fetchSystems() {
+  return api.get('/systems').then((response) => response.data)
+}
+
+export function fetchSystemRuns(systemId) {
+  return api.get(`/systems/${systemId}/runs`).then((response) => response.data)
+}
+
+export function fetchReviewRun(runId) {
+  return api.get(`/review-runs/${runId}`).then((response) => response.data)
+}
+
+export function fetchReviewRunRaw(runId) {
+  return api.get(`/review-runs/${runId}/raw`).then((response) => response.data)
+}
+
 export async function uploadPipelineZip(file) {
   const formData = new FormData()
   formData.append('file', file)
