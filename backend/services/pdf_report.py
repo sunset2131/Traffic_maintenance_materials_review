@@ -134,6 +134,11 @@ def _summary_section(run, report, styles, LongTable, TableStyle, colors, Spacer)
 
 def _rectification_section(report, styles, KeepTogether, LongTable, TableStyle, colors, Spacer) -> list:
     items = _rectification_items(report)
+    check_items_by_name = {
+        _text(item.get("item_name"), "未命名检查项"): item
+        for item in report.get("check_results") or []
+        if isinstance(item, dict)
+    }
     story = [_paragraph("整改项清单", styles["h1"])]
     if not items:
         story.append(_paragraph("当前报告暂无整改项。", styles["body"]))
@@ -141,11 +146,14 @@ def _rectification_section(report, styles, KeepTogether, LongTable, TableStyle, 
         return story
 
     for index, item in enumerate(items, start=1):
-        title = f"{index}. {_text(item.get('item_name'), '未命名检查项')} - {_priority_text(item.get('priority'))} - 评分 {_format_score(item.get('score'))}"
+        item_name = _text(item.get("item_name"), "未命名检查项")
+        check_item = check_items_by_name.get(item_name) or item
+        title = f"{index}. {item_name} - {_priority_text(item.get('priority'))} - 评分 {_format_score(item.get('score'))}"
         block = [
             _paragraph(title, styles["h2"]),
             _table(
                 [
+                    ["材料时间", _time_text(check_item.get("time"))],
                     ["缺失字段", _join_list(item.get("missing_fields"))],
                     ["整改建议", _join_list(item.get("suggestions"))],
                     ["扣分原因", _deductions_text(item.get("deductions"))],
@@ -159,7 +167,16 @@ def _rectification_section(report, styles, KeepTogether, LongTable, TableStyle, 
             ),
             Spacer(1, 6),
         ]
-        story.append(KeepTogether(block))
+        field_table = _field_time_table(check_item, LongTable, TableStyle, colors, styles)
+        if field_table is not None:
+            block.extend([
+                _paragraph("单项字段表", styles["h2"]),
+                field_table,
+                Spacer(1, 6),
+            ])
+            story.extend(block)
+        else:
+            story.append(KeepTogether(block))
     return story
 
 
@@ -179,6 +196,9 @@ def _check_detail_section(report, styles, KeepTogether, LongTable, TableStyle, c
         )
         detail_rows = [
             ["评分明细", _score_detail_text(score_detail)],
+            ["材料时间", _time_text(item.get("time"))],
+            ["候选时间", _time_candidates_text(item.get("time_candidates"))],
+            ["AI补充判断", _time_ai_review_text(item.get("time_ai_review"))],
             ["缺失字段", _join_list(item.get("missing_fields"))],
             ["整改建议", _join_list(item.get("suggestions"))],
             ["扣分原因", _deductions_text(item.get("deductions"))],
@@ -189,7 +209,16 @@ def _check_detail_section(report, styles, KeepTogether, LongTable, TableStyle, c
             _table(detail_rows, LongTable, TableStyle, colors, col_widths=[70, 370], styles=styles),
             Spacer(1, 6),
         ]
-        story.append(KeepTogether(block))
+        field_table = _field_time_table(item, LongTable, TableStyle, colors, styles)
+        if field_table is not None:
+            block.extend([
+                _paragraph("单项字段表", styles["h2"]),
+                field_table,
+                Spacer(1, 6),
+            ])
+            story.extend(block)
+        else:
+            story.append(KeepTogether(block))
     return story
 
 
@@ -229,6 +258,53 @@ def _table(rows, LongTable, TableStyle, colors, col_widths, styles, has_header: 
         commands.append(("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F8FAFC")))
     table.setStyle(TableStyle(commands))
     return table
+
+
+def _field_time_table(item: dict, LongTable, TableStyle, colors, styles):
+    fields = item.get("fields") if isinstance(item, dict) else None
+    if not isinstance(fields, dict) or not fields:
+        return None
+
+    rows = [["字段", "状态", "值", "来源", "时间", "时间来源", "时间类型", "时间证据"]]
+    for field_name, raw_entry in fields.items():
+        entry = raw_entry if isinstance(raw_entry, dict) else {"found": bool(raw_entry), "value": raw_entry}
+        time_info = _pick_time_entry(entry)
+        rows.append([
+            _text(field_name, "未命名字段"),
+            "已发现" if entry.get("found") is True else "未发现",
+            _text(entry.get("value"), "-"),
+            _text(entry.get("source"), "-"),
+            _text(time_info.get("value") if isinstance(time_info, dict) else None, "-"),
+            _text(time_info.get("source") if isinstance(time_info, dict) else None, "-"),
+            _text(time_info.get("kind") if isinstance(time_info, dict) else None, "-"),
+            _text(time_info.get("evidence") if isinstance(time_info, dict) else None, "-"),
+        ])
+
+    return _table(
+        rows,
+        LongTable,
+        TableStyle,
+        colors,
+        col_widths=[58, 38, 82, 58, 70, 46, 46, 82],
+        styles=styles,
+        has_header=True,
+    )
+
+
+def _pick_time_entry(value) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    time_info = value.get("time")
+    if isinstance(time_info, dict) and time_info.get("value"):
+        return time_info
+    file_time = value.get("file_time")
+    if isinstance(file_time, dict) and file_time.get("value"):
+        return file_time
+    if isinstance(time_info, dict):
+        return time_info
+    if isinstance(file_time, dict):
+        return file_time
+    return None
 
 
 def _paragraph(value, style):
@@ -339,6 +415,69 @@ def _deductions_text(value) -> str:
         else:
             parts.append(_text(item))
     return "；".join(parts)
+
+
+def _time_text(value) -> str:
+    if not isinstance(value, dict) or not value.get("value"):
+        return "无"
+    parts = [
+        _text(value.get("value")),
+        _time_kind_text(value.get("kind")),
+        f"来源:{_time_source_text(value.get('source'))}" if value.get("source") else "",
+        f"置信度:{_text(value.get('confidence'))}" if value.get("confidence") else "",
+    ]
+    text = " / ".join(part for part in parts if part)
+    evidence = _text(value.get("evidence"))
+    return f"{text}；证据：{evidence}" if evidence else text
+
+
+def _time_candidates_text(value) -> str:
+    candidates = []
+    seen = set()
+    for item in _ensure_list(value):
+        if not isinstance(item, dict) or not item.get("value"):
+            continue
+        key = (
+            item.get("value"),
+            item.get("source"),
+            item.get("kind"),
+            item.get("evidence"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append(_time_text(item))
+        if len(candidates) >= 3:
+            break
+    return "；".join(candidates) if candidates else "无"
+
+
+def _time_source_text(value) -> str:
+    mapping = {
+        "document_content": "文档正文",
+        "file_metadata": "文件元数据",
+        "zip_entry": "ZIP 原始条目",
+    }
+    key = _text(value)
+    return mapping.get(key, key)
+
+
+def _time_kind_text(value) -> str:
+    mapping = {
+        "issued_time": "签发/发布/编制时间",
+        "created_time": "创建/生成时间",
+        "updated_time": "更新时间",
+        "unknown": "未知类型",
+    }
+    key = _text(value)
+    return mapping.get(key, key)
+
+
+def _time_ai_review_text(value) -> str:
+    if not isinstance(value, dict) or value.get("needed") is not True:
+        return "不需要，规则已处理"
+    reason = _text(value.get("reason"), "规则无法明确判断时间语义")
+    return f"建议 AI 补充判断：{reason}"
 
 
 def _join_list(value) -> str:

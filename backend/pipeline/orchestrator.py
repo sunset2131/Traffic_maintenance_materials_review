@@ -20,6 +20,7 @@ from .ai_extractor import extract_fields
 from .rule_prescreener import prescreen
 from .ai_decision import make_decision
 from .report_builder import build_report, analyze_coverage
+from utils.time_utils import select_check_item_time
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
         check_dir = item["dir"]
 
         # 预初始化，便于 except 占位时回填（Day4-5 make_decision 实现后此分支不再走到）
+        docs = []
         extracted = {}
         prescreen_result = {}
 
@@ -145,13 +147,14 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
 
             decision = make_decision(rule, extracted, missing, evidence, synonyms=synonyms)
             decision["item_name"] = rule.get("name", check_dir["name"])
+            decision.update(select_check_item_time(docs))
             decisions.append(decision)
 
         except NotImplementedError as e:
             logger.warning(f"检查项 '{rule.get('name')}' 模块尚未实现: {e}")
             # 占位结果，后续模块实现后自动生效
             # 一阶段提取与规则预判已跑出，回填便于查看（make_decision 实现后此分支不再走到）
-            decisions.append({
+            fallback_decision = {
                 "item_name": rule.get("name", "未知"),
                 "pass": None,
                 "reason": f"模块尚未实现: {e}",
@@ -159,7 +162,9 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
                 "suggestions": [],
                 "fields": extracted,
                 "prescreen": prescreen_result,
-            })
+            }
+            fallback_decision.update(select_check_item_time(docs))
+            decisions.append(fallback_decision)
 
     # 5. 材料覆盖分析
     try:

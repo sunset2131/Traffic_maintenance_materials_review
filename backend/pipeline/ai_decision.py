@@ -10,6 +10,7 @@ from copy import deepcopy
 from openai import OpenAI
 
 from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, AI_MAX_RETRIES, MAX_TEXT_LENGTH
+from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
 
 logger = logging.getLogger(__name__)
@@ -285,6 +286,7 @@ def _apply_ai_semantic_matches(
             "source": source,
             "evidence": evidence,
             "confidence": _to_text(match.get("confidence")) or "medium",
+            "time": empty_time_entry(),
             "matched_by": "ai_semantic",
             "original_field": _to_text(match.get("original_field")),
             "match_reason": _to_text(match.get("reason")),
@@ -422,7 +424,14 @@ def _default_reason(score: int, missing_fields: list[str]) -> str:
 
 def _normalize_field_entry(entry) -> dict:
     if not isinstance(entry, dict):
-        return {"found": bool(entry), "value": entry, "source": None, "evidence": None, "confidence": None}
+        return {
+            "found": bool(entry),
+            "value": entry,
+            "source": None,
+            "evidence": None,
+            "confidence": None,
+            "time": empty_time_entry(),
+        }
     found = entry.get("found") is True
     return {
         "found": found,
@@ -430,7 +439,8 @@ def _normalize_field_entry(entry) -> dict:
         "source": entry.get("source"),
         "evidence": entry.get("evidence"),
         "confidence": entry.get("confidence"),
-        **{k: v for k, v in entry.items() if k not in {"found", "value", "source", "evidence", "confidence"}},
+        "time": normalize_time_entry(entry.get("time")),
+        **{k: v for k, v in entry.items() if k not in {"found", "value", "source", "evidence", "confidence", "time"}},
     }
 
 

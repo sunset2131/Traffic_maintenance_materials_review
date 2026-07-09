@@ -1,27 +1,32 @@
 """
 六种格式文档解析器（.docx / .doc / .xlsx / .xls / .pdf / .txt）
-统一输出结构：{"file_name": str, "path": str, "content": str}
+统一输出结构：{"file_name": str, "path": str, "content": str, "file_time": dict, "file_time_candidates": list, "content_time": dict, "content_time_candidates": list, "content_time_ai_review": dict}
 
 外部依赖：.doc 解析依赖 antiword 二进制（通过 ANTIWORD_PATH 配置，
 或放在 PATH 中）。命令 `antiword -m UTF-8.txt <file>`。antiword 不可用时
 .doc 返回 None（原纯标准库启发式方案已注释保留在 _parse_doc 末尾）。
 """
 import logging
+import json
 import os
 import re
 import shutil
+from functools import lru_cache
+from datetime import datetime
 
 import chardet
 
 # backend 在 sys.path 上（pipeline 为顶层包），故用绝对导入，
 # 与 orchestrator 的 `from config import ...` 风格一致。
 from utils.text_utils import clean_text
+from utils.time_utils import empty_time_entry, extract_document_time_info, make_time_entry
 from config import ANTIWORD_MAP, ANTIWORD_PATH
 
 logger = logging.getLogger(__name__)
 
 # 支持的文件扩展名（小写，含点）
 SUPPORTED_EXTS = {".txt", ".docx", ".doc", ".xlsx", ".xls", ".pdf"}
+ZIP_METADATA_FILE = ".review_zip_metadata.json"
 
 # 扩展名 → 解析器 分发表
 _PARSERS = {
@@ -304,10 +309,16 @@ def parse_file(file_path: str) -> dict | None:
         content = clean_text(raw_text)
         if not content:
             return None
+        content_time_info = extract_document_time_info(content)
         return {
             "file_name": os.path.basename(file_path),
             "path": file_path,
             "content": content,
+            "file_time": _file_time_entry(file_path),
+            "file_time_candidates": _file_time_candidates(file_path),
+            "content_time": content_time_info["time"],
+            "content_time_candidates": content_time_info["time_candidates"],
+            "content_time_ai_review": content_time_info["time_ai_review"],
         }
     except Exception as e:
         logger.warning(f"解析文件失败: {file_path} — {e}")
@@ -351,3 +362,86 @@ def parse_directory(dir_path: str) -> list[dict]:
     # 按 path 排序，保证输出稳定可复现（同目录多次解析结果一致）
     results.sort(key=lambda d: d["path"])
     return results
+
+
+def _file_time_entry(file_path: str) -> dict:
+    """
+    Build file-level time metadata.
+
+    Priority:
+    1. ZIP original entry modified time recorded by archive_handler
+    2. File system modified time
+    3. Empty normalized time entry
+    """
+    zip_time = _zip_entry_time(file_path)
+    if zip_time:
+        return zip_time
+
+    file_metadata_time = _file_metadata_time(file_path)
+    if file_metadata_time.get("value"):
+        return file_metadata_time
+
+    return empty_time_entry()
+
+
+def _file_time_candidates(file_path: str) -> list[dict]:
+    candidates = []
+    file_metadata_time = _file_metadata_time(file_path)
+    if file_metadata_time.get("value"):
+        candidates.append(file_metadata_time)
+
+    zip_time = _zip_entry_time(file_path)
+    if zip_time:
+        candidates.append(zip_time)
+
+    return candidates
+
+
+def _file_metadata_time(file_path: str) -> dict:
+    try:
+        dt = datetime.fromtimestamp(os.path.getmtime(file_path))
+    except OSError:
+        return empty_time_entry()
+
+    return make_time_entry(
+        value=dt.strftime("%Y-%m-%d %H:%M:%S"),
+        source="file_metadata",
+        kind="updated_time",
+        confidence="medium",
+        evidence=f"文件系统修改时间: {os.path.basename(file_path)}",
+    )
+
+
+def _zip_entry_time(file_path: str) -> dict | None:
+    current = os.path.abspath(os.path.dirname(file_path))
+    while True:
+        metadata_path = os.path.join(current, ZIP_METADATA_FILE)
+        metadata = _load_zip_metadata(metadata_path)
+        if metadata:
+            rel_path = os.path.relpath(file_path, current).replace("\\", "/")
+            entry = metadata.get(rel_path)
+            if isinstance(entry, dict) and entry.get("modified_at"):
+                return make_time_entry(
+                    value=entry.get("modified_at"),
+                    source="zip_entry",
+                    kind="updated_time",
+                    confidence="high",
+                    evidence=f"ZIP条目修改时间: {rel_path}",
+                )
+
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+@lru_cache(maxsize=128)
+def _load_zip_metadata(metadata_path: str) -> dict:
+    if not os.path.exists(metadata_path):
+        return {}
+    try:
+        with open(metadata_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}

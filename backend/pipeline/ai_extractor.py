@@ -17,6 +17,7 @@ import re
 from openai import OpenAI
 
 from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, AI_MAX_RETRIES, MAX_TEXT_LENGTH
+from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,7 @@ COMMON_PROMPT = """你是交维材料 AI 审核引擎的信息提取模块。请
   "evidence": "材料中证明该信息存在的原始证据片段，未发现时为空字符串",
   "confidence": "high/medium/low，表示提取置信度，未发现时为 low"
 }
+时间字段由程序规则识别并补挂，不要输出 time，也不要根据材料猜测时间。
 不要使用其他键名（如"发现""原始值"等中文键），不要嵌套子对象。
 只返回 JSON 对象，不要解释。
 """
@@ -232,7 +234,8 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
                 "value": str|None,
                 "source": str|None,
                 "evidence": str|None,
-                "confidence": str|None
+                "confidence": str|None,
+                "time": dict
             },
             ...
         }
@@ -279,7 +282,7 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
 
         parsed = _parse_ai_json(last_raw)
         if parsed:
-            return _normalize_extracted(parsed, required_fields)
+            return _normalize_extracted(parsed, required_fields, docs)
 
     # 重试耗尽：降级返回全 not found，不抛异常，保证管道继续
     logger.error(f"extract_fields 重试耗尽，降级全 not found: {check_item.get('name')}")
@@ -288,7 +291,14 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
 
 def _empty_entry() -> dict:
     """未发现字段的空条目（统一契约 5 字段）。"""
-    return {"found": False, "value": None, "source": None, "evidence": None, "confidence": None}
+    return {
+        "found": False,
+        "value": None,
+        "source": None,
+        "evidence": None,
+        "confidence": None,
+        "time": empty_time_entry(),
+    }
 
 
 # found 标志键候选（按优先级，兼容 AI 中英文键名）
@@ -356,6 +366,7 @@ def _normalize_entry(raw) -> dict:
                 "source": source,
                 "evidence": evidence,
                 "confidence": confidence,
+                "time": empty_time_entry(),
             }
         if value_key is not None:
             val = _normalize_value(raw[value_key])
@@ -365,6 +376,7 @@ def _normalize_entry(raw) -> dict:
                 "source": source,
                 "evidence": evidence,
                 "confidence": confidence,
+                "time": empty_time_entry(),
             }
         # dict 既无 found 也无 value：自由嵌套，取任意非空子值兜底
         for v in raw.values():
@@ -375,6 +387,7 @@ def _normalize_entry(raw) -> dict:
                     "source": source,
                     "evidence": evidence,
                     "confidence": confidence,
+                    "time": empty_time_entry(),
                 }
         return _empty_entry()
     if raw is None:
@@ -382,16 +395,24 @@ def _normalize_entry(raw) -> dict:
     val = _normalize_value(raw)
     if val is None:
         return _empty_entry()
-    return {"found": True, "value": val, "source": None, "evidence": None, "confidence": None}
+    return {
+        "found": True,
+        "value": val,
+        "source": None,
+        "evidence": None,
+        "confidence": None,
+        "time": empty_time_entry(),
+    }
 
 
-def _normalize_extracted(parsed: dict, required_fields: list[str]) -> dict:
+def _normalize_extracted(parsed: dict, required_fields: list[str], docs: list[dict] | None = None) -> dict:
     """
     将 AI 返回的不稳定 JSON 结构规范化为统一契约：
         {"字段名": {"found": bool, "value": str|None, "source": ..., "evidence": ..., "confidence": ...}, ...}
 
     - 每个 required_field 都生成条目（缺失 → 空条目 found=False）。
     - AI 额外发现的字段（不在 required 里）也以同结构保留，供 prescreen 的 extra_fields。
+    - AI 未返回 time 时，按字段 source/evidence 匹配解析文档，优先挂正文时间 content_time，再兜底文件时间 file_time。
     """
     result = {}
     for f in required_fields:
@@ -399,7 +420,107 @@ def _normalize_extracted(parsed: dict, required_fields: list[str]) -> dict:
     for k, v in parsed.items():
         if k not in result:
             result[k] = _normalize_entry(v)
+    _attach_doc_times(result, docs or [])
     return result
+
+
+def _attach_doc_times(fields: dict, docs: list[dict]) -> None:
+    for entry in fields.values():
+        if not isinstance(entry, dict):
+            continue
+
+        current_time = normalize_time_entry(entry.get("time"))
+        if current_time.get("value") or entry.get("found") is not True:
+            entry["time"] = current_time
+            continue
+
+        doc = _match_time_doc(entry, docs)
+        entry["time"] = _doc_time_entry(doc) if doc else empty_time_entry()
+
+
+def _match_time_doc(entry: dict, docs: list[dict]) -> dict | None:
+    candidates = [doc for doc in docs if _doc_time_entry(doc).get("value")]
+    if not candidates:
+        return None
+
+    source = _meaningful_text(entry.get("source"))
+    evidence = _meaningful_text(entry.get("evidence"))
+    value = _meaningful_text(entry.get("value"))
+
+    best_doc = None
+    best_score = 0
+    for doc in candidates:
+        score = 0
+        if source:
+            score += _source_match_score(source, doc)
+        if evidence and _text_contains(doc.get("content"), evidence):
+            score += 80
+        if value and len(value) >= 4 and _text_contains(doc.get("content"), value):
+            score += 20
+
+        if score > best_score:
+            best_score = score
+            best_doc = doc
+
+    if best_doc is not None:
+        return best_doc
+
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+def _doc_time_entry(doc: dict | None) -> dict:
+    if not isinstance(doc, dict):
+        return empty_time_entry()
+    content_time = normalize_time_entry(doc.get("content_time"))
+    if content_time.get("value"):
+        return content_time
+    return normalize_time_entry(doc.get("file_time"))
+
+
+def _source_match_score(source: str, doc: dict) -> int:
+    source_norm = _norm_source(source)
+    file_norm = _norm_source(doc.get("file_name"))
+    path_norm = _norm_source(doc.get("path"))
+    if not source_norm:
+        return 0
+    if source_norm in {file_norm, path_norm}:
+        return 120
+    if file_norm and (file_norm in source_norm or source_norm in file_norm):
+        return 100
+    if path_norm and (path_norm in source_norm or source_norm in path_norm):
+        return 90
+    return 0
+
+
+def _meaningful_text(value) -> str | None:
+    text = _normalize_value(value)
+    if text is None:
+        return None
+    if text in {"-", "无", "未知", "未提供", "未发现"}:
+        return None
+    return text
+
+
+def _text_contains(haystack, needle: str) -> bool:
+    haystack_norm = _norm_body(haystack)
+    needle_norm = _norm_body(needle)
+    if not haystack_norm or not needle_norm:
+        return False
+    if needle_norm in haystack_norm:
+        return True
+    if len(needle_norm) > 60 and needle_norm[:60] in haystack_norm:
+        return True
+    return False
+
+
+def _norm_source(value) -> str:
+    return re.sub(r"[\s/\\]+", "/", str(value or "").strip().lower())
+
+
+def _norm_body(value) -> str:
+    return re.sub(r"\s+", "", str(value or ""))
 
 
 def _parse_ai_json(raw: str) -> dict:

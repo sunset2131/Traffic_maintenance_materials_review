@@ -2,15 +2,18 @@
 ZIP 解压与临时文件过滤
 """
 import io
+import json
 import logging
 import os
 import shutil
 import tempfile
 import zipfile
+from datetime import datetime
 
 from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, IGNORE_FILE_SUFFIXES, ZIP_FILENAME_ENCODING
 
 logger = logging.getLogger(__name__)
+ZIP_METADATA_FILE = ".review_zip_metadata.json"
 
 
 def _should_ignore(filename: str) -> bool:
@@ -83,6 +86,7 @@ def extract_and_filter(zip_bytes: bytes) -> str:
         members = zf.infolist()
         extracted = 0
         skipped = 0
+        zip_metadata = {}
 
         for member in members:
             # 修复中文文件名编码
@@ -105,7 +109,12 @@ def extract_and_filter(zip_bytes: bytes) -> str:
                 # 写入文件内容
                 with zf.open(member) as source, open(target_path, "wb") as target:
                     shutil.copyfileobj(source, target)
+                zip_metadata[filename.replace("\\", "/")] = {
+                    "modified_at": _zip_datetime(member),
+                }
                 extracted += 1
+
+        _write_zip_metadata(extract_dir, zip_metadata)
 
     logger.info(f"解压完成: 提取 {extracted} 个文件, 过滤 {skipped} 个")
 
@@ -121,3 +130,22 @@ def extract_and_filter(zip_bytes: bytes) -> str:
                 pass
 
     return extract_dir
+
+
+def _zip_datetime(member: zipfile.ZipInfo) -> str | None:
+    try:
+        dt = datetime(*member.date_time)
+    except (TypeError, ValueError):
+        return None
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _write_zip_metadata(extract_dir: str, metadata: dict) -> None:
+    if not metadata:
+        return
+    path = os.path.join(extract_dir, ZIP_METADATA_FILE)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(metadata, f, ensure_ascii=False, separators=(",", ":"))
+    except OSError as e:
+        logger.warning("ZIP 元数据写入失败: %s", e)
