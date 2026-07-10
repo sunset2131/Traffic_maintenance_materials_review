@@ -219,9 +219,11 @@
                   <div class="flex flex-col gap-2">
                     <p class="min-w-0 text-sm text-slate-700">
                       <span class="font-semibold text-slate-950">{{ notificationRecipientText(item) }}</span>
-                      <span :class="['status-pill ml-2 align-middle', notificationStatusClass(item.status)]">
-                        {{ notificationStatusText(item.status) }}
-                      </span>
+                      <span
+                        :class="['ml-2 inline-block h-2 w-2 rounded-full align-middle', notificationStatusDotClass(item.status)]"
+                        :title="notificationStatusText(item.status)"
+                        :aria-label="notificationStatusText(item.status)"
+                      ></span>
                     </p>
                     <p class="text-xs text-slate-500">{{ formatDate(item.sent_at) }}</p>
                   </div>
@@ -885,11 +887,12 @@ function notificationStatusText(status) {
   return '未知'
 }
 
-function notificationStatusClass(status) {
-  if (status === 'sent') return 'bg-emerald-50 text-emerald-700'
-  if (status === 'failed') return 'bg-red-50 text-red-700'
-  if (status === 'pending') return 'bg-amber-50 text-amber-700'
-  return 'bg-slate-100 text-slate-600'
+function notificationStatusDotClass(status) {
+  if (status === 'sent') return 'bg-emerald-500'
+  if (status === 'failed') return 'bg-red-500'
+  if (status === 'pending') return 'bg-amber-400'
+  if (status === 'skipped') return 'bg-amber-400'
+  return 'bg-slate-400'
 }
 
 function notificationRecipientText(item) {
