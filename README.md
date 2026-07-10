@@ -25,6 +25,15 @@ BACKEND_PORT=8005
 FRONTEND_PORT=8000
 VITE_API_PROXY_TARGET=http://localhost:8005
 DATABASE_URL=sqlite:///../data/ai_review.db
+
+NOTIFICATION_ENABLED=false
+SMTP_HOST=smtp.example.com
+SMTP_PORT=465
+SMTP_USERNAME=xxx
+SMTP_PASSWORD=xxx
+SMTP_FROM=交维材料审核系统 <noreply@example.com>
+SMTP_USE_SSL=true
+SMTP_TIMEOUT=30
 ```
 
 访问前端：

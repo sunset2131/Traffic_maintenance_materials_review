@@ -18,9 +18,10 @@ export function uploadZip(file) {
   }).then((response) => response.data)
 }
 
-export function uploadFullReview(file) {
+export function uploadFullReview(file, contacts = []) {
   const formData = new FormData()
   formData.append('file', file)
+  formData.append('contacts_json', JSON.stringify(contacts))
   return api.post('/review/full', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   }).then((response) => response.data)
@@ -50,12 +51,26 @@ export function fetchSystemRuns(systemId) {
   return api.get(`/systems/${systemId}/runs`).then((response) => response.data)
 }
 
+export function fetchSystemContacts(systemId) {
+  return api.get(`/systems/${systemId}/contacts`).then((response) => response.data)
+}
+
+export function saveSystemContacts(systemId, contacts) {
+  return api.put(`/systems/${systemId}/contacts`, {
+    contacts,
+  }).then((response) => response.data)
+}
+
 export function fetchReviewRun(runId) {
   return api.get(`/review-runs/${runId}`).then((response) => response.data)
 }
 
 export function fetchReviewRunRaw(runId) {
   return api.get(`/review-runs/${runId}/raw`).then((response) => response.data)
+}
+
+export function fetchRunNotifications(runId) {
+  return api.get(`/review-runs/${runId}/notifications`).then((response) => response.data)
 }
 
 export function downloadReviewRunPdf(runId) {

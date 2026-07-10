@@ -101,6 +101,12 @@
               </div>
             </section>
 
+            <ContactEditor
+              ref="contactEditorRef"
+              v-model="uploadContacts"
+              :loading="loading"
+            />
+
             <UploadZone
               :loading="loading"
               :error-message="errorMessage"
@@ -142,6 +148,91 @@
             </div>
           </section>
 
+          <div class="grid gap-5 2xl:grid-cols-[minmax(0,1.35fr)_minmax(360px,0.65fr)]">
+            <ContactEditor
+              ref="systemContactEditorRef"
+              v-model="systemContacts"
+              :loading="systemContactsLoading || systemContactsSaving"
+            >
+              <template #footer>
+                <div class="mt-4 flex flex-col gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p
+                      v-if="systemContactsEmpty && !systemContactsLoading"
+                      class="mb-1 text-sm font-semibold text-slate-700"
+                    >
+                      暂无负责人
+                    </p>
+                    <p class="text-sm text-slate-500">
+                      {{ systemContactsStatusText }}
+                    </p>
+                  </div>
+                  <div class="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
+                      :disabled="!selectedSystemId || systemContactsLoading || systemContactsSaving"
+                      @click="loadSystemContacts(selectedSystemId)"
+                    >
+                      {{ systemContactsLoading ? '刷新中...' : '刷新负责人' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300"
+                      :disabled="!selectedSystemId || systemContactsLoading || systemContactsSaving"
+                      @click="saveSelectedSystemContacts"
+                    >
+                      {{ systemContactsSaving ? '保存中...' : '保存负责人' }}
+                    </button>
+                  </div>
+                </div>
+              </template>
+            </ContactEditor>
+
+            <section class="work-panel p-4 sm:p-5">
+              <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 class="section-title">通知状态</h2>
+                  <p class="muted mt-1">当前审核记录的邮件发送结果。</p>
+                </div>
+                <span class="status-pill bg-slate-100 text-slate-600">{{ notificationItems.length }} 条</span>
+              </div>
+
+              <div v-if="!selectedRunId" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+                选择审核历史后查看通知状态。
+              </div>
+              <div v-else-if="notificationsLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+                正在加载通知状态...
+              </div>
+              <div v-else-if="notificationsError" class="border border-red-200 bg-red-50 px-4 py-8 text-center text-sm text-red-700">
+                {{ notificationsError }}
+              </div>
+              <div v-else-if="!notificationItems.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+                暂无通知记录。
+              </div>
+              <div v-else class="flex flex-col gap-2">
+                <article
+                  v-for="item in notificationItems"
+                  :key="`${item.email}-${item.sent_at || item.status}`"
+                  class="border border-slate-200 bg-white px-3 py-2.5"
+                >
+                  <div class="flex flex-col gap-2">
+                    <p class="min-w-0 text-sm text-slate-700">
+                      <span class="font-semibold text-slate-950">{{ notificationRecipientText(item) }}</span>
+                      <span :class="['status-pill ml-2 align-middle', notificationStatusClass(item.status)]">
+                        {{ notificationStatusText(item.status) }}
+                      </span>
+                    </p>
+                    <p class="text-xs text-slate-500">{{ formatDate(item.sent_at) }}</p>
+                  </div>
+                  <p v-if="item.status === 'failed' && item.error_message" class="mt-2 break-words text-sm text-red-700">
+                    发送失败：{{ item.error_message }}
+                  </p>
+                </article>
+              </div>
+            </section>
+          </div>
+
           <section class="work-panel p-4 sm:p-5">
             <div class="mb-3 flex items-center justify-between">
               <h2 class="section-title">审核历史</h2>
@@ -153,7 +244,7 @@
             <div v-else-if="!runs.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
               暂无审核历史。
             </div>
-            <div v-else class="flex flex-col gap-2">
+            <div v-else class="flex max-h-[204px] flex-col gap-2 overflow-y-auto pr-1">
               <button
                 v-for="run in runs"
                 :key="run.id"
@@ -371,16 +462,20 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { animate, stagger } from 'motion'
+import ContactEditor from './components/ContactEditor.vue'
 import UploadZone from './components/UploadZone.vue'
 import ReviewResult from './components/ReviewResult.vue'
 import {
   downloadReviewRunPdf,
   fetchReviewRun,
   fetchReviewRunRaw,
+  fetchRunNotifications,
+  fetchSystemContacts,
   fetchSystemRuns,
   fetchSystems,
   recheckSystem,
   reviewExistingSystemFull,
+  saveSystemContacts,
   uploadFullReview,
 } from './api'
 
@@ -393,6 +488,18 @@ const currentReport = ref(null)
 const rawPayload = ref(null)
 const rawPayloadRunId = ref(null)
 const currentFileName = ref('')
+const contactEditorRef = ref(null)
+const systemContactEditorRef = ref(null)
+const uploadContacts = ref([createBlankContact()])
+const systemContacts = ref([createBlankContact()])
+const systemContactsLoading = ref(false)
+const systemContactsSaving = ref(false)
+const systemContactsMessage = ref('')
+const systemContactsEmpty = ref(false)
+const notificationItems = ref([])
+const notificationRunId = ref(null)
+const notificationsLoading = ref(false)
+const notificationsError = ref('')
 const errorMessage = ref('')
 const loading = ref(false)
 const systemsLoading = ref(false)
@@ -413,6 +520,14 @@ const detailTabs = [
 const selectedSystem = computed(() => systems.value.find((item) => item.id === selectedSystemId.value) || null)
 
 const selectedRun = computed(() => runs.value.find((item) => item.id === selectedRunId.value) || null)
+
+const systemContactsStatusText = computed(() => {
+  if (systemContactsLoading.value) return '正在加载负责人...'
+  if (systemContactsSaving.value) return '正在保存负责人...'
+  if (systemContactsMessage.value) return systemContactsMessage.value
+  if (systemContactsEmpty.value) return '填写上方空白行后保存即可。'
+  return '修改后请保存，只有启用负责人会收到通知。'
+})
 
 const uploadPageHint = computed(() => {
   return '上传一个新的交维材料 ZIP，系统会自动识别系统名称和域类型，并保存为完整审核历史。 PS:每次提交的压缩包名称和文件夹尽量一致。'
@@ -470,12 +585,15 @@ async function loadSystems(selectLatest = false) {
     }
     if (selectedSystemId.value) {
       await loadRuns(selectedSystemId.value, true)
+      await loadSystemContacts(selectedSystemId.value)
     } else {
       runs.value = []
       selectedRunId.value = null
       currentReport.value = null
       rawPayload.value = null
       rawPayloadRunId.value = null
+      resetNotifications()
+      resetSystemContacts()
     }
   } catch (error) {
     errorMessage.value = readError(error, '系统列表加载失败。')
@@ -489,6 +607,7 @@ async function selectSystem(systemId) {
   if (selectedSystemId.value === systemId) return
   selectedSystemId.value = systemId
   await loadRuns(systemId, true)
+  await loadSystemContacts(systemId)
 }
 
 function openUploadPage() {
@@ -502,11 +621,61 @@ async function loadRuns(systemId, selectFirst = false) {
     const data = await fetchSystemRuns(systemId)
     runs.value = data.runs || []
     selectedRunId.value = selectFirst ? runs.value[0]?.id || null : selectedRunId.value
-    if (selectedRunId.value) await loadRunDetail(selectedRunId.value)
+    if (selectedRunId.value) {
+      await loadRunDetail(selectedRunId.value)
+    } else {
+      currentReport.value = null
+      rawPayload.value = null
+      rawPayloadRunId.value = null
+      resetNotifications()
+    }
   } catch (error) {
     errorMessage.value = readError(error, '审核历史加载失败。')
   } finally {
     runsLoading.value = false
+  }
+}
+
+async function loadSystemContacts(systemId) {
+  if (!systemId) {
+    resetSystemContacts()
+    return
+  }
+  systemContactsLoading.value = true
+  systemContactsMessage.value = ''
+  try {
+    const data = await fetchSystemContacts(systemId)
+    systemContactsEmpty.value = !data.items?.length
+    systemContacts.value = normalizeContactsForEditor(data.items || [])
+    systemContactsMessage.value = systemContactsEmpty.value ? '' : '负责人已加载。'
+  } catch (error) {
+    systemContactsMessage.value = '负责人加载失败。'
+    errorMessage.value = readError(error, '负责人加载失败。')
+  } finally {
+    systemContactsLoading.value = false
+  }
+}
+
+async function saveSelectedSystemContacts() {
+  if (!selectedSystemId.value) return
+  errorMessage.value = ''
+  const validation = systemContactEditorRef.value?.validate()
+  if (!validation?.valid) {
+    systemContactsMessage.value = '请检查负责人信息。'
+    return
+  }
+
+  systemContactsSaving.value = true
+  systemContactsMessage.value = ''
+  try {
+    await saveSystemContacts(selectedSystemId.value, validation.contacts)
+    systemContactsMessage.value = '负责人已保存。'
+    await loadSystemContacts(selectedSystemId.value)
+  } catch (error) {
+    systemContactsMessage.value = '负责人保存失败。'
+    errorMessage.value = readError(error, '负责人保存失败。')
+  } finally {
+    systemContactsSaving.value = false
   }
 }
 
@@ -526,11 +695,13 @@ async function loadRunDetail(runId) {
   detailLoading.value = true
   rawPayload.value = null
   rawPayloadRunId.value = null
+  resetNotifications()
   errorMessage.value = ''
   try {
     const data = await fetchReviewRun(runId)
     currentReport.value = data.report
     if (detailTab.value === 'json') await loadRawJson(runId)
+    await loadRunNotifications(runId)
   } catch (error) {
     errorMessage.value = readError(error, '报告详情加载失败。')
   } finally {
@@ -557,11 +728,47 @@ async function loadRawJson(runId = selectedRunId.value) {
   }
 }
 
+async function loadRunNotifications(runId = selectedRunId.value) {
+  if (!runId) {
+    resetNotifications()
+    return
+  }
+  notificationsLoading.value = true
+  notificationsError.value = ''
+  try {
+    const data = await fetchRunNotifications(runId)
+    if (selectedRunId.value === runId) {
+      notificationItems.value = data.items || []
+      notificationRunId.value = runId
+    }
+  } catch (error) {
+    if (selectedRunId.value === runId) {
+      notificationItems.value = []
+      notificationRunId.value = null
+      notificationsError.value = readError(error, '通知状态加载失败。')
+    }
+  } finally {
+    if (selectedRunId.value === runId) {
+      notificationsLoading.value = false
+    }
+  }
+}
+
 async function handleUpload({ file, mode }) {
-  loading.value = true
   errorMessage.value = ''
   currentFileName.value = file.name
 
+  let contactsForSubmit = []
+  if (mode === 'new') {
+    const validation = contactEditorRef.value?.validate()
+    if (!validation?.valid) {
+      errorMessage.value = '请检查系统负责人。'
+      return
+    }
+    contactsForSubmit = validation.contacts
+  }
+
+  loading.value = true
   try {
     let result
     if (mode === 'recheck') {
@@ -569,7 +776,7 @@ async function handleUpload({ file, mode }) {
     } else if (mode === 'full') {
       result = await reviewExistingSystemFull(selectedSystemId.value, file)
     } else {
-      result = await uploadFullReview(file)
+      result = await uploadFullReview(file, contactsForSubmit)
     }
 
     if (result.status === 'passed' && result.message && !result.run) {
@@ -581,6 +788,7 @@ async function handleUpload({ file, mode }) {
     if (nextSystemId) {
       selectedSystemId.value = nextSystemId
       await loadRuns(nextSystemId, true)
+      await loadSystemContacts(nextSystemId)
     }
     if (result.run?.id) {
       activeView.value = 'system'
@@ -588,6 +796,10 @@ async function handleUpload({ file, mode }) {
       currentReport.value = result.report
       rawPayload.value = null
       rawPayloadRunId.value = null
+      await loadRunNotifications(result.run.id)
+      if (mode === 'new') {
+        uploadContacts.value = [createBlankContact()]
+      }
     }
   } catch (error) {
     errorMessage.value = readError(error, '上传或审核失败，请稍后重试。')
@@ -663,6 +875,30 @@ function resultMessage(status) {
 function reviewTypeText(type) {
   if (type === 'recheck') return '复审'
   return '完整审核'
+}
+
+function notificationStatusText(status) {
+  if (status === 'sent') return '已发送'
+  if (status === 'failed') return '发送失败'
+  if (status === 'skipped') return '已跳过'
+  if (status === 'pending') return '待发送'
+  return '未知'
+}
+
+function notificationStatusClass(status) {
+  if (status === 'sent') return 'bg-emerald-50 text-emerald-700'
+  if (status === 'failed') return 'bg-red-50 text-red-700'
+  if (status === 'pending') return 'bg-amber-50 text-amber-700'
+  return 'bg-slate-100 text-slate-600'
+}
+
+function notificationRecipientText(item) {
+  const email = item?.email || ''
+  const contact = systemContacts.value.find((candidate) => {
+    return candidate.email?.toLowerCase() === email.toLowerCase()
+  })
+  const name = contact?.name?.trim()
+  return name ? `${name} ${email}` : email || '未知收件人'
 }
 
 function priorityText(priority) {
@@ -777,6 +1013,40 @@ async function readBlobError(error, fallback) {
     }
   }
   return readError(error, fallback)
+}
+
+function createBlankContact() {
+  return {
+    name: '',
+    email: '',
+    role: '',
+    phone: '',
+    enabled: true,
+  }
+}
+
+function normalizeContactsForEditor(items) {
+  if (!Array.isArray(items) || !items.length) return [createBlankContact()]
+  return items.map((item) => ({
+    name: item.name || '',
+    email: item.email || '',
+    role: item.role || '',
+    phone: item.phone || '',
+    enabled: item.enabled !== false,
+  }))
+}
+
+function resetSystemContacts() {
+  systemContacts.value = [createBlankContact()]
+  systemContactsMessage.value = ''
+  systemContactsEmpty.value = false
+}
+
+function resetNotifications() {
+  notificationItems.value = []
+  notificationRunId.value = null
+  notificationsError.value = ''
+  notificationsLoading.value = false
 }
 
 onMounted(async () => {

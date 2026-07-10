@@ -35,6 +35,31 @@ def _path_from_env(name: str, default: str) -> Path:
     return path
 
 
+def _env_first(names: tuple[str, ...], default: str = "") -> str:
+    for name in names:
+        value = os.environ.get(name)
+        if value is not None:
+            return value
+    return default
+
+
+def _bool_from_env(name: str, default: bool = False) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
+def _int_from_env(name: str, default: int) -> int:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
 def _sqlite_url_for_path(path: Path) -> str:
     return f"sqlite:///{path.as_posix()}"
 
@@ -75,6 +100,18 @@ AI_BASE_URL = os.environ.get("AI_BASE_URL", "https://api.xiaomimimo.com/v1")
 AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "60"))        # 请求超时（秒）
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
+
+# --- 邮件通知配置 ---
+# 真实密钥建议统一放在项目根目录 .env 中；SMTP_* 为第一版标准名。
+# MAIL_* 为兼容旧本地配置的兜底别名。
+NOTIFICATION_ENABLED = _bool_from_env("NOTIFICATION_ENABLED", False)
+SMTP_HOST = _env_first(("SMTP_HOST", "MAIL_HOST"), "")
+SMTP_PORT = _int_from_env("SMTP_PORT", _int_from_env("MAIL_PORT", 465))
+SMTP_USERNAME = _env_first(("SMTP_USERNAME", "MAIL_USERNAME"), "")
+SMTP_PASSWORD = _env_first(("SMTP_PASSWORD", "MAIL_PASSWORD"), "")
+SMTP_FROM = _env_first(("SMTP_FROM", "MAIL_FROM"), SMTP_USERNAME)
+SMTP_USE_SSL = _bool_from_env("SMTP_USE_SSL", True)
+SMTP_TIMEOUT = _int_from_env("SMTP_TIMEOUT", 30)
 
 # --- 文本处理 ---
 MAX_TEXT_LENGTH = int(os.environ.get("MAX_TEXT_LENGTH", "8000"))  # 单检查项文本上限（字）

@@ -7,11 +7,18 @@ import os
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
-from config import BACKEND_HOST, BACKEND_PORT, DATABASE_URL, UPLOAD_DIR, OUTPUT_DIR
+from config import (
+    BACKEND_HOST,
+    BACKEND_PORT,
+    DATABASE_URL,
+    NOTIFICATION_ENABLED,
+    UPLOAD_DIR,
+    OUTPUT_DIR,
+)
 from db.init_db import init_db
 from db.models import ReviewRun, System
 from db.session import SessionLocal
@@ -21,6 +28,16 @@ from pipeline.archive_handler import extract_and_filter
 from pipeline.domain_detector import detect_domain
 from pipeline.doc_parser import parse_directory
 from services.pdf_report import build_review_pdf
+from services.contact_service import (
+    ContactValidationError,
+    list_system_contacts,
+    replace_system_contacts,
+    validate_contacts_payload,
+)
+from services.notification_service import (
+    list_review_run_notifications,
+    send_review_run_notification,
+)
 from services.review_store import (
     get_review_run_detail,
     get_review_run_raw,
@@ -132,7 +149,11 @@ async def review_archive(file: UploadFile = File(...)):
 
 
 @app.post("/api/review/full")
-async def review_archive_full(file: UploadFile = File(...)):
+async def review_archive_full(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    contacts_json: str = Form(...),
+):
     """
     上传交维材料 ZIP 压缩包，执行完整审核并保存审核记录。
 
@@ -148,6 +169,14 @@ async def review_archive_full(file: UploadFile = File(...)):
             status_code=400,
             detail="仅支持 .zip 格式的压缩包",
         )
+
+    try:
+        contacts = json.loads(contacts_json)
+        contacts = validate_contacts_payload(contacts)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="负责人 JSON 格式不正确")
+    except ContactValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     zip_bytes = await file.read()
     if not zip_bytes:
@@ -178,12 +207,29 @@ async def review_archive_full(file: UploadFile = File(...)):
 
     try:
         with SessionLocal() as db:
-            return save_full_review(
+            result = save_full_review(
                 db=db,
                 report=report,
                 source_file_name=file.filename,
                 source_file_size=len(zip_bytes),
             )
+            system_id = result.get("system", {}).get("id")
+            if not system_id:
+                raise RuntimeError("审核结果未返回系统 ID")
+            saved_contacts = replace_system_contacts(
+                db=db,
+                system_id=system_id,
+                contacts=contacts,
+            )
+            if saved_contacts is None:
+                raise RuntimeError("负责人保存失败：系统不存在")
+            result["contacts"] = saved_contacts
+            if _should_notify_first_full_review(result, saved_contacts):
+                background_tasks.add_task(
+                    _send_review_run_notification_background,
+                    result["run"]["id"],
+                )
+            return result
     except Exception as e:
         logger.exception("审核结果保存失败")
         raise HTTPException(
@@ -192,8 +238,41 @@ async def review_archive_full(file: UploadFile = File(...)):
         )
 
 
+def _should_notify_first_full_review(result: dict, contacts: list | None) -> bool:
+    if not NOTIFICATION_ENABLED or not contacts:
+        return False
+    run = result.get("run") if isinstance(result, dict) else None
+    if not isinstance(run, dict):
+        return False
+    return run.get("run_no") == 1 and run.get("review_type") == "full" and bool(run.get("id"))
+
+
+def _send_review_run_notification_background(run_id: int) -> None:
+    try:
+        with SessionLocal() as db:
+            send_review_run_notification(db, run_id)
+    except Exception:
+        logger.exception("审核通知后台发送失败: run_id=%s", run_id)
+
+
+def _add_review_notification_task(background_tasks: BackgroundTasks, result: dict | None) -> None:
+    if not NOTIFICATION_ENABLED or not isinstance(result, dict):
+        return
+    run = result.get("run")
+    if not isinstance(run, dict) or not run.get("id"):
+        return
+    background_tasks.add_task(
+        _send_review_run_notification_background,
+        run["id"],
+    )
+
+
 @app.post("/api/systems/{system_id}/review/full")
-async def review_existing_system_full(system_id: int, file: UploadFile = File(...)):
+async def review_existing_system_full(
+    system_id: int,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+):
     """
     对已有系统重新执行完整审核，并保存为该系统的新一轮 full 历史记录。
 
@@ -252,6 +331,7 @@ async def review_existing_system_full(system_id: int, file: UploadFile = File(..
             )
             if result is None:
                 raise HTTPException(status_code=404, detail="系统不存在")
+            _add_review_notification_task(background_tasks, result)
             return result
     except HTTPException:
         raise
@@ -264,7 +344,11 @@ async def review_existing_system_full(system_id: int, file: UploadFile = File(..
 
 
 @app.post("/api/systems/{system_id}/recheck")
-async def recheck_system_failed_items(system_id: int, file: UploadFile = File(...)):
+async def recheck_system_failed_items(
+    system_id: int,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+):
     """上传整改后的 ZIP，只复审目标系统最新审核中的未通过项。"""
     if not file.filename or not file.filename.lower().endswith(".zip"):
         raise HTTPException(
@@ -283,13 +367,15 @@ async def recheck_system_failed_items(system_id: int, file: UploadFile = File(..
 
     try:
         with SessionLocal() as db:
-            return recheck_failed_items(
+            result = recheck_failed_items(
                 db=db,
                 system_id=system_id,
                 zip_bytes=zip_bytes,
                 source_file_name=file.filename,
                 source_file_size=len(zip_bytes),
             )
+            _add_review_notification_task(background_tasks, result)
+            return result
     except RecheckNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except RecheckStateError as e:
@@ -318,6 +404,37 @@ async def get_system_list():
         return list_systems(db)
 
 
+@app.get("/api/systems/{system_id}/contacts")
+async def get_system_contacts(system_id: int):
+    """获取某个系统的负责人列表。"""
+    with SessionLocal() as db:
+        items = list_system_contacts(db, system_id)
+    if items is None:
+        raise HTTPException(status_code=404, detail="系统不存在")
+    return {"items": items}
+
+
+@app.put("/api/systems/{system_id}/contacts")
+async def update_system_contacts(system_id: int, payload: dict):
+    """整体覆盖某个系统的负责人列表。"""
+    try:
+        with SessionLocal() as db:
+            items = replace_system_contacts(
+                db=db,
+                system_id=system_id,
+                contacts=payload.get("contacts"),
+            )
+    except ContactValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("负责人保存失败: system_id=%s", system_id)
+        raise HTTPException(status_code=500, detail=f"负责人保存失败: {str(e)}")
+
+    if items is None:
+        raise HTTPException(status_code=404, detail="系统不存在")
+    return {"items": items}
+
+
 @app.get("/api/systems/{system_id}/runs")
 async def get_system_run_history(system_id: int):
     """获取某个系统的审核/复审历史。"""
@@ -343,6 +460,16 @@ async def get_review_run_raw_report(run_id: int):
     """获取某次审核的原始 JSON 和合并后 JSON。"""
     with SessionLocal() as db:
         result = get_review_run_raw(db, run_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="审核记录不存在")
+    return result
+
+
+@app.get("/api/review-runs/{run_id}/notifications")
+async def get_review_run_notifications(run_id: int):
+    """获取某次审核的邮件通知发送状态。"""
+    with SessionLocal() as db:
+        result = list_review_run_notifications(db, run_id)
     if result is None:
         raise HTTPException(status_code=404, detail="审核记录不存在")
     return result

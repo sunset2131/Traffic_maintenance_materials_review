@@ -43,6 +43,14 @@ class System(Base):
         back_populates="system",
         cascade="all, delete-orphan",
     )
+    contacts: Mapped[list["SystemContact"]] = relationship(
+        back_populates="system",
+        cascade="all, delete-orphan",
+    )
+    notifications: Mapped[list["ReviewNotification"]] = relationship(
+        back_populates="system",
+        cascade="all, delete-orphan",
+    )
 
 
 class ReviewRun(Base):
@@ -76,6 +84,10 @@ class ReviewRun(Base):
         back_populates="run",
         cascade="all, delete-orphan",
     )
+    notifications: Mapped[list["ReviewNotification"]] = relationship(
+        back_populates="run",
+        cascade="all, delete-orphan",
+    )
 
 
 class ReviewItem(Base):
@@ -99,3 +111,45 @@ class ReviewItem(Base):
 
     run: Mapped["ReviewRun"] = relationship(back_populates="items")
     system: Mapped["System"] = relationship(back_populates="items")
+
+
+class SystemContact(Base):
+    __tablename__ = "system_contacts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id"), nullable=False, index=True)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    role: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=utc_now,
+        onupdate=utc_now,
+        nullable=False,
+    )
+
+    system: Mapped["System"] = relationship(back_populates="contacts")
+    notifications: Mapped[list["ReviewNotification"]] = relationship(
+        back_populates="contact",
+    )
+
+
+class ReviewNotification(Base):
+    __tablename__ = "review_notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id"), nullable=False, index=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), nullable=False, index=True)
+    contact_id: Mapped[int | None] = mapped_column(ForeignKey("system_contacts.id"), nullable=True, index=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+
+    system: Mapped["System"] = relationship(back_populates="notifications")
+    run: Mapped["ReviewRun"] = relationship(back_populates="notifications")
+    contact: Mapped["SystemContact"] = relationship(back_populates="notifications")

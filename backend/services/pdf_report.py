@@ -22,6 +22,9 @@ FONT_CANDIDATES = [
     Path(r"C:\Windows\Fonts\msyh.ttc"),
     Path(r"C:\Windows\Fonts\simsun.ttc"),
 ]
+PDF_CELL_LIMIT = 320
+PDF_FIELD_VALUE_LIMIT = 180
+PDF_FIELD_EVIDENCE_LIMIT = 160
 
 
 def build_review_pdf(run: Any, merged_report: dict) -> bytes:
@@ -157,7 +160,7 @@ def _rectification_section(report, styles, KeepTogether, LongTable, TableStyle, 
                     ["缺失字段", _join_list(item.get("missing_fields"))],
                     ["整改建议", _join_list(item.get("suggestions"))],
                     ["扣分原因", _deductions_text(item.get("deductions"))],
-                    ["审核说明", item.get("reason")],
+                    ["审核说明", _short_text(item.get("reason"), PDF_CELL_LIMIT)],
                 ],
                 LongTable,
                 TableStyle,
@@ -202,7 +205,7 @@ def _check_detail_section(report, styles, KeepTogether, LongTable, TableStyle, c
             ["缺失字段", _join_list(item.get("missing_fields"))],
             ["整改建议", _join_list(item.get("suggestions"))],
             ["扣分原因", _deductions_text(item.get("deductions"))],
-            ["审核说明", item.get("reason")],
+            ["审核说明", _short_text(item.get("reason"), PDF_CELL_LIMIT)],
         ]
         block = [
             _paragraph(title, styles["h2"]),
@@ -270,14 +273,14 @@ def _field_time_table(item: dict, LongTable, TableStyle, colors, styles):
         entry = raw_entry if isinstance(raw_entry, dict) else {"found": bool(raw_entry), "value": raw_entry}
         time_info = _pick_time_entry(entry)
         rows.append([
-            _text(field_name, "未命名字段"),
+            _short_text(field_name, 48, "未命名字段"),
             "已发现" if entry.get("found") is True else "未发现",
-            _text(entry.get("value"), "-"),
-            _text(entry.get("source"), "-"),
+            _short_text(entry.get("value"), PDF_FIELD_VALUE_LIMIT, "-"),
+            _short_text(entry.get("source"), 80, "-"),
             _text(time_info.get("value") if isinstance(time_info, dict) else None, "-"),
             _text(time_info.get("source") if isinstance(time_info, dict) else None, "-"),
             _text(time_info.get("kind") if isinstance(time_info, dict) else None, "-"),
-            _text(time_info.get("evidence") if isinstance(time_info, dict) else None, "-"),
+            _short_text(time_info.get("evidence") if isinstance(time_info, dict) else None, PDF_FIELD_EVIDENCE_LIMIT, "-"),
         ])
 
     return _table(
@@ -414,7 +417,7 @@ def _deductions_text(value) -> str:
             parts.append(f"{prefix}：{reason}" if prefix else reason)
         else:
             parts.append(_text(item))
-    return "；".join(parts)
+    return _short_text("；".join(parts), PDF_CELL_LIMIT)
 
 
 def _time_text(value) -> str:
@@ -427,7 +430,7 @@ def _time_text(value) -> str:
         f"置信度:{_text(value.get('confidence'))}" if value.get("confidence") else "",
     ]
     text = " / ".join(part for part in parts if part)
-    evidence = _text(value.get("evidence"))
+    evidence = _short_text(value.get("evidence"), 120)
     return f"{text}；证据：{evidence}" if evidence else text
 
 
@@ -449,7 +452,7 @@ def _time_candidates_text(value) -> str:
         candidates.append(_time_text(item))
         if len(candidates) >= 3:
             break
-    return "；".join(candidates) if candidates else "无"
+    return _short_text("；".join(candidates), PDF_CELL_LIMIT) if candidates else "无"
 
 
 def _time_source_text(value) -> str:
@@ -477,12 +480,12 @@ def _time_ai_review_text(value) -> str:
     if not isinstance(value, dict) or value.get("needed") is not True:
         return "不需要，规则已处理"
     reason = _text(value.get("reason"), "规则无法明确判断时间语义")
-    return f"建议 AI 补充判断：{reason}"
+    return _short_text(f"建议 AI 补充判断：{reason}", PDF_CELL_LIMIT)
 
 
 def _join_list(value) -> str:
     items = _dedupe_text_list(_ensure_list(value))
-    return "；".join(items) if items else "无"
+    return _short_text("；".join(items), PDF_CELL_LIMIT) if items else "无"
 
 
 def _dedupe_text_list(values: list) -> list[str]:
@@ -574,6 +577,16 @@ def _text(value, default: str = "") -> str:
         return default
     text = str(value).strip()
     return text or default
+
+
+def _short_text(value, limit: int = PDF_CELL_LIMIT, default: str = "") -> str:
+    text = _text(value, default)
+    if not text or text == default:
+        return text
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}...（已截断）"
 
 
 def _escape(value: str) -> str:
