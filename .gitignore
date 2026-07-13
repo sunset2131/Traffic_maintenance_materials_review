@@ -11,12 +11,28 @@ test_*.zip
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
 .env
+.env.*
+!.env.example
 
 # Node / Frontend
 node_modules/
 dist/
 .vite/
+coverage/
+*.log
+
+# Local AI / agent workspaces
+.agent/
+.agents/
+.workbuddy/
+.codex/
+.claude/
 
 # IDE
 .vscode/

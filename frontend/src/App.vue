@@ -20,7 +20,7 @@
       </header>
 
       <div class="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
-        <aside class="motion-enter work-panel h-fit p-4">
+        <aside class="motion-enter work-panel h-fit p-4 lg:sticky lg:top-5">
           <button
             type="button"
             :class="[
@@ -117,23 +117,40 @@
           </section>
 
           <template v-else>
-          <UploadZone
-            :loading="loading"
-            :error-message="errorMessage"
-            :selected-system="selectedSystem"
-            :allowed-modes="['recheck', 'full']"
-            @submit-file="handleUpload"
-          />
-
           <section class="work-panel p-4 sm:p-5">
             <div class="flex flex-col gap-4 border-b border-slate-200 pb-4 xl:flex-row xl:items-center xl:justify-between">
-              <div>
-                <h2 class="section-title">系统概览</h2>
-                <p class="muted mt-1">{{ selectedSystem ? selectedSystem.system_name : '选择左侧系统后查看概览和审核历史。' }}</p>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-lg font-semibold text-slate-950">
+                    {{ selectedSystem ? selectedSystem.system_name : '系统概览' }}
+                  </h2>
+                  <span v-if="selectedSystem" :class="['status-pill', statusClass(selectedSystem.latest_status)]">
+                    {{ statusText(selectedSystem.latest_status) }}
+                  </span>
+                </div>
+                <p class="muted mt-1">
+                  {{ selectedSystem ? `${selectedSystem.domain || '-'} 域 · 最近审核 ${formatDate(selectedSystem.latest_review_at)}` : '选择左侧系统后查看概览和审核历史。' }}
+                </p>
               </div>
-              <span v-if="selectedSystem" :class="['status-pill', statusClass(selectedSystem.latest_status)]">
-                {{ resultMessage(selectedSystem.latest_status) }}
-              </span>
+              <div v-if="selectedSystem" class="flex flex-wrap gap-2">
+                <button
+                  v-if="selectedSystem.latest_status === 'failed'"
+                  type="button"
+                  class="h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300"
+                  :disabled="loading"
+                  @click="toggleReviewAction('recheck')"
+                >
+                  {{ reviewActionMode === 'recheck' ? '收起复审' : '复审未通过项' }}
+                </button>
+                <button
+                  type="button"
+                  class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
+                  :disabled="loading"
+                  @click="toggleReviewAction('full')"
+                >
+                  {{ reviewActionMode === 'full' ? '收起上传' : '重新完整审核' }}
+                </button>
+              </div>
             </div>
 
             <div v-if="selectedSystem" class="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -148,92 +165,15 @@
             </div>
           </section>
 
-          <div class="grid gap-5 2xl:grid-cols-[minmax(0,1.35fr)_minmax(360px,0.65fr)]">
-            <ContactEditor
-              ref="systemContactEditorRef"
-              v-model="systemContacts"
-              :loading="systemContactsLoading || systemContactsSaving"
-            >
-              <template #footer>
-                <div class="mt-4 flex flex-col gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <p
-                      v-if="systemContactsEmpty && !systemContactsLoading"
-                      class="mb-1 text-sm font-semibold text-slate-700"
-                    >
-                      暂无负责人
-                    </p>
-                    <p class="text-sm text-slate-500">
-                      {{ systemContactsStatusText }}
-                    </p>
-                  </div>
-                  <div class="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
-                      :disabled="!selectedSystemId || systemContactsLoading || systemContactsSaving"
-                      @click="loadSystemContacts(selectedSystemId)"
-                    >
-                      {{ systemContactsLoading ? '刷新中...' : '刷新负责人' }}
-                    </button>
-                    <button
-                      type="button"
-                      class="h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300"
-                      :disabled="!selectedSystemId || systemContactsLoading || systemContactsSaving"
-                      @click="saveSelectedSystemContacts"
-                    >
-                      {{ systemContactsSaving ? '保存中...' : '保存负责人' }}
-                    </button>
-                  </div>
-                </div>
-              </template>
-            </ContactEditor>
-
-            <section class="work-panel p-4 sm:p-5">
-              <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h2 class="section-title">通知状态</h2>
-                  <p class="muted mt-1">当前审核记录的邮件发送结果。</p>
-                </div>
-                <span class="status-pill bg-slate-100 text-slate-600">{{ notificationItems.length }} 条</span>
-              </div>
-
-              <div v-if="!selectedRunId" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-                选择审核历史后查看通知状态。
-              </div>
-              <div v-else-if="notificationsLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-                正在加载通知状态...
-              </div>
-              <div v-else-if="notificationsError" class="border border-red-200 bg-red-50 px-4 py-8 text-center text-sm text-red-700">
-                {{ notificationsError }}
-              </div>
-              <div v-else-if="!notificationItems.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-                暂无通知记录。
-              </div>
-              <div v-else class="flex flex-col gap-2">
-                <article
-                  v-for="item in notificationItems"
-                  :key="`${item.email}-${item.sent_at || item.status}`"
-                  class="border border-slate-200 bg-white px-3 py-2.5"
-                >
-                  <div class="flex flex-col gap-2">
-                    <p class="min-w-0 text-sm text-slate-700">
-                      <span class="font-semibold text-slate-950">{{ notificationRecipientText(item) }}</span>
-                      <span
-                        :class="['ml-2 inline-block h-2 w-2 rounded-full align-middle', notificationStatusDotClass(item.status)]"
-                        :title="notificationStatusText(item.status)"
-                        :aria-label="notificationStatusText(item.status)"
-                      ></span>
-                    </p>
-                    <p class="text-xs text-slate-500">{{ formatDate(item.sent_at) }}</p>
-                  </div>
-                  <p v-if="item.status === 'failed' && item.error_message" class="mt-2 break-words text-sm text-red-700">
-                    发送失败：{{ item.error_message }}
-                  </p>
-                </article>
-              </div>
-            </section>
-          </div>
+          <UploadZone
+            v-if="reviewActionMode"
+            :key="reviewActionMode"
+            :loading="loading"
+            :error-message="errorMessage"
+            :selected-system="selectedSystem"
+            :allowed-modes="[reviewActionMode]"
+            @submit-file="handleUpload"
+          />
 
           <section class="work-panel p-4 sm:p-5">
             <div class="mb-3 flex items-center justify-between">
@@ -246,69 +186,117 @@
             <div v-else-if="!runs.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
               暂无审核历史。
             </div>
-            <div v-else class="flex max-h-[204px] flex-col gap-2 overflow-y-auto pr-1">
-              <button
-                v-for="run in runs"
-                :key="run.id"
-                type="button"
-                :class="[
-                  'border px-3 py-2.5 text-left transition',
-                  selectedRunId === run.id
-                    ? 'border-teal-300 bg-teal-50'
-                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50',
-                ]"
-                @click="selectRun(run.id)"
-              >
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-                  <span class="font-semibold text-slate-950">第 {{ run.run_no }} 次</span>
-                  <span class="status-pill bg-slate-100 text-slate-600">{{ reviewTypeText(run.review_type) }}</span>
-                  <span :class="['status-pill', statusClass(run.status)]">{{ statusText(run.status) }}</span>
-                  <span class="text-slate-500">均分 {{ formatScore(run.average_score) }}</span>
-                  <span class="text-slate-500">失败 {{ run.failed ?? 0 }} 项</span>
-                  <span class="text-slate-500">{{ formatDate(run.created_at) }}</span>
+            <div v-else class="overflow-x-auto border border-slate-200">
+              <div class="min-w-[720px]">
+                <div class="grid grid-cols-[72px_88px_88px_90px_90px_minmax(150px,1fr)] bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-500">
+                  <span>轮次</span>
+                  <span>类型</span>
+                  <span>状态</span>
+                  <span>平均分</span>
+                  <span>失败项</span>
+                  <span>审核时间</span>
                 </div>
-              </button>
+                <div class="max-h-[220px] overflow-y-auto">
+                  <button
+                    v-for="run in runs"
+                    :key="run.id"
+                    type="button"
+                    :class="[
+                      'grid w-full grid-cols-[72px_88px_88px_90px_90px_minmax(150px,1fr)] items-center border-t border-slate-200 px-3 py-2.5 text-left text-sm transition',
+                      selectedRunId === run.id ? 'bg-teal-50' : 'bg-white hover:bg-slate-50',
+                    ]"
+                    @click="selectRun(run.id)"
+                  >
+                    <span class="font-semibold text-slate-950">第 {{ run.run_no }} 次</span>
+                    <span class="text-slate-600">{{ reviewTypeText(run.review_type) }}</span>
+                    <span><span :class="['status-pill', statusClass(run.status)]">{{ statusText(run.status) }}</span></span>
+                    <span class="font-semibold text-slate-700">{{ formatScore(run.average_score) }}</span>
+                    <span class="text-slate-600">{{ run.failed ?? 0 }} 项</span>
+                    <span class="text-slate-500">{{ formatDate(run.created_at) }}</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </section>
 
-          <section class="work-panel p-4 sm:p-5">
-            <div class="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h2 class="section-title">整改项清单</h2>
-                <p class="muted mt-1">基于当前报告未通过检查项汇总。</p>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="status-pill bg-slate-100 text-slate-600">{{ rectificationItems.length }} 项</span>
+          <section class="work-panel overflow-hidden">
+            <div class="border-b border-slate-200 bg-slate-50 px-3 sm:px-5">
+              <div class="flex min-w-0 items-center justify-between gap-4">
+                <div class="min-w-0 overflow-x-auto">
+                  <div class="flex min-w-max" role="tablist" aria-label="系统工作区">
+                    <button
+                      v-for="tab in workspaceTabs"
+                      :key="tab.value"
+                      type="button"
+                      role="tab"
+                      :aria-selected="workspaceTab === tab.value"
+                      :class="[
+                        'h-12 border-b-2 px-3 text-sm font-semibold transition sm:px-4',
+                        workspaceTab === tab.value
+                          ? 'border-teal-600 text-teal-700'
+                          : 'border-transparent text-slate-500 hover:text-slate-800',
+                      ]"
+                      @click="selectWorkspaceTab(tab.value)"
+                    >
+                      {{ tab.label }}
+                      <span v-if="tab.value === 'rectification'" class="ml-1 text-xs">{{ rectificationItems.length }}</span>
+                      <span v-if="tab.value === 'notifications'" class="ml-1 text-xs">{{ notificationItems.length }}</span>
+                    </button>
+                  </div>
+                </div>
                 <button
+                  v-if="workspaceTab === 'report'"
                   type="button"
-                  class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
-                  @click="rectificationExpanded = !rectificationExpanded"
+                  class="hidden h-9 shrink-0 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400 sm:block"
+                  :disabled="!selectedRunId || pdfDownloading"
+                  @click="downloadPdfReport"
                 >
-                  {{ rectificationExpanded ? '收起' : '展开' }}
+                  {{ pdfDownloading ? '下载中...' : '下载 PDF' }}
                 </button>
               </div>
             </div>
 
-            <template v-if="rectificationExpanded">
-              <div v-if="!currentReport" class="mt-4 border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+            <div v-if="workspaceTab === 'report'">
+              <div class="flex items-center justify-between border-b border-slate-200 px-4 py-3 sm:px-5">
+                <p class="muted">{{ selectedRun ? `第 ${selectedRun.run_no} 次 · ${reviewTypeText(selectedRun.review_type)} · ${formatDate(selectedRun.created_at)}` : '选择审核历史后查看报告。' }}</p>
+                <button
+                  type="button"
+                  class="h-9 shrink-0 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400 sm:hidden"
+                  :disabled="!selectedRunId || pdfDownloading"
+                  @click="downloadPdfReport"
+                >
+                  {{ pdfDownloading ? '下载中...' : '下载 PDF' }}
+                </button>
+              </div>
+              <ReviewResult
+                :result="currentReport"
+                :loading="detailLoading || loading"
+                :file-name="currentFileName"
+                embedded
+              />
+            </div>
+
+            <div v-else-if="workspaceTab === 'rectification'" class="p-4 sm:p-5">
+              <div class="mb-4 flex items-center justify-between">
+                <div>
+                  <h2 class="section-title">整改项清单</h2>
+                  <p class="muted mt-1">按优先级汇总当前报告中的未通过检查项。</p>
+                </div>
+                <span class="status-pill bg-slate-100 text-slate-600">{{ rectificationItems.length }} 项</span>
+              </div>
+              <div v-if="!currentReport" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
                 选择审核历史后查看整改项。
               </div>
-              <div v-else-if="!rectificationItems.length" class="mt-4 border border-emerald-200 bg-emerald-50 px-4 py-8 text-center text-sm text-emerald-700">
+              <div v-else-if="!rectificationItems.length" class="border border-emerald-200 bg-emerald-50 px-4 py-8 text-center text-sm text-emerald-700">
                 当前报告暂无整改项。
               </div>
-              <div v-else class="mt-4 flex flex-col gap-3">
-                <article
-                  v-for="item in rectificationItems"
-                  :key="item.item_name"
-                  class="border border-slate-200 bg-white p-4"
-                >
+              <div v-else class="flex flex-col gap-3">
+                <article v-for="item in rectificationItems" :key="item.item_name" class="border border-slate-200 bg-white p-4">
                   <div class="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-2">
                         <h3 class="text-base font-semibold text-slate-950">{{ item.item_name || '未命名检查项' }}</h3>
-                        <span :class="['status-pill', priorityClass(item.priority)]">
-                          {{ priorityText(item.priority) }}
-                        </span>
+                        <span :class="['status-pill', priorityClass(item.priority)]">{{ priorityText(item.priority) }}</span>
                       </div>
                       <p class="mt-2 text-sm leading-6 text-slate-600">{{ item.reason || '暂无审核说明。' }}</p>
                     </div>
@@ -317,45 +305,28 @@
                       <p class="mt-1 text-xl font-semibold text-slate-950">{{ formatScore(item.score) }}</p>
                     </div>
                   </div>
-
                   <div class="mt-4 grid gap-4 lg:grid-cols-3">
                     <div>
-                      <p class="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">缺失字段</p>
+                      <p class="text-xs font-semibold text-slate-500">缺失字段</p>
                       <div v-if="item.missing_fields?.length" class="mt-2 flex flex-wrap gap-2">
-                        <span
-                          v-for="field in item.missing_fields"
-                          :key="field"
-                          class="inline-flex min-h-8 max-w-full items-center border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium leading-5 text-red-700"
-                        >
-                          {{ field }}
-                        </span>
+                        <span v-for="field in item.missing_fields" :key="field" class="inline-flex min-h-8 max-w-full items-center border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium leading-5 text-red-700">{{ field }}</span>
                       </div>
                       <p v-else class="mt-2 text-sm text-slate-500">暂无缺失字段。</p>
                     </div>
-
                     <div>
-                      <p class="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">整改建议</p>
+                      <p class="text-xs font-semibold text-slate-500">整改建议</p>
                       <ol v-if="item.suggestions?.length" class="mt-2 space-y-2">
-                        <li
-                          v-for="(suggestion, idx) in item.suggestions"
-                          :key="idx"
-                          class="flex gap-2 border border-sky-200 bg-sky-50 px-3 py-2 text-sm leading-6 text-sky-950"
-                        >
+                        <li v-for="(suggestion, idx) in item.suggestions" :key="idx" class="flex gap-2 border border-sky-200 bg-sky-50 px-3 py-2 text-sm leading-6 text-sky-950">
                           <span class="shrink-0 font-semibold">{{ idx + 1 }}.</span>
                           <span class="min-w-0 break-words">{{ suggestion }}</span>
                         </li>
                       </ol>
                       <p v-else class="mt-2 text-sm text-slate-500">暂无整改建议。</p>
                     </div>
-
                     <div>
-                      <p class="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">扣分原因</p>
+                      <p class="text-xs font-semibold text-slate-500">扣分原因</p>
                       <ol v-if="item.deductions?.length" class="mt-2 space-y-2">
-                        <li
-                          v-for="(deduction, idx) in item.deductions"
-                          :key="idx"
-                          class="flex gap-2 border border-amber-200 bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-950"
-                        >
+                        <li v-for="(deduction, idx) in item.deductions" :key="idx" class="flex gap-2 border border-amber-200 bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-950">
                           <span class="shrink-0 font-semibold">{{ idx + 1 }}.</span>
                           <span class="min-w-0 break-words">{{ deduction.reason || '未给出原因' }}</span>
                         </li>
@@ -365,94 +336,74 @@
                   </div>
                 </article>
               </div>
-            </template>
-          </section>
+            </div>
 
-          <section class="work-panel overflow-hidden">
-            <div class="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
-              <div>
-                <h2 class="section-title">报告详情</h2>
-                <p class="muted mt-1">{{ selectedRunId ? `当前记录 #${selectedRunId}` : '点击历史记录后查看报告。' }}</p>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <div v-if="reportDetailExpanded" class="inline-flex overflow-hidden border border-slate-200 bg-white">
-                  <button
-                    v-for="tab in detailTabs"
-                    :key="tab.value"
-                    type="button"
-                    :class="[
-                      'h-9 px-3 text-xs font-semibold transition',
-                      detailTab === tab.value ? 'bg-teal-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50',
-                    ]"
-                    @click="selectDetailTab(tab.value)"
-                  >
-                    {{ tab.label }}
-                  </button>
+            <ContactEditor
+              v-else-if="workspaceTab === 'contacts'"
+              ref="systemContactEditorRef"
+              v-model="systemContacts"
+              :loading="systemContactsLoading || systemContactsSaving"
+              embedded
+            >
+              <template #footer>
+                <div class="mt-4 flex flex-col gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p v-if="systemContactsEmpty && !systemContactsLoading" class="mb-1 text-sm font-semibold text-slate-700">暂无负责人</p>
+                    <p class="text-sm text-slate-500">{{ systemContactsStatusText }}</p>
+                  </div>
+                  <div class="flex flex-wrap gap-2">
+                    <button type="button" class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400" :disabled="!selectedSystemId || systemContactsLoading || systemContactsSaving" @click="loadSystemContacts(selectedSystemId)">
+                      {{ systemContactsLoading ? '刷新中...' : '刷新负责人' }}
+                    </button>
+                    <button type="button" class="h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300" :disabled="!selectedSystemId || systemContactsLoading || systemContactsSaving" @click="saveSelectedSystemContacts">
+                      {{ systemContactsSaving ? '保存中...' : '保存负责人' }}
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
-                  :disabled="!selectedRunId || pdfDownloading"
-                  @click="downloadPdfReport"
-                >
-                  {{ pdfDownloading ? '下载中...' : '下载报告' }}
-                </button>
-                <button
-                  type="button"
-                  class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
-                  @click="reportDetailExpanded = !reportDetailExpanded"
-                >
-                  {{ reportDetailExpanded ? '收起' : '展开' }}
-                </button>
+              </template>
+            </ContactEditor>
+
+            <div v-else-if="workspaceTab === 'notifications'" class="p-4 sm:p-5">
+              <div class="mb-4 flex items-center justify-between">
+                <div>
+                  <h2 class="section-title">通知记录</h2>
+                  <p class="muted mt-1">当前审核记录的邮件发送结果。</p>
+                </div>
+                <span class="status-pill bg-slate-100 text-slate-600">{{ notificationItems.length }} 条</span>
+              </div>
+              <div v-if="!selectedRunId" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">选择审核历史后查看通知状态。</div>
+              <div v-else-if="notificationsLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">正在加载通知状态...</div>
+              <div v-else-if="notificationsError" class="border border-red-200 bg-red-50 px-4 py-8 text-center text-sm text-red-700">{{ notificationsError }}</div>
+              <div v-else-if="!notificationItems.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">暂无通知记录。</div>
+              <div v-else class="grid gap-3 lg:grid-cols-2">
+                <article v-for="item in notificationItems" :key="`${item.email}-${item.sent_at || item.status}`" class="border border-slate-200 bg-white px-4 py-3">
+                  <div class="flex items-start justify-between gap-3">
+                    <p class="min-w-0 break-words text-sm font-semibold text-slate-950">{{ notificationRecipientText(item) }}</p>
+                    <span :class="['status-pill shrink-0', item.status === 'sent' ? 'bg-emerald-50 text-emerald-700' : item.status === 'failed' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-700']">{{ notificationStatusText(item.status) }}</span>
+                  </div>
+                  <p class="mt-2 text-xs text-slate-500">{{ formatDate(item.sent_at) }}</p>
+                  <p v-if="item.status === 'failed' && item.error_message" class="mt-2 break-words text-sm text-red-700">发送失败：{{ item.error_message }}</p>
+                </article>
               </div>
             </div>
 
-            <template v-if="reportDetailExpanded">
-              <ReviewResult
-                v-if="detailTab === 'report'"
-                :result="currentReport"
-                :loading="detailLoading || loading"
-                :file-name="currentFileName"
-                embedded
-              />
-
-              <div v-else class="p-4 sm:p-5">
-                <div v-if="rawLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-                  正在加载原始 JSON...
-                </div>
-                <div v-else-if="!rawPayload" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-                  暂无原始 JSON。
-                </div>
-                <div v-else class="flex flex-col gap-3">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <select
-                      v-model="jsonMode"
-                      class="h-9 border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-600 outline-none"
-                    >
-                      <option value="raw">raw_report</option>
-                      <option value="merged">merged_report</option>
-                    </select>
-                    <div class="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
-                        @click="copyJson"
-                      >
-                        复制 JSON
-                      </button>
-                      <button
-                        type="button"
-                        class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
-                        @click="downloadJson"
-                      >
-                        下载 JSON
-                      </button>
-                    </div>
+            <div v-else class="p-4 sm:p-5">
+              <div v-if="rawLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">正在加载原始 JSON...</div>
+              <div v-else-if="!rawPayload" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">暂无原始 JSON。</div>
+              <div v-else class="flex flex-col gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <select v-model="jsonMode" class="h-9 border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-600 outline-none">
+                    <option value="raw">raw_report</option>
+                    <option value="merged">merged_report</option>
+                  </select>
+                  <div class="flex flex-wrap gap-2">
+                    <button type="button" class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100" @click="copyJson">复制 JSON</button>
+                    <button type="button" class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100" @click="downloadJson">下载 JSON</button>
                   </div>
-                  <pre class="max-h-[680px] overflow-auto border border-slate-200 bg-slate-950 p-4 text-xs leading-5 text-slate-100">{{ formattedJson }}</pre>
                 </div>
+                <pre class="max-h-[680px] overflow-auto border border-slate-200 bg-slate-950 p-4 text-xs leading-5 text-slate-100">{{ formattedJson }}</pre>
               </div>
-            </template>
+            </div>
           </section>
           </template>
         </section>
@@ -462,7 +413,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { animate, stagger } from 'motion'
 import ContactEditor from './components/ContactEditor.vue'
 import UploadZone from './components/UploadZone.vue'
@@ -509,13 +460,15 @@ const runsLoading = ref(false)
 const detailLoading = ref(false)
 const rawLoading = ref(false)
 const pdfDownloading = ref(false)
-const detailTab = ref('report')
+const workspaceTab = ref('report')
+const reviewActionMode = ref(null)
 const jsonMode = ref('raw')
-const rectificationExpanded = ref(true)
-const reportDetailExpanded = ref(true)
 
-const detailTabs = [
-  { label: '报告视图', value: 'report' },
+const workspaceTabs = [
+  { label: '审核报告', value: 'report' },
+  { label: '整改清单', value: 'rectification' },
+  { label: '负责人', value: 'contacts' },
+  { label: '通知记录', value: 'notifications' },
   { label: '原始 JSON', value: 'json' },
 ]
 
@@ -607,13 +560,19 @@ async function loadSystems(selectLatest = false) {
 async function selectSystem(systemId) {
   activeView.value = 'system'
   if (selectedSystemId.value === systemId) return
+  reviewActionMode.value = null
   selectedSystemId.value = systemId
   await loadRuns(systemId, true)
   await loadSystemContacts(systemId)
 }
 
 function openUploadPage() {
+  reviewActionMode.value = null
   activeView.value = 'upload'
+}
+
+function toggleReviewAction(mode) {
+  reviewActionMode.value = reviewActionMode.value === mode ? null : mode
 }
 
 async function loadRuns(systemId, selectFirst = false) {
@@ -687,9 +646,9 @@ async function selectRun(runId) {
   await loadRunDetail(runId)
 }
 
-async function selectDetailTab(tab) {
-  if (detailTab.value === tab) return
-  detailTab.value = tab
+async function selectWorkspaceTab(tab) {
+  if (workspaceTab.value === tab) return
+  workspaceTab.value = tab
   if (tab === 'json') await loadRawJson()
 }
 
@@ -702,7 +661,10 @@ async function loadRunDetail(runId) {
   try {
     const data = await fetchReviewRun(runId)
     currentReport.value = data.report
-    if (detailTab.value === 'json') await loadRawJson(runId)
+    if (workspaceTab.value === 'report' || workspaceTab.value === 'rectification') {
+      workspaceTab.value = data.run?.status === 'failed' ? 'rectification' : 'report'
+    }
+    if (workspaceTab.value === 'json') await loadRawJson(runId)
     await loadRunNotifications(runId)
   } catch (error) {
     errorMessage.value = readError(error, '报告详情加载失败。')
@@ -794,8 +756,10 @@ async function handleUpload({ file, mode }) {
     }
     if (result.run?.id) {
       activeView.value = 'system'
+      reviewActionMode.value = null
       selectedRunId.value = result.run.id
       currentReport.value = result.report
+      workspaceTab.value = result.run.status === 'failed' ? 'rectification' : 'report'
       rawPayload.value = null
       rawPayloadRunId.value = null
       await loadRunNotifications(result.run.id)
@@ -868,12 +832,6 @@ function statusClass(status) {
   return 'bg-slate-100 text-slate-600'
 }
 
-function resultMessage(status) {
-  if (status === 'passed') return '交维材料审核通过'
-  if (status === 'failed') return '交维材料审核未通过，请复审'
-  return '等待审核'
-}
-
 function reviewTypeText(type) {
   if (type === 'recheck') return '复审'
   return '完整审核'
@@ -885,14 +843,6 @@ function notificationStatusText(status) {
   if (status === 'skipped') return '已跳过'
   if (status === 'pending') return '待发送'
   return '未知'
-}
-
-function notificationStatusDotClass(status) {
-  if (status === 'sent') return 'bg-emerald-500'
-  if (status === 'failed') return 'bg-red-500'
-  if (status === 'pending') return 'bg-amber-400'
-  if (status === 'skipped') return 'bg-amber-400'
-  return 'bg-slate-400'
 }
 
 function notificationRecipientText(item) {

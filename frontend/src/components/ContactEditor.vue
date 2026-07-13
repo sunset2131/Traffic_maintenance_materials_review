@@ -1,5 +1,5 @@
 <template>
-  <section class="work-panel p-4 sm:p-5">
+  <section :class="[embedded ? 'p-4 sm:p-5' : 'work-panel p-4 sm:p-5']">
     <div class="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
       <div>
         <h2 class="section-title">交维负责人</h2>
@@ -107,6 +107,10 @@ const props = defineProps({
     default: () => [],
   },
   loading: {
+    type: Boolean,
+    default: false,
+  },
+  embedded: {
     type: Boolean,
     default: false,
   },

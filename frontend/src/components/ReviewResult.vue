@@ -13,7 +13,7 @@
     <div v-if="loading" class="flex min-h-80 flex-col items-center justify-center text-center">
       <div class="h-10 w-10 animate-spin rounded-full border-2 border-slate-200 border-t-teal-600"></div>
       <p class="mt-4 text-sm font-semibold text-slate-900">正在解析材料并调用 AI 审核</p>
-      <p class="muted mt-1">完整 BM/S 管道可能需要几十秒，请稍等。</p>
+      <p class="muted mt-1">完整审核可能需要数分钟，请勿关闭页面或重复提交。</p>
     </div>
 
     <div v-else-if="!report" class="flex min-h-80 flex-col items-center justify-center text-center">
