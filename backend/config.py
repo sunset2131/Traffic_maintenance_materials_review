@@ -98,7 +98,7 @@ DATABASE_URL, DATABASE_PATH = _database_from_env()
 AI_API_KEY = os.environ.get("AI_API_KEY", "")
 AI_BASE_URL = os.environ.get("AI_BASE_URL", "https://api.xiaomimimo.com/v1")
 AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
-AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "60"))        # 请求超时（秒）
+AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求超时（秒）
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
 
 # --- 邮件通知配置 ---

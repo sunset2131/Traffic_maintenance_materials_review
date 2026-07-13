@@ -2,7 +2,8 @@ import axios from 'axios'
 
 const api = axios.create({
   baseURL: '/api',
-  timeout: 180000,
+  // AI 审核耗时取决于材料数量和模型响应速度，不在浏览器端中断请求。
+  timeout: 0,
 })
 
 /**
