@@ -100,6 +100,10 @@ http://localhost:8000/
 - 维护每个系统的负责人及通知启用状态
 - 完整审核或复审完成后发送邮件通知，并查看发送状态
 - SQLite 持久化保存系统、审核批次、单项结果、负责人和通知记录
+- 审核通过后生成、编辑并手动发送确认交维邮件
+- Tiptap 富文本与 CodeMirror 6 HTML 源码双模式编辑
+- XLSX 原子替换 To/Cc、人工附件、审核 PDF 和 CID 内嵌图片
+- 不可变发送快照、逐地址结果、原样重试、修订补发和 Pending 人工对账
 
 ## 审核项
 
@@ -126,6 +130,14 @@ http://localhost:8000/
 | `GET` | `/api/review-runs/{run_id}/raw` | 获取某次审核原始 JSON 和合并 JSON |
 | `GET` | `/api/review-runs/{run_id}/notifications` | 获取某次审核的通知发送记录 |
 | `GET` | `/api/review-runs/{run_id}/report.pdf` | 下载某次审核的 PDF 报告 |
+| `GET/POST` | `/api/review-runs/{run_id}/system-information-profile[/generate]` | 查询或生成审核轮次 AI 信息档案 |
+| `POST` | `/api/review-runs/{run_id}/handover-email/drafts` | 幂等获取或创建活动邮件草稿 |
+| `GET/PUT` | `/api/handover-email-drafts/{draft_id}` | 查询或按 revision 保存草稿 |
+| `PUT` | `/api/handover-email-drafts/{draft_id}/recipients` | 原子替换完整 To/Cc |
+| `POST` | `/api/handover-email-drafts/{draft_id}/deliveries/test` | 手动测试发送 |
+| `POST` | `/api/handover-email-drafts/{draft_id}/deliveries/formal` | 二次确认后正式发送 |
+| `POST` | `/api/handover-email-deliveries/{delivery_id}/resolve-pending` | 人工处理结果未知批次 |
+| `GET` | `/api/handover-email/metrics` | 档案、草稿、发送、Pending 和存储容量指标 |
 
 旧测试接口仍保留：
 
@@ -174,7 +186,73 @@ review_runs
 review_items
 system_contacts
 review_notifications
+system_information_profiles
+handover_email_drafts
+handover_email_recipients
+handover_content_objects
+handover_email_attachments
+handover_email_inline_images
+handover_recipient_import_previews
+handover_email_deliveries
+handover_email_delivery_recipients
+handover_email_delivery_events
 ```
+
+旧原型的同名交维表会在首次启动时保留式改名为 `legacy_20260714_*`，历史行不会删除。迁移只移除旧表的显式查询索引，为新版表释放全局索引名。
+
+## 确认交维邮件部署
+
+发送功能默认关闭。开发环境至少需要配置精确 Origin；启用真实发送前还必须配置 CIDR、固定发件身份和 SMTP：
+
+```dotenv
+HANDOVER_DELIVERY_ENABLED=false
+HANDOVER_ALLOWED_CLIENT_CIDRS=127.0.0.1/32
+HANDOVER_TRUSTED_PROXY_CIDRS=
+HANDOVER_ALLOWED_ORIGINS=http://127.0.0.1:5173
+HANDOVER_ALLOW_NON_BROWSER_CLIENTS=false
+HANDOVER_REPLY_TO=reply@example.com
+
+SMTP_HOST=
+SMTP_PORT=465
+SMTP_USERNAME=
+SMTP_PASSWORD=
+SMTP_FROM=
+SMTP_USE_SSL=true
+SMTP_TIMEOUT=30
+```
+
+档案模型独立于现有审核 AI。未配置或调用失败时只做确定性归并，不会回退到现有外部模型：
+
+```dotenv
+HANDOVER_AI_DIRECT_PREFILL_ENABLED=true
+HANDOVER_PROFILE_AI_BASE_URL=
+HANDOVER_PROFILE_AI_MODEL=
+HANDOVER_PROFILE_AI_API_KEY=
+HANDOVER_PROFILE_AI_ALLOWED_CIDRS=
+HANDOVER_PROFILE_AI_TIMEOUT=600
+HANDOVER_PROFILE_LEASE_SECONDS=900
+HANDOVER_DEFAULT_TEMPLATE_VERSION=v1
+```
+
+文件、正文和远程图片资源限制：
+
+```dotenv
+HANDOVER_ATTACHMENT_DIR=data/handover_attachments
+HANDOVER_MAX_SINGLE_CONTENT_BYTES=15728640
+HANDOVER_MAX_TOTAL_CONTENT_BYTES=20971520
+HANDOVER_MAX_HTML_BYTES=2097152
+HANDOVER_RECIPIENT_IMPORT_MAX_BYTES=5242880
+HANDOVER_RECIPIENT_PREVIEW_TTL_SECONDS=900
+HANDOVER_REMOTE_IMAGE_ALLOWED_HOSTS=
+HANDOVER_REMOTE_IMAGE_PRIVATE_HOSTS=
+HANDOVER_REMOTE_IMAGE_MAX_REDIRECTS=3
+HANDOVER_REMOTE_IMAGE_CONNECT_TIMEOUT=5
+HANDOVER_REMOTE_IMAGE_READ_TIMEOUT=15
+```
+
+所有确认交维写请求必须携带 `Origin` 和 `X-Handover-Request: 1`。只有可信代理 CIDR 可以提供 `X-Forwarded-For`。发送启用但强制配置不完整时，审核功能保持可用，交维发送接口返回 503，根健康接口报告 `handover_delivery=misconfigured`。
+
+`pending` 表示快照已提交但 SMTP 结果未知。不得自动重发或自动标记失败；处理人应核对 SMTP 网关、发件箱或工单后，在发送历史中填写结论、原因和可选外部引用。数据库与 `HANDOVER_ATTACHMENT_DIR` 必须联合备份，恢复后校验内容对象 SHA-256。SQLite 已启用 WAL，备份应使用 SQLite Online Backup（例如 `.backup`）或停服并完成 checkpoint 后复制，不能只复制正在运行的 `.db` 主文件。应用和备份目录依赖操作系统 ACL，数据按规范明文永久保留。
 
 常用查看命令：
 

@@ -219,7 +219,7 @@
             </div>
           </section>
 
-          <section class="work-panel overflow-hidden">
+          <section :class="workspaceTab === 'handover' ? 'overflow-hidden' : 'work-panel overflow-hidden'">
             <div class="border-b border-slate-200 bg-slate-50 px-3 sm:px-5">
               <div class="flex min-w-0 items-center justify-between gap-4">
                 <div class="min-w-0 overflow-x-auto">
@@ -230,11 +230,12 @@
                       type="button"
                       role="tab"
                       :aria-selected="workspaceTab === tab.value"
+                      :disabled="tab.value === 'handover' && selectedRun?.status !== 'passed'"
                       :class="[
                         'h-12 border-b-2 px-3 text-sm font-semibold transition sm:px-4',
                         workspaceTab === tab.value
                           ? 'border-teal-600 text-teal-700'
-                          : 'border-transparent text-slate-500 hover:text-slate-800',
+                          : 'border-transparent text-slate-500 hover:text-slate-800 disabled:text-slate-300',
                       ]"
                       @click="selectWorkspaceTab(tab.value)"
                     >
@@ -387,6 +388,11 @@
               </div>
             </div>
 
+            <div v-else-if="workspaceTab === 'handover'" class="p-4 sm:p-5">
+              <HandoverEmailWorkspace v-if="selectedRunId && selectedRun?.status === 'passed'" ref="handoverWorkspaceRef" :key="selectedRunId" :run-id="selectedRunId" />
+              <div v-else class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">只有审核通过的轮次可以创建确认交维邮件。</div>
+            </div>
+
             <div v-else class="p-4 sm:p-5">
               <div v-if="rawLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">正在加载原始 JSON...</div>
               <div v-else-if="!rawPayload" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">暂无原始 JSON。</div>
@@ -413,7 +419,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { animate, stagger } from 'motion'
 import ContactEditor from './components/ContactEditor.vue'
 import UploadZone from './components/UploadZone.vue'
@@ -432,6 +438,8 @@ import {
   uploadFullReview,
 } from './api'
 
+const HandoverEmailWorkspace = defineAsyncComponent(() => import('./components/HandoverEmailWorkspace.vue'))
+
 const systems = ref([])
 const runs = ref([])
 const selectedSystemId = ref(null)
@@ -443,6 +451,7 @@ const rawPayloadRunId = ref(null)
 const currentFileName = ref('')
 const contactEditorRef = ref(null)
 const systemContactEditorRef = ref(null)
+const handoverWorkspaceRef = ref(null)
 const uploadContacts = ref([createBlankContact()])
 const systemContacts = ref([createBlankContact()])
 const systemContactsLoading = ref(false)
@@ -469,6 +478,7 @@ const workspaceTabs = [
   { label: '整改清单', value: 'rectification' },
   { label: '负责人', value: 'contacts' },
   { label: '通知记录', value: 'notifications' },
+  { label: '确认交维邮件', value: 'handover' },
   { label: '原始 JSON', value: 'json' },
 ]
 
@@ -530,6 +540,7 @@ const formattedJson = computed(() => {
 })
 
 async function loadSystems(selectLatest = false) {
+  if (!await flushHandoverIfNeeded()) return
   systemsLoading.value = true
   errorMessage.value = ''
   try {
@@ -558,6 +569,7 @@ async function loadSystems(selectLatest = false) {
 }
 
 async function selectSystem(systemId) {
+  if (!await flushHandoverIfNeeded()) return
   activeView.value = 'system'
   if (selectedSystemId.value === systemId) return
   reviewActionMode.value = null
@@ -566,7 +578,8 @@ async function selectSystem(systemId) {
   await loadSystemContacts(systemId)
 }
 
-function openUploadPage() {
+async function openUploadPage() {
+  if (!await flushHandoverIfNeeded()) return
   reviewActionMode.value = null
   activeView.value = 'upload'
 }
@@ -642,12 +655,15 @@ async function saveSelectedSystemContacts() {
 
 async function selectRun(runId) {
   if (selectedRunId.value === runId) return
+  if (!await flushHandoverIfNeeded()) return
   selectedRunId.value = runId
   await loadRunDetail(runId)
 }
 
 async function selectWorkspaceTab(tab) {
+  if (tab === 'handover' && selectedRun.value?.status !== 'passed') return
   if (workspaceTab.value === tab) return
+  if (!await flushHandoverIfNeeded()) return
   workspaceTab.value = tab
   if (tab === 'json') await loadRawJson()
 }
@@ -1000,6 +1016,11 @@ function resetNotifications() {
   notificationRunId.value = null
   notificationsError.value = ''
   notificationsLoading.value = false
+}
+
+async function flushHandoverIfNeeded() {
+  if (workspaceTab.value !== 'handover' || !handoverWorkspaceRef.value) return true
+  return handoverWorkspaceRef.value.ensureSaved()
 }
 
 onMounted(async () => {

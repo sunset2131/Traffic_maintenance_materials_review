@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from fastapi.responses import JSONResponse
 
 from config import (
     BACKEND_HOST,
@@ -18,6 +19,8 @@ from config import (
     NOTIFICATION_ENABLED,
     UPLOAD_DIR,
     OUTPUT_DIR,
+    HANDOVER_ALLOWED_ORIGINS,
+    HANDOVER_ATTACHMENT_DIR,
 )
 from db.init_db import init_db
 from db.models import ReviewRun, System
@@ -51,6 +54,9 @@ from services.recheck_service import (
     RecheckStateError,
     recheck_failed_items,
 )
+from services.handover_errors import HandoverError
+from services.handover_config import delivery_config_status, profile_ai_config_status
+from handover_router import router as handover_router
 
 # 日志配置
 logging.basicConfig(
@@ -65,6 +71,7 @@ async def lifespan(app: FastAPI):
     """应用生命周期：启动时确保必要目录和数据库表存在"""
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    HANDOVER_ATTACHMENT_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
     logger.info(f"上传目录: {UPLOAD_DIR}")
     logger.info(f"输出目录: {OUTPUT_DIR}")
@@ -79,20 +86,38 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS 配置（开发阶段允许所有来源）
+# CORS 只允许精确配置来源；确认交维写接口还有独立 Origin/CIDR 边界。
+handover_origins = [item.strip() for item in HANDOVER_ALLOWED_ORIGINS.split(",") if item.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=handover_origins,
+    allow_credentials=bool(handover_origins),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
+@app.exception_handler(HandoverError)
+async def handover_error_handler(_request, exc: HandoverError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail()})
+
+
+app.include_router(handover_router, prefix="/api")
+
+
 @app.get("/")
 async def health_check():
     """健康检查"""
-    return {"status": "ok", "service": "交维材料 AI 审核系统"}
+    ready, missing = delivery_config_status()
+    return {
+        "status": "ok",
+        "service": "交维材料 AI 审核系统",
+        "review_service": "ok",
+        "handover_delivery": "ready" if ready else "misconfigured",
+        "handover_delivery_missing": missing,
+        "handover_profile_ai": profile_ai_config_status(),
+        "handover_storage": "ready" if HANDOVER_ATTACHMENT_DIR.exists() else "unavailable",
+    }
 
 
 @app.post("/api/review")

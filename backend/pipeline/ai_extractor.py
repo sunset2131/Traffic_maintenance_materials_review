@@ -19,6 +19,7 @@ from openai import OpenAI
 from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, AI_MAX_RETRIES, MAX_TEXT_LENGTH
 from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
+from services.handover_security import scrub_secret
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +190,7 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
 
     for _, doc, _score, _density in scored_docs:
         file_name = doc.get("file_name", "")
-        content = str(doc.get("content", ""))
+        content, _findings = scrub_secret(str(doc.get("content", "")))
         if not content.strip():
             continue
 
@@ -360,7 +361,7 @@ def _normalize_entry(raw) -> dict:
         found_key = next((k for k in _FOUND_KEYS if k in raw), None)
         value_key = next((k for k in _VALUE_KEYS if k in raw), None)
         if found_key is not None:
-            return {
+            entry = {
                 "found": _to_bool(raw[found_key]),
                 "value": _normalize_value(raw[value_key]) if value_key else None,
                 "source": source,
@@ -368,41 +369,49 @@ def _normalize_entry(raw) -> dict:
                 "confidence": confidence,
                 "time": empty_time_entry(),
             }
+            return _scrub_entry(entry)
         if value_key is not None:
             val = _normalize_value(raw[value_key])
-            return {
+            return _scrub_entry({
                 "found": val is not None,
                 "value": val,
                 "source": source,
                 "evidence": evidence,
                 "confidence": confidence,
                 "time": empty_time_entry(),
-            }
+            })
         # dict 既无 found 也无 value：自由嵌套，取任意非空子值兜底
         for v in raw.values():
             if v is not None and str(v).strip() != "":
-                return {
+                return _scrub_entry({
                     "found": True,
                     "value": str(v),
                     "source": source,
                     "evidence": evidence,
                     "confidence": confidence,
                     "time": empty_time_entry(),
-                }
+                })
         return _empty_entry()
     if raw is None:
         return _empty_entry()
     val = _normalize_value(raw)
     if val is None:
         return _empty_entry()
-    return {
+    return _scrub_entry({
         "found": True,
         "value": val,
         "source": None,
         "evidence": None,
         "confidence": None,
         "time": empty_time_entry(),
-    }
+    })
+
+
+def _scrub_entry(entry: dict) -> dict:
+    for key in ("value", "source", "evidence"):
+        if entry.get(key):
+            entry[key], _findings = scrub_secret(str(entry[key]))
+    return entry
 
 
 def _normalize_extracted(parsed: dict, required_fields: list[str], docs: list[dict] | None = None) -> dict:
