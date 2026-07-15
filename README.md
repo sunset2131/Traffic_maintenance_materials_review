@@ -1,286 +1,376 @@
 # 交维材料 AI 审核系统
 
-基于 AI 双阶段审核机制的交维材料自动审核工作台。系统接收交维材料 ZIP 压缩包，自动解压并识别 BM 域或 S 域，解析 Word、Excel、PDF、TXT 等材料内容，通过“信息提取 + 评分决策”的双阶段 AI 管道完成审核，并将每次完整审核和复审保存为可追踪的历史记录。
+交维材料 AI 审核系统是一个面向交维验收场景的前后端工作台。用户上传包含 Word、Excel、PDF、TXT 等材料的 ZIP 压缩包后，系统会自动识别 BM 域或 S 域，按规则匹配检查项，通过“AI 信息提取 + AI 评分决策”的双阶段流程生成审核报告，并持久化每次完整审核和复审记录。
 
-当前版本已具备完整审核、未通过项复审、审核历史、负责人维护、邮件通知、原始 JSON 查看与下载、PDF 报告导出及 SQLite 持久化能力。
+审核通过后，系统还可以生成确认交维邮件。邮件支持富文本编辑、To/Cc 管理、XLSX 导入、附件、审核 PDF、CID 内嵌图片、测试发送、多次正式发送、不可变历史快照以及发送结果未知时的人工对账。
 
-## 快速开始
+## 当前进度
+
+当前版本已经具备可用的完整业务链路：
+
+- 完整审核：上传 ZIP、识别系统与域、解析材料、执行双阶段 AI 审核并保存结果。
+- 审核复查：只复审上一轮未通过项，再与上一轮已通过结果合并。
+- 审核工作台：系统列表、审核历史、报告详情、整改清单、原始 JSON 和 PDF 导出。
+- 负责人和通知：维护系统负责人，在完整审核或复审后发送审核结果邮件并记录状态。
+- 确认交维邮件：审核通过后生成并持续编辑一封 current 邮件，允许多次正式发送。
+- 邮件审计：冻结每次发送时的正文、To/Cc、附件、CID 图片和 revision，保留逐地址结果和跨审核轮次历史。
+- 失败恢复：SMTP 结果未知时进入 Pending 并冻结写操作；人工对账后恢复。失败或部分失败通过面向完整当前名单的再次正式发送处理。
+- 数据持久化：SQLite 保存系统、审核轮次、检查项、联系人、通知、邮件草稿和发送审计数据。
+
+确认交维发送默认关闭。审核功能可以独立运行，只有在 SMTP、来源 Origin 和客户端 CIDR 等配置完整后才应启用真实发送。
+
+## 安装与启动
+
+### 1. 环境要求
+
+- Python 3.10 或更高版本
+- Node.js 20.19+ 或 22.12+，以及 npm
+- Git
+- 可访问的 OpenAI 兼容模型接口
+- 可选：解析旧版 `.doc` 文件时需要 `antiword`
+
+### 2. 拉取项目
 
 ```powershell
-# 后端
-cd D:\All\xinju\AI-1\backend
-pip install -r requirements.txt
-python main.py
+git clone <repository-url>
+cd AI-1
+```
 
-# 前端
-cd D:\All\xinju\AI-1\frontend
-npm install
+### 3. 创建本地配置
+
+项目根目录提供了可提交的 `.env.example`。复制一份为 `.env`，再填写本地模型和邮件配置：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Linux 或 macOS：
+
+```bash
+cp .env.example .env
+```
+
+至少需要填写审核模型配置：
+
+```dotenv
+AI_API_KEY=your-api-key
+AI_BASE_URL=https://your-openai-compatible-endpoint/v1
+AI_MODEL=your-model-name
+```
+
+`.env` 已被 Git 忽略，请勿将真实 API Key、SMTP 密码或内部网络信息提交到仓库。
+
+### 4. 安装后端依赖
+
+在项目根目录创建虚拟环境：
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r backend\requirements.txt
+```
+
+Linux 或 macOS：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r backend/requirements.txt
+```
+
+如果材料中包含旧版 `.doc` 文件，请安装 `antiword` 并确保它在 `PATH` 中，或在 `.env` 中设置 `ANTIWORD_PATH`。
+
+### 5. 安装前端依赖
+
+```powershell
+cd frontend
+npm ci
+cd ..
+```
+
+项目提交了 `package-lock.json`，因此建议使用 `npm ci` 获得可重复的依赖安装结果。
+
+### 6. 启动后端
+
+打开第一个终端：
+
+```powershell
+cd AI-1
+.\.venv\Scripts\Activate.ps1
+cd backend
+python main.py
+```
+
+使用 `.env.example` 的默认端口时：
+
+- 健康检查：`http://127.0.0.1:8005/`
+- OpenAPI 文档：`http://127.0.0.1:8005/docs`
+
+### 7. 启动前端
+
+打开第二个终端：
+
+```powershell
+cd AI-1\frontend
 npm.cmd run dev
 ```
 
-当前 `.env` 推荐端口配置：
+访问：`http://127.0.0.1:8000/`
 
-```env
-BACKEND_PORT=8005
-FRONTEND_PORT=8000
-VITE_API_PROXY_TARGET=http://localhost:8005
-DATABASE_URL=sqlite:///../data/ai_review.db
+PowerShell 执行策略不影响 npm 时，也可以使用 `npm run dev`。
 
-AI_API_KEY=xxx
-AI_BASE_URL=https://api.xiaomimimo.com/v1
-AI_MODEL=mimo-v2.5
-AI_TIMEOUT=600
-AI_MAX_RETRIES=3
+## 配置说明
 
-NOTIFICATION_ENABLED=false
+后端会在启动时读取项目根目录的 `.env`，但不会覆盖操作系统中已经存在的同名环境变量。前端 Vite 也从项目根目录读取端口和代理配置。
+
+| 配置组 | 关键变量 | 说明 |
+|---|---|---|
+| 服务地址 | `BACKEND_HOST`、`BACKEND_PORT`、`FRONTEND_HOST`、`FRONTEND_PORT` | 本地监听地址和端口 |
+| API 代理 | `VITE_API_PROXY_TARGET` | Vite 将 `/api` 请求代理到后端 |
+| 数据存储 | `DATABASE_URL`、`UPLOAD_DIR`、`OUTPUT_DIR` | SQLite、上传文件和输出目录 |
+| 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL` | 双阶段审核使用的 OpenAI 兼容接口 |
+| 审核限制 | `AI_TIMEOUT`、`AI_MAX_RETRIES`、`MAX_TEXT_LENGTH` | 单次模型请求和输入长度限制 |
+| 审核通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 审核结束后的负责人邮件通知 |
+| 交维发送 | `HANDOVER_DELIVERY_ENABLED`、`HANDOVER_ALLOWED_ORIGINS`、`HANDOVER_ALLOWED_CLIENT_CIDRS` | 真实发送开关和请求边界 |
+| 档案 AI | `HANDOVER_PROFILE_AI_*` | 可选的独立内部模型；未配置时使用确定性归并 |
+| 邮件资源 | `HANDOVER_ATTACHMENT_DIR`、`HANDOVER_MAX_*`、`HANDOVER_REMOTE_IMAGE_*` | 附件、正文、导入和远程图片限制 |
+| 文档解析 | `ANTIWORD_PATH`、`ANTIWORD_MAP`、`ZIP_FILENAME_ENCODING` | 旧 Word 和 ZIP 中文文件名处理 |
+
+完整配置项和安全默认值见 [.env.example](./.env.example)。
+
+### 启用真实邮件发送
+
+真实发送至少需要配置：
+
+```dotenv
+HANDOVER_DELIVERY_ENABLED=true
+HANDOVER_ALLOWED_ORIGINS=http://127.0.0.1:8000
+HANDOVER_ALLOWED_CLIENT_CIDRS=127.0.0.1/32
+HANDOVER_REPLY_TO=reply@example.com
+
 SMTP_HOST=smtp.example.com
 SMTP_PORT=465
-SMTP_USERNAME=xxx
-SMTP_PASSWORD=xxx
-SMTP_FROM=交维材料审核系统 <noreply@example.com>
+SMTP_USERNAME=your-user
+SMTP_PASSWORD=your-password
+SMTP_FROM=noreply@example.com
 SMTP_USE_SSL=true
-SMTP_TIMEOUT=30
 ```
 
-`AI_TIMEOUT` 是单次 AI 接口调用的超时时间，单位为秒，默认 600 秒。一次完整审核通常会包含多次 AI 调用，因此总耗时可能超过该值；前端审核请求和 Vite 开发代理不设置总请求超时，会持续等待后端返回。
-
-访问前端：
-
-```text
-http://localhost:8000/
-```
+所有确认交维写请求必须携带允许的 `Origin` 和 `X-Handover-Request: 1`。只有来自可信代理 CIDR 的请求才可以通过 `X-Forwarded-For` 提供客户端地址。生产环境应使用精确 Origin、最小 CIDR 范围和 HTTPS。
 
 ## 技术栈
 
 | 层 | 技术 |
-|----|------|
-| 后端框架 | Python FastAPI |
-| 前端框架 | Vue 3 + Tailwind CSS + Motion |
+|---|---|
+| 前端框架 | Vue 3、Vite 8 |
+| UI 与交互 | Tailwind CSS 4、Motion、Lucide Icons |
+| 富文本编辑 | Tiptap 3 |
+| HTML 源码编辑 | CodeMirror 6 |
+| HTTP 客户端 | Axios |
+| 后端框架 | Python、FastAPI、Uvicorn |
+| ORM 与数据库 | SQLAlchemy 2、SQLite（WAL） |
+| AI 接口 | OpenAI Python SDK、OpenAI 兼容 Chat Completions API |
 | 文档解析 | python-docx、antiword、openpyxl、xlrd、pdfplumber、chardet |
-| AI 模型 | OpenAI 兼容接口 / 企业内部大模型（如小米 MiMo 2.5） |
-| 数据存储 | SQLite + SQLAlchemy |
+| PDF 生成 | ReportLab |
+| HTML 处理 | Beautiful Soup |
+| 远程资源请求 | HTTPX |
+| 邮件发送 | Python `smtplib`、MIME/CID 邮件 |
 
 ## 核心流程
 
+### 完整审核
+
 ```text
 上传 ZIP
-→ 解压过滤
-→ BM/S 域识别
-→ 规则匹配
-→ 文档解析
-→ AI 信息提取
-→ 规则预判
-→ AI 评分决策
-→ 汇总报告
-→ 保存系统、审核批次、单项结果和原始 JSON
+  -> 安全解压并过滤临时文件
+  -> 识别 BM/S 域和系统名称
+  -> 按 rules.json 匹配检查项
+  -> 解析 Word、Excel、PDF、TXT
+  -> AI 提取必需字段和证据
+  -> 规则预判缺失字段
+  -> AI 评分并生成扣分项与整改建议
+  -> 汇总检查结果、整改清单和材料覆盖率
+  -> 保存系统、审核轮次、单项结果和原始 JSON
 ```
 
-复审流程：
+### 未通过项复审
 
 ```text
-选择系统
-→ 读取最新审核记录
-→ 筛选未通过项
-→ 只审核未通过项
-→ 与上一轮已通过项合并
-→ 保存新的复审历史
+选择未通过系统
+  -> 读取最新审核轮次
+  -> 提取未通过检查项
+  -> 对整改 ZIP 只运行目标检查项
+  -> 沿用上一轮已通过项
+  -> 合并覆盖率并重新计算汇总
+  -> 保存新的 recheck 历史轮次
 ```
+
+### 确认交维邮件
+
+```text
+选择已通过审核轮次
+  -> 生成或读取系统信息档案
+  -> 幂等获取 current 邮件
+  -> 编辑主题、正文、To/Cc、附件和 CID 图片
+  -> 可选测试发送
+  -> 固定确认后正式发送完整当前名单
+  -> 冻结发送快照和逐地址结果
+  -> sent 邮件继续编辑并可再次正式发送
+  -> Pending 批次经外部核对后人工对账
+```
+
+`sent` 表示该 current 邮件至少完成过一次正式发送，不是编辑终态。后续编辑会增加 revision，但不会改变任何历史发送快照。
 
 ## 当前功能
 
-- 上传新系统材料并执行完整审核
-- 按系统维度保存历史记录
-- 左侧系统列表展示最新状态、均分和审核次数
-- 点击系统查看系统概览、审核历史和报告详情
-- 对未通过系统复审未通过项
-- 对已有系统重新完整审核
-- 查看 `raw_report` 和 `merged_report`
-- 复制或下载格式化 JSON
-- 下载审核报告 PDF
-- 维护每个系统的负责人及通知启用状态
-- 完整审核或复审完成后发送邮件通知，并查看发送状态
-- SQLite 持久化保存系统、审核批次、单项结果、负责人和通知记录
-- 审核通过后创建一封可持续编辑、可多次正式发送的确认交维邮件
-- Tiptap 富文本与 CodeMirror 6 HTML 源码双模式编辑
-- XLSX 原子替换 To/Cc、人工附件、审核 PDF 和 CID 内嵌图片
-- 不可变发送快照、逐地址结果、跨审核轮次发送历史和 Pending 人工对账
-- 失败恢复统一向完整当前 To/Cc 再次正式发送，历史重试/补发批次仅保留查看
+### 审核工作台
 
-## 审核项
+- 上传新系统 ZIP 并同时维护首批负责人。
+- 对已有系统重新执行完整审核。
+- 对最新轮次中的未通过项执行定向复审。
+- 按系统查看最新状态、平均分、审核次数和全部历史轮次。
+- 查看检查项得分、证据、缺失字段、扣分原因和整改建议。
+- 查看 20 类材料覆盖情况和整改清单。
+- 查看、复制和下载 `raw_report`、`merged_report`。
+- 导出中文 PDF 审核报告。
 
-**BM 域（10 项）：**
+### 负责人和审核通知
 
-统一服务台、监控服务、巡检服务、系统故障处理服务、业务连续性保障服务、安全加固服务、工程管理、资产配置管理、资源容量管理、后台账号管理
+- 覆盖保存每个系统的负责人列表。
+- 单独控制每位负责人是否接收通知。
+- 完整审核和复审后异步发送结果通知。
+- 保存每个地址的发送成功或失败记录。
 
-**S 域（6 项）：**
+### 确认交维邮件
 
-监控服务、系统故障处理服务、业务连续性保障服务、工程管理、资产配置管理、后台账号管理
+- 审核轮次级 system information profile，支持确定性归并和可选内部模型。
+- current 邮件幂等创建、revision 乐观并发和服务端写串行化。
+- Tiptap 富文本与 CodeMirror HTML 源码双模式编辑。
+- To/Cc 手工编辑和 XLSX 全量导入预览、确认应用。
+- 人工附件、审核 PDF、远程图片下载并转换为受管 CID 图片。
+- HTML 清洗、敏感凭据扫描、附件扩展名和文件签名校验。
+- 可选测试发送和固定文本二次确认后的正式发送。
+- 同一封邮件可持续编辑，并可创建多个独立正式发送批次。
+- 每个批次保存不可变正文、名单、附件、图片和逐地址 SMTP 结果。
+- 系统级发送历史跨全部审核轮次筛选、分页和查看详情。
+- Pending 期间冻结编辑和新发送，支持无操作人字段的人工对账。
+- 失败或部分失败只允许完整重发；旧重试/补发类型仅保留历史查看。
 
-## 后端接口
+## 审核范围
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| `POST` | `/api/review/full` | 上传新系统材料，执行完整审核并保存 |
-| `POST` | `/api/systems/{system_id}/review/full` | 对已有系统重新完整审核 |
-| `POST` | `/api/systems/{system_id}/recheck` | 复审最新审核中的未通过项 |
-| `GET` | `/api/systems` | 获取系统列表 |
-| `GET` | `/api/systems/{system_id}/contacts` | 获取某系统的负责人列表 |
-| `PUT` | `/api/systems/{system_id}/contacts` | 覆盖保存某系统的负责人列表 |
-| `GET` | `/api/systems/{system_id}/runs` | 获取某系统审核历史 |
-| `GET` | `/api/review-runs/{run_id}` | 获取某次审核详情 |
-| `GET` | `/api/review-runs/{run_id}/raw` | 获取某次审核原始 JSON 和合并 JSON |
-| `GET` | `/api/review-runs/{run_id}/notifications` | 获取某次审核的通知发送记录 |
-| `GET` | `/api/review-runs/{run_id}/report.pdf` | 下载某次审核的 PDF 报告 |
-| `GET/POST` | `/api/review-runs/{run_id}/system-information-profile[/generate]` | 查询或生成审核轮次 AI 信息档案 |
-| `POST` | `/api/review-runs/{run_id}/handover-email/drafts` | 幂等获取或创建该轮次的 current 交维邮件 |
-| `GET/PUT` | `/api/handover-email-drafts/{draft_id}` | 查询或按 revision 保存当前邮件（`active`/`sent` 均可编辑） |
-| `PUT` | `/api/handover-email-drafts/{draft_id}/recipients` | 原子替换完整 To/Cc |
-| `POST` | `/api/handover-email-drafts/{draft_id}/deliveries/test` | 手动测试发送 |
-| `POST` | `/api/handover-email-drafts/{draft_id}/deliveries/formal` | 二次确认后正式发送 |
-| `POST` | `/api/handover-email-deliveries/{delivery_id}/resolve-pending` | 人工处理结果未知批次 |
-| `GET` | `/api/systems/{system_id}/handover-email-deliveries` | 分页查询系统全部审核轮次的发送历史 |
-| `GET` | `/api/handover-email-deliveries/{delivery_id}` | 查询单批次冻结快照和逐地址结果 |
-| `GET` | `/api/handover-email/metrics` | 档案、草稿、发送、Pending 和存储容量指标 |
+### BM 域（10 项）
 
-旧测试接口仍保留：
+统一服务台、监控服务、巡检服务、系统故障处理服务、业务连续性保障服务、安全加固服务、工程管理、资产配置管理、资源容量管理、后台账号管理。
 
-```text
-POST /api/review
-POST /api/test/raw
-POST /api/test/pipeline
-```
+### S 域（6 项）
+
+监控服务、系统故障处理服务、业务连续性保障服务、工程管理、资产配置管理、后台账号管理。
+
+检查项、必需字段和同义词统一维护在 `backend/rules.json`。
 
 ## 项目结构
 
 ```text
 AI-1/
+├── .env.example              # 可提交的环境变量模板
 ├── backend/
-│   ├── main.py                  # FastAPI 入口与接口
-│   ├── config.py                # 全局配置
-│   ├── rules.json               # 审核规则配置
-│   ├── db/                      # SQLAlchemy 模型和会话
-│   ├── services/                # 审核保存、复审、系统服务
-│   ├── pipeline/                # 审核管道
-│   └── utils/
+│   ├── main.py               # FastAPI 入口、审核与历史接口
+│   ├── handover_router.py    # 确认交维邮件接口
+│   ├── config.py             # 环境变量和路径配置
+│   ├── rules.json            # 审核规则、字段与同义词
+│   ├── db/                   # SQLAlchemy 模型、会话和迁移
+│   ├── pipeline/             # 解压、识别、解析、AI 审核和报告构建
+│   ├── services/             # 审核、复审、通知、PDF 和交维服务
+│   ├── tests/                # 后端自动化测试
+│   └── utils/                # 文本和时间处理
 ├── frontend/
-│   ├── src/App.vue              # 工作台主页面
-│   ├── src/api/                 # 前端 API 封装
-│   └── src/components/          # 上传区、报告、检查项组件
-├── data/                        # SQLite 数据库运行目录（忽略提交）
-├── uploads/                     # 上传 ZIP 保存目录（忽略提交）
-├── outputs/                     # 输出和交接文件目录（忽略提交）
-├── 材料/                        # 样例材料和模板参考（忽略提交）
-└── 归档/                        # 阶段计划书归档
+│   ├── src/App.vue           # 系统与审核工作台
+│   ├── src/api/              # Axios API 封装
+│   ├── src/components/       # 审核、联系人和交维邮件组件
+│   └── vite.config.js        # Vite 服务和后端代理
+├── data/                     # SQLite 和受管附件（运行时生成）
+├── uploads/                  # 上传 ZIP 留存目录（运行时生成）
+└── outputs/                  # 输出目录（运行时生成）
 ```
 
-## 数据库
+`data/`、`uploads/`、`outputs/`、本地材料和真实 `.env` 均已在 `.gitignore` 中忽略。
 
-默认数据库：
+## 主要 API
 
-```text
-data/ai_review.db
-```
+### 审核与历史
 
-核心表：
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/api/review/full` | 上传新系统材料，执行完整审核并保存 |
+| `POST` | `/api/systems/{system_id}/review/full` | 对已有系统重新完整审核 |
+| `POST` | `/api/systems/{system_id}/recheck` | 只复审最新轮次中的未通过项 |
+| `GET` | `/api/systems` | 获取系统列表 |
+| `GET` | `/api/systems/{system_id}/runs` | 获取系统审核历史 |
+| `GET` | `/api/review-runs/{run_id}` | 获取审核详情 |
+| `GET` | `/api/review-runs/{run_id}/raw` | 获取原始与合并报告 |
+| `GET` | `/api/review-runs/{run_id}/report.pdf` | 下载 PDF 报告 |
+| `GET/PUT` | `/api/systems/{system_id}/contacts` | 查询或覆盖负责人 |
+| `GET` | `/api/review-runs/{run_id}/notifications` | 查询通知记录 |
 
-```text
-systems
-review_runs
-review_items
-system_contacts
-review_notifications
-system_information_profiles
-handover_email_drafts
-handover_email_recipients
-handover_content_objects
-handover_email_attachments
-handover_email_inline_images
-handover_recipient_import_previews
-handover_email_deliveries
-handover_email_delivery_recipients
-handover_email_delivery_events
-```
+### 确认交维邮件
 
-旧原型的同名交维表会在首次启动时保留式改名为 `legacy_20260714_*`，历史行不会删除。迁移只移除旧表的显式查询索引，为新版表释放全局索引名。
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET/POST` | `/api/review-runs/{run_id}/system-information-profile[/generate]` | 查询或生成信息档案 |
+| `POST` | `/api/review-runs/{run_id}/handover-email/drafts` | 幂等获取或创建 current 邮件 |
+| `GET/PUT` | `/api/handover-email-drafts/{draft_id}` | 查询或按 revision 保存邮件 |
+| `PUT` | `/api/handover-email-drafts/{draft_id}/recipients` | 原子替换完整 To/Cc |
+| `POST` | `/api/handover-email-drafts/{draft_id}/recipients/import-preview` | 预览 XLSX 收件人导入 |
+| `POST` | `/api/handover-email-drafts/{draft_id}/recipients/import-apply` | 应用导入预览 |
+| `POST/DELETE` | `/api/handover-email-drafts/{draft_id}/attachments/...` | 添加或删除附件 |
+| `POST` | `/api/handover-email-drafts/{draft_id}/deliveries/test` | 测试发送 |
+| `POST` | `/api/handover-email-drafts/{draft_id}/deliveries/formal` | 正式发送完整当前名单 |
+| `POST` | `/api/handover-email-deliveries/{delivery_id}/resolve-pending` | 人工处理 Pending 批次 |
+| `GET` | `/api/systems/{system_id}/handover-email-deliveries` | 查询系统级发送历史 |
+| `GET` | `/api/handover-email-deliveries/{delivery_id}` | 查询冻结快照和逐地址结果 |
+| `GET` | `/api/handover-email/metrics` | 查询档案、草稿、发送和存储指标 |
 
-## 确认交维邮件部署
+`POST /api/review`、`POST /api/test/raw` 和 `POST /api/test/pipeline` 是保留的调试接口。旧草稿的重新生成、复制和废弃路由只为兼容客户端保留，新调用返回 `410 DRAFT_VERSIONING_REMOVED`；旧 retry 和 revised resend 路由同样不再创建批次，返回 `410 DELIVERY_RETRY_REMOVED`。
 
-发送功能默认关闭。开发环境至少需要配置精确 Origin；启用真实发送前还必须配置 CIDR、固定发件身份和 SMTP：
+## 数据与备份
 
-```dotenv
-HANDOVER_DELIVERY_ENABLED=false
-HANDOVER_ALLOWED_CLIENT_CIDRS=127.0.0.1/32
-HANDOVER_TRUSTED_PROXY_CIDRS=
-HANDOVER_ALLOWED_ORIGINS=http://127.0.0.1:5173
-HANDOVER_ALLOW_NON_BROWSER_CLIENTS=false
-HANDOVER_REPLY_TO=reply@example.com
+默认数据库为 `data/ai_review.db`，主要保存以下数据：
 
-SMTP_HOST=
-SMTP_PORT=465
-SMTP_USERNAME=
-SMTP_PASSWORD=
-SMTP_FROM=
-SMTP_USE_SSL=true
-SMTP_TIMEOUT=30
-```
+- 系统、审核轮次、审核单项、负责人和审核通知。
+- 系统信息档案、current 邮件、To/Cc 和导入预览。
+- 内容对象、附件、CID 图片、发送批次、逐地址结果和审计事件。
 
-档案模型独立于现有审核 AI。未配置或调用失败时只做确定性归并，不会回退到现有外部模型：
+SQLite 已启用 WAL。数据库和 `HANDOVER_ATTACHMENT_DIR` 必须联合备份；运行中应使用 SQLite Online Backup，或停服并完成 checkpoint 后再复制，不能只复制正在写入的 `.db` 主文件。恢复后应校验内容对象 SHA-256。
 
-```dotenv
-HANDOVER_AI_DIRECT_PREFILL_ENABLED=true
-HANDOVER_PROFILE_AI_BASE_URL=
-HANDOVER_PROFILE_AI_MODEL=
-HANDOVER_PROFILE_AI_API_KEY=
-HANDOVER_PROFILE_AI_ALLOWED_CIDRS=
-HANDOVER_PROFILE_AI_TIMEOUT=600
-HANDOVER_PROFILE_LEASE_SECONDS=900
-HANDOVER_DEFAULT_TEMPLATE_VERSION=v1
-```
+## 测试与构建
 
-文件、正文和远程图片资源限制：
-
-```dotenv
-HANDOVER_ATTACHMENT_DIR=data/handover_attachments
-HANDOVER_MAX_SINGLE_CONTENT_BYTES=15728640
-HANDOVER_MAX_TOTAL_CONTENT_BYTES=20971520
-HANDOVER_MAX_HTML_BYTES=2097152
-HANDOVER_RECIPIENT_IMPORT_MAX_BYTES=5242880
-HANDOVER_RECIPIENT_PREVIEW_TTL_SECONDS=900
-HANDOVER_REMOTE_IMAGE_ALLOWED_HOSTS=
-HANDOVER_REMOTE_IMAGE_PRIVATE_HOSTS=
-HANDOVER_REMOTE_IMAGE_MAX_REDIRECTS=3
-HANDOVER_REMOTE_IMAGE_CONNECT_TIMEOUT=5
-HANDOVER_REMOTE_IMAGE_READ_TIMEOUT=15
-```
-
-所有确认交维写请求必须携带 `Origin` 和 `X-Handover-Request: 1`。只有可信代理 CIDR 可以提供 `X-Forwarded-For`。发送启用但强制配置不完整时，审核功能保持可用，交维发送接口返回 503，根健康接口报告 `handover_delivery=misconfigured`。
-
-`sent` 表示该 current 邮件至少完成过一次正式发送，不是编辑终态。每次正式发送都冻结当时的主题、正文、附件、CID 图片、To/Cc 和 revision；后续编辑不会改变历史快照。测试发送、正式发送和 Pending 对账均不采集操作人字段。
-
-`pending` 表示快照已提交但 SMTP 结果未知。Pending 存在期间，正文、To/Cc、附件、CID 图片及新发送全部冻结。核对 SMTP 网关、发件箱或工单后，需要提交 `sent|failed` 结论、非空原因、可选外部引用和固定对账确认文本。失败或部分失败不提供按地址重试；再次正式发送会面向完整当前 To/Cc，并以结构化事件结束旧未完成链路。
-
-数据库与 `HANDOVER_ATTACHMENT_DIR` 必须联合备份，恢复后校验内容对象 SHA-256。SQLite 已启用 WAL，备份应使用 SQLite Online Backup（例如 `.backup`）或停服并完成 checkpoint 后复制，不能只复制正在运行的 `.db` 主文件。应用和备份目录依赖操作系统 ACL，数据按规范明文永久保留。
-
-常用查看命令：
+运行后端测试：
 
 ```powershell
-cd D:\All\xinju\AI-1
-& 'C:\Program Files\sqlite-tools-win-x64-3530300\sqlite3.exe' data\ai_review.db '.tables'
+.\.venv\Scripts\Activate.ps1
+python -m unittest discover -s backend\tests -p "test_*.py"
 ```
 
-## 文档归档
+构建前端：
 
-计划书已归档到：
-
-```text
-归档/第一阶段计划书.md
-归档/计划书2.md
+```powershell
+cd frontend
+npm.cmd run build
 ```
 
-## 注意事项
+当前仓库尚未配置前端自动化测试脚本，前端改动至少应执行生产构建并进行桌面、移动视口的关键流程检查。
 
-- `.doc` 旧 Word 解析依赖 antiword，可通过 `ANTIWORD_PATH` 配置。
-- 前端和 Vite 开发代理不会主动中断长时间运行的审核请求；生产部署时还需同步检查 Nginx、网关或负载均衡器的上游超时配置。
-- 后端 `AI_TIMEOUT` 只限制单次模型调用，不限制整个审核流水线的总执行时间。
-- `data/`、`uploads/`、`outputs/`、`frontend/dist/` 为运行产物或构建产物，不建议提交。
-- PowerShell 下如果 `npm run dev` 受执行策略影响，可使用 `npm.cmd run dev`。
+交维富文本与 HTML 编辑器依赖较多，当前生产构建会产生较大的异步 chunk；后续可继续拆分编辑器扩展以优化首次进入交维工作区的加载体积。
+
+## 运行注意事项
+
+- `AI_TIMEOUT` 只限制单次模型调用。一次审核包含多次调用，总耗时可能明显更长。
+- Axios 和 Vite 开发代理不设置审核请求总超时；生产网关、Nginx 或负载均衡器也需要配置足够的上游超时。
+- `.doc` 解析依赖 `antiword`；未安装时这类文件会被跳过，其他格式不受影响。
+- `ZIP_FILENAME_ENCODING` 默认是 `gbk`，适合常见 Windows 中文 ZIP；异常时可尝试 `utf-8` 或 `cp437`。
+- 确认交维档案模型与审核模型相互独立。未配置档案模型时只做确定性归并，不会回退调用审核模型。
+- 发送配置不完整时，审核功能保持可用；发送接口返回 503，健康检查会报告 `handover_delivery=misconfigured`。
+- Pending 表示 SMTP 结果未知，不等同于失败。在外部网关、发件箱或工单核对前不要重复发送。
+- 当前数据按应用约定永久保留，并依赖操作系统 ACL 保护；生产部署需限制数据库、附件和备份目录访问权限。
