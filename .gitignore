@@ -1,30 +1,41 @@
-# 模板参考材料
+# 本地材料与文档
 材料/
+归档/
+docs/
 
-# 上传 & 输出
+# 运行数据与输出
 uploads/
 outputs/
 data/
 test_*.zip
 
-# Python
+# Python 缓存、环境与构建产物
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+*$py.class
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
 .venv/
 venv/
+build/
+*.egg-info/
 .env
 .env.*
 !.env.example
 
-# Node / Frontend
+# Node / Vite
 node_modules/
 dist/
 .vite/
 coverage/
+.npm/
+*.tsbuildinfo
 *.log
 
 # Local AI / agent workspaces
@@ -37,8 +48,15 @@ coverage/
 # IDE
 .vscode/
 .idea/
+*.code-workspace
+*.swp
+*.swo
 
 # OS
 Thumbs.db
 .DS_Store
 desktop.ini
+
+# 临时文件
+*.tmp
+*.temp

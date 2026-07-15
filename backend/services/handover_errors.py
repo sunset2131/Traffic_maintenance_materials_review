@@ -24,3 +24,7 @@ def not_found(code: str, message: str) -> HandoverError:
 
 def unavailable(code: str, message: str) -> HandoverError:
     return HandoverError(503, code, message)
+
+
+def gone(code: str, message: str) -> HandoverError:
+    return HandoverError(410, code, message)

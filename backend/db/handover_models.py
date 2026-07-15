@@ -42,6 +42,12 @@ class HandoverEmailDraft(Base):
             unique=True,
             sqlite_where=text("status = 'active'"),
         ),
+        Index(
+            "uq_handover_current_draft_per_run",
+            "review_run_id",
+            unique=True,
+            sqlite_where=text("is_current = 1"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -51,6 +57,7 @@ class HandoverEmailDraft(Base):
     template_version: Mapped[str] = mapped_column(String(32), nullable=False)
     template_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    is_current: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     subject: Mapped[str] = mapped_column(Text, nullable=False)
     html_body: Mapped[str] = mapped_column(Text, nullable=False)
@@ -165,6 +172,7 @@ class HandoverEmailDeliveryEvent(Base):
     __tablename__ = "handover_email_delivery_events"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     delivery_id: Mapped[int] = mapped_column(ForeignKey("handover_email_deliveries.id"), nullable=False, index=True)
+    related_delivery_id: Mapped[int | None] = mapped_column(ForeignKey("handover_email_deliveries.id"), nullable=True)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     before_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     after_status: Mapped[str | None] = mapped_column(String(16), nullable=True)

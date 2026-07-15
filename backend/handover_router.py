@@ -13,6 +13,7 @@ from services.handover_boundary import enforce_write_boundary
 from services.handover_delivery import (
     get_delivery,
     list_deliveries,
+    list_system_deliveries,
     resend_revised,
     resolve_pending,
     retry_unchanged,
@@ -235,6 +236,18 @@ def reconcile_delivery(delivery_id: int, payload: dict, request: Request):
 def delivery_history(draft_id: int):
     with SessionLocal() as db:
         return list_deliveries(db, draft_id)
+
+
+@router.get("/systems/{system_id}/handover-email-deliveries")
+def system_delivery_history(
+    system_id: int,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    delivery_type: str | None = Query(None, alias="type"),
+    status: str | None = Query(None),
+):
+    with SessionLocal() as db:
+        return list_system_deliveries(db, system_id, page, page_size, delivery_type, status)
 
 
 @router.get("/handover-email-deliveries/{delivery_id}")

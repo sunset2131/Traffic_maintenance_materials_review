@@ -100,10 +100,11 @@ http://localhost:8000/
 - 维护每个系统的负责人及通知启用状态
 - 完整审核或复审完成后发送邮件通知，并查看发送状态
 - SQLite 持久化保存系统、审核批次、单项结果、负责人和通知记录
-- 审核通过后生成、编辑并手动发送确认交维邮件
+- 审核通过后创建一封可持续编辑、可多次正式发送的确认交维邮件
 - Tiptap 富文本与 CodeMirror 6 HTML 源码双模式编辑
 - XLSX 原子替换 To/Cc、人工附件、审核 PDF 和 CID 内嵌图片
-- 不可变发送快照、逐地址结果、原样重试、修订补发和 Pending 人工对账
+- 不可变发送快照、逐地址结果、跨审核轮次发送历史和 Pending 人工对账
+- 失败恢复统一向完整当前 To/Cc 再次正式发送，历史重试/补发批次仅保留查看
 
 ## 审核项
 
@@ -131,12 +132,14 @@ http://localhost:8000/
 | `GET` | `/api/review-runs/{run_id}/notifications` | 获取某次审核的通知发送记录 |
 | `GET` | `/api/review-runs/{run_id}/report.pdf` | 下载某次审核的 PDF 报告 |
 | `GET/POST` | `/api/review-runs/{run_id}/system-information-profile[/generate]` | 查询或生成审核轮次 AI 信息档案 |
-| `POST` | `/api/review-runs/{run_id}/handover-email/drafts` | 幂等获取或创建活动邮件草稿 |
-| `GET/PUT` | `/api/handover-email-drafts/{draft_id}` | 查询或按 revision 保存草稿 |
+| `POST` | `/api/review-runs/{run_id}/handover-email/drafts` | 幂等获取或创建该轮次的 current 交维邮件 |
+| `GET/PUT` | `/api/handover-email-drafts/{draft_id}` | 查询或按 revision 保存当前邮件（`active`/`sent` 均可编辑） |
 | `PUT` | `/api/handover-email-drafts/{draft_id}/recipients` | 原子替换完整 To/Cc |
 | `POST` | `/api/handover-email-drafts/{draft_id}/deliveries/test` | 手动测试发送 |
 | `POST` | `/api/handover-email-drafts/{draft_id}/deliveries/formal` | 二次确认后正式发送 |
 | `POST` | `/api/handover-email-deliveries/{delivery_id}/resolve-pending` | 人工处理结果未知批次 |
+| `GET` | `/api/systems/{system_id}/handover-email-deliveries` | 分页查询系统全部审核轮次的发送历史 |
+| `GET` | `/api/handover-email-deliveries/{delivery_id}` | 查询单批次冻结快照和逐地址结果 |
 | `GET` | `/api/handover-email/metrics` | 档案、草稿、发送、Pending 和存储容量指标 |
 
 旧测试接口仍保留：
@@ -252,7 +255,11 @@ HANDOVER_REMOTE_IMAGE_READ_TIMEOUT=15
 
 所有确认交维写请求必须携带 `Origin` 和 `X-Handover-Request: 1`。只有可信代理 CIDR 可以提供 `X-Forwarded-For`。发送启用但强制配置不完整时，审核功能保持可用，交维发送接口返回 503，根健康接口报告 `handover_delivery=misconfigured`。
 
-`pending` 表示快照已提交但 SMTP 结果未知。不得自动重发或自动标记失败；处理人应核对 SMTP 网关、发件箱或工单后，在发送历史中填写结论、原因和可选外部引用。数据库与 `HANDOVER_ATTACHMENT_DIR` 必须联合备份，恢复后校验内容对象 SHA-256。SQLite 已启用 WAL，备份应使用 SQLite Online Backup（例如 `.backup`）或停服并完成 checkpoint 后复制，不能只复制正在运行的 `.db` 主文件。应用和备份目录依赖操作系统 ACL，数据按规范明文永久保留。
+`sent` 表示该 current 邮件至少完成过一次正式发送，不是编辑终态。每次正式发送都冻结当时的主题、正文、附件、CID 图片、To/Cc 和 revision；后续编辑不会改变历史快照。测试发送、正式发送和 Pending 对账均不采集操作人字段。
+
+`pending` 表示快照已提交但 SMTP 结果未知。Pending 存在期间，正文、To/Cc、附件、CID 图片及新发送全部冻结。核对 SMTP 网关、发件箱或工单后，需要提交 `sent|failed` 结论、非空原因、可选外部引用和固定对账确认文本。失败或部分失败不提供按地址重试；再次正式发送会面向完整当前 To/Cc，并以结构化事件结束旧未完成链路。
+
+数据库与 `HANDOVER_ATTACHMENT_DIR` 必须联合备份，恢复后校验内容对象 SHA-256。SQLite 已启用 WAL，备份应使用 SQLite Online Backup（例如 `.backup`）或停服并完成 checkpoint 后复制，不能只复制正在运行的 `.db` 主文件。应用和备份目录依赖操作系统 ACL，数据按规范明文永久保留。
 
 常用查看命令：
 

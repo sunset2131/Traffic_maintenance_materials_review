@@ -389,7 +389,7 @@
             </div>
 
             <div v-else-if="workspaceTab === 'handover'" class="p-4 sm:p-5">
-              <HandoverEmailWorkspace v-if="selectedRunId && selectedRun?.status === 'passed'" ref="handoverWorkspaceRef" :key="selectedRunId" :run-id="selectedRunId" />
+              <HandoverEmailWorkspace v-if="selectedRunId && selectedSystemId && selectedRun?.status === 'passed'" ref="handoverWorkspaceRef" :key="selectedRunId" :run-id="selectedRunId" :system-id="selectedSystemId" />
               <div v-else class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">只有审核通过的轮次可以创建确认交维邮件。</div>
             </div>
 

@@ -12,8 +12,8 @@ from email.utils import parseaddr
 
 from bs4 import BeautifulSoup
 from openpyxl import Workbook, load_workbook
-from sqlalchemy import delete, func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, func, select, text
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from config import (
@@ -27,6 +27,7 @@ from db.handover_models import (
     HandoverContentObject,
     HandoverEmailAttachment,
     HandoverEmailDelivery,
+    HandoverEmailDeliveryEvent,
     HandoverEmailDeliveryRecipient,
     HandoverEmailDraft,
     HandoverEmailInlineImage,
@@ -35,8 +36,7 @@ from db.handover_models import (
     SystemInformationProfile,
 )
 from db.models import ReviewRun
-from .handover_errors import HandoverError, bad_request, conflict, not_found
-from .handover_profile import profile_resource
+from .handover_errors import HandoverError, bad_request, conflict, gone, not_found
 from .handover_security import html_to_text, require_secret_free, sanitize_html
 from .handover_storage import download_remote_image, scan_attachment, store_content, validate_upload, verify_content
 from .handover_template import render_template, template_hash
@@ -47,12 +47,13 @@ EMAIL_RE = re.compile(r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
 
 
 def create_or_get_draft(db: Session, run_id: int, creation_mode: str, template_version: str) -> tuple[dict, bool]:
+    _begin_write(db)
     run = db.get(ReviewRun, run_id)
     if run is None:
         raise not_found("REVIEW_RUN_NOT_FOUND", "审核记录不存在。")
     if run.status != "passed":
         raise conflict("REVIEW_NOT_PASSED", "只有审核通过的轮次可以创建确认交维邮件。")
-    existing = _active_draft(db, run_id)
+    existing = _current_draft(db, run_id)
     if existing:
         return draft_resource(db, existing), False
     if creation_mode not in {"ai", "template_only"}:
@@ -76,6 +77,7 @@ def create_or_get_draft(db: Session, run_id: int, creation_mode: str, template_v
         template_version=template_version,
         template_hash=template_hash(template_version),
         status="active",
+        is_current=1,
         revision=1,
         subject=subject,
         html_body=html,
@@ -87,7 +89,7 @@ def create_or_get_draft(db: Session, run_id: int, creation_mode: str, template_v
         db.commit()
     except IntegrityError:
         db.rollback()
-        existing = _active_draft(db, run_id)
+        existing = _current_draft(db, run_id)
         if existing:
             return draft_resource(db, existing), False
         raise
@@ -260,64 +262,15 @@ def import_inline_image(db: Session, draft_id: int, expected_revision: int, url:
 
 
 def regenerate_draft(db: Session, draft_id: int, expected_revision: int, confirmed: bool, template_version: str, profile_id: int | None = None) -> dict:
-    old = _editable_draft(db, draft_id, expected_revision)
-    _require_confirmed(confirmed)
-    _ensure_no_pending(db, old.id)
-    profile = db.get(SystemInformationProfile, profile_id) if profile_id else None
-    if profile_id and (profile is None or profile.review_run_id != old.review_run_id or profile.status not in {"ready", "partial"}):
-        raise bad_request("INVALID_PROFILE_VERSION", "指定的信息档案版本不可用于该审核轮次。")
-    run = db.get(ReviewRun, old.review_run_id)
-    subject, raw_html = render_template(template_version, json.loads(profile.profile_json) if profile else None, run.system_name)
-    html, _summary = sanitize_html(raw_html)
-    old.status = "superseded"
-    new = HandoverEmailDraft(review_run_id=old.review_run_id, profile_id=profile.id if profile else None, profile_generation_no=profile.generation_no if profile else None, template_version=template_version, template_hash=template_hash(template_version), status="active", revision=1, subject=subject, html_body=html, text_body=html_to_text(html), creation_mode="regenerate", source_draft_id=old.id)
-    db.add(new)
-    db.commit()
-    db.refresh(new)
-    return draft_resource(db, new)
+    raise gone("DRAFT_VERSIONING_REMOVED", "交维邮件已改为持续编辑，不再支持重新生成。")
 
 
 def copy_draft(db: Session, draft_id: int, expected_revision: int, confirmed: bool, confirm_supersede_active: bool) -> dict:
-    source = _draft(db, draft_id)
-    if source.status == "active" and source.revision != expected_revision:
-        _revision_conflict(source, expected_revision)
-    _require_confirmed(confirmed)
-    _ensure_no_pending(db, source.id)
-    active = _active_draft(db, source.review_run_id)
-    if active and active.id != source.id and not confirm_supersede_active:
-        raise conflict("ACTIVE_DRAFT_EXISTS", "该审核轮次已有活动草稿，需要确认替代。")
-    if active:
-        _ensure_no_pending(db, active.id)
-        active.status = "superseded"
-    new = HandoverEmailDraft(review_run_id=source.review_run_id, profile_id=source.profile_id, profile_generation_no=source.profile_generation_no, template_version=source.template_version, template_hash=source.template_hash, status="active", revision=1, subject=source.subject, html_body=source.html_body, text_body=source.text_body, creation_mode="copy", source_draft_id=source.id)
-    db.add(new)
-    db.flush()
-    for item in _recipient_rows(db, source.id):
-        db.add(HandoverEmailRecipient(draft_id=new.id, email=item.email, normalized_email=item.normalized_email, recipient_type=item.recipient_type, sort_order=item.sort_order))
-    for item in _attachment_rows(db, source.id):
-        db.add(HandoverEmailAttachment(draft_id=new.id, content_object_id=item.content_object_id, display_filename=item.display_filename, filename_key=item.filename_key, source_type=item.source_type, scan_status=item.scan_status, scan_rule_version=item.scan_rule_version))
-    image_rows = db.execute(select(HandoverEmailInlineImage).where(HandoverEmailInlineImage.draft_id == source.id).order_by(HandoverEmailInlineImage.id)).scalars().all()
-    rewritten_html = new.html_body
-    for item in image_rows:
-        copied = HandoverEmailInlineImage(draft_id=new.id, content_object_id=item.content_object_id, original_url=item.original_url, source_host=item.source_host, width=item.width, height=item.height, resource_id=str(uuid.uuid4()))
-        db.add(copied)
-        db.flush()
-        rewritten_html = rewritten_html.replace(_image_url(source.id, item.id), _image_url(new.id, copied.id))
-    new.html_body = rewritten_html
-    new.text_body = html_to_text(rewritten_html)
-    db.commit()
-    db.refresh(new)
-    return draft_resource(db, new)
+    raise gone("DRAFT_VERSIONING_REMOVED", "交维邮件已改为持续编辑，不再支持复制新草稿。")
 
 
 def abandon_draft(db: Session, draft_id: int, expected_revision: int, confirmed: bool) -> dict:
-    draft = _editable_draft(db, draft_id, expected_revision)
-    _require_confirmed(confirmed)
-    _ensure_no_pending(db, draft.id)
-    draft.status = "abandoned"
-    db.commit()
-    db.refresh(draft)
-    return draft_resource(db, draft)
+    raise gone("DRAFT_VERSIONING_REMOVED", "交维邮件已改为持续编辑，不再支持废弃。")
 
 
 def draft_resource(db: Session, draft: HandoverEmailDraft) -> dict:
@@ -332,23 +285,25 @@ def draft_resource(db: Session, draft: HandoverEmailDraft) -> dict:
         content = db.get(HandoverContentObject, row.content_object_id)
         images.append({"id": row.id, "url": _image_url(draft.id, row.id), "source_url": row.original_url, "source_host": row.source_host, "size_bytes": content.size_bytes, "sha256": content.sha256, "mime_type": content.mime_type})
     latest_test = db.execute(select(HandoverEmailDelivery).where(HandoverEmailDelivery.draft_id == draft.id, HandoverEmailDelivery.delivery_type == "test").order_by(HandoverEmailDelivery.requested_at.desc())).scalars().first()
-    formal = db.execute(select(HandoverEmailDelivery).where(HandoverEmailDelivery.draft_id == draft.id, HandoverEmailDelivery.delivery_type != "test").order_by(HandoverEmailDelivery.requested_at.desc())).scalars().first()
+    formal_roots = db.execute(select(HandoverEmailDelivery).where(HandoverEmailDelivery.draft_id == draft.id, HandoverEmailDelivery.delivery_type == "formal", HandoverEmailDelivery.root_delivery_id.is_(None)).order_by(HandoverEmailDelivery.requested_at.desc(), HandoverEmailDelivery.id.desc())).scalars().all()
+    formal = formal_roots[0] if formal_roots else None
+    fully_sent = db.execute(select(HandoverEmailDelivery).where(HandoverEmailDelivery.draft_id == draft.id, HandoverEmailDelivery.delivery_type == "formal", HandoverEmailDelivery.root_delivery_id.is_(None), HandoverEmailDelivery.status == "sent").order_by(HandoverEmailDelivery.completed_at.desc(), HandoverEmailDelivery.id.desc())).scalars().first()
+    current_revision_fully_sent = any(item.status == "sent" and item.draft_revision == draft.revision for item in formal_roots)
+    incomplete_roots = []
+    for root in formal_roots:
+        state, outstanding, replacement_id = _formal_chain_state(db, root)
+        if state == "incomplete":
+            incomplete_roots.append({"id": root.id, "revision": root.draft_revision, "requested_at": _iso(root.requested_at), "outstanding_recipient_count": outstanding})
     profile = db.get(SystemInformationProfile, draft.profile_id) if draft.profile_id else None
     pending = _has_pending(db, draft.id)
     actions = []
-    if draft.status == "active":
+    if draft.is_current and draft.status in {"active", "sent"} and not pending:
         actions.append("edit")
         delivery_ready, _missing = delivery_config_status()
         if delivery_ready:
-            actions.append("test_send")
-        if not pending:
-            actions.extend(["abandon", "copy", "regenerate"])
-            if delivery_ready:
-                actions.append("formal_send")
-    elif not pending:
-        actions.append("copy")
+            actions.extend(["test_send", "formal_send"])
     return {
-        "id": draft.id, "review_run_id": draft.review_run_id, "status": draft.status, "revision": draft.revision,
+        "id": draft.id, "review_run_id": draft.review_run_id, "status": draft.status, "is_current": bool(draft.is_current), "revision": draft.revision,
         "template": {"version": draft.template_version, "hash": draft.template_hash},
         "profile": ({"id": profile.id, "generation_no": profile.generation_no, "status": profile.status} if profile else None),
         "subject": draft.subject, "html_body": draft.html_body, "text_body": draft.text_body,
@@ -357,6 +312,10 @@ def draft_resource(db: Session, draft: HandoverEmailDraft) -> dict:
         "content_total_bytes": sum(item["size_bytes"] for item in attachments + images),
         "latest_test": ({"status": latest_test.status, "draft_revision": latest_test.draft_revision} if latest_test else {"status": "never_tested", "draft_revision": None}),
         "delivery_summary": ({"id": formal.id, "status": formal.status, "type": formal.delivery_type} if formal else None),
+        "latest_formal": ({"id": formal.id, "revision": formal.draft_revision, "status": formal.status, "requested_at": _iso(formal.requested_at)} if formal else None),
+        "last_fully_sent_formal": ({"id": fully_sent.id, "revision": fully_sent.draft_revision, "completed_at": _iso(fully_sent.completed_at)} if fully_sent else None),
+        "current_revision_fully_sent": current_revision_fully_sent,
+        "incomplete_formal_roots": incomplete_roots,
         "allowed_actions": actions, "created_at": _iso(draft.created_at), "updated_at": _iso(draft.updated_at), "sent_at": _iso(draft.sent_at),
         "sender": {"from": SMTP_FROM, "reply_to": HANDOVER_REPLY_TO},
     }
@@ -445,11 +404,13 @@ def _replace_recipient_rows(db: Session, draft: HandoverEmailDraft, recipients: 
 
 
 def _editable_draft(db: Session, draft_id: int, expected_revision: int) -> HandoverEmailDraft:
+    _begin_write(db)
     draft = _draft(db, draft_id)
-    if draft.status != "active":
+    if not draft.is_current or draft.status not in {"active", "sent"}:
         raise conflict("DRAFT_LOCKED", "该草稿已锁定，不能修改。", {"draft_id": draft.id, "status": draft.status})
     if draft.revision != expected_revision:
         _revision_conflict(draft, expected_revision)
+    _ensure_no_pending(db, draft.id)
     return draft
 
 
@@ -464,8 +425,12 @@ def _draft(db, draft_id):
     return row
 
 
+def _current_draft(db, run_id):
+    return db.execute(select(HandoverEmailDraft).where(HandoverEmailDraft.review_run_id == run_id, HandoverEmailDraft.is_current == 1)).scalar_one_or_none()
+
+
 def _active_draft(db, run_id):
-    return db.execute(select(HandoverEmailDraft).where(HandoverEmailDraft.review_run_id == run_id, HandoverEmailDraft.status == "active")).scalar_one_or_none()
+    return _current_draft(db, run_id)
 
 
 def _recipient_rows(db, draft_id):
@@ -490,9 +455,36 @@ def _ensure_no_pending(db, draft_id):
 
 
 def _ensure_recipients_mutable(db, draft_id):
-    formal = db.execute(select(func.count(HandoverEmailDelivery.id)).where(HandoverEmailDelivery.draft_id == draft_id, HandoverEmailDelivery.delivery_type == "formal")).scalar_one()
-    if formal:
-        raise conflict("ROOT_RECIPIENTS_FROZEN", "首次正式发送已冻结根目标集合；变更收件人需要复制为新草稿。")
+    _ensure_no_pending(db, draft_id)
+
+
+def _formal_chain_state(db: Session, root: HandoverEmailDelivery) -> tuple[str, int, int | None]:
+    ids = [root.id, *db.execute(select(HandoverEmailDelivery.id).where(HandoverEmailDelivery.root_delivery_id == root.id)).scalars().all()]
+    pending = db.execute(select(func.count(HandoverEmailDelivery.id)).where(HandoverEmailDelivery.id.in_(ids), HandoverEmailDelivery.status == "pending")).scalar_one()
+    root_targets = set(db.execute(select(HandoverEmailDeliveryRecipient.normalized_email).where(HandoverEmailDeliveryRecipient.delivery_id == root.id, HandoverEmailDeliveryRecipient.is_envelope_recipient == 1)).scalars().all())
+    successes = set(db.execute(select(HandoverEmailDeliveryRecipient.normalized_email).where(HandoverEmailDeliveryRecipient.delivery_id.in_(ids), HandoverEmailDeliveryRecipient.is_envelope_recipient == 1, HandoverEmailDeliveryRecipient.result == "sent")).scalars().all())
+    outstanding = len(root_targets - successes)
+    if pending:
+        return "pending", outstanding, None
+    if not outstanding:
+        return "complete", 0, None
+    closed = db.execute(select(HandoverEmailDeliveryEvent).where(HandoverEmailDeliveryEvent.delivery_id == root.id, HandoverEmailDeliveryEvent.event_type == "closed_by_full_resend").order_by(HandoverEmailDeliveryEvent.id.desc())).scalars().first()
+    if closed:
+        return "closed_by_full_resend", outstanding, closed.related_delivery_id
+    return "incomplete", outstanding, None
+
+
+def _begin_write(db: Session) -> None:
+    if db.bind is None or db.bind.dialect.name != "sqlite":
+        return
+    try:
+        connection = db.connection()
+        raw = connection.connection.driver_connection
+        if not raw.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+    except OperationalError as exc:
+        db.rollback()
+        raise conflict("HANDOVER_WRITE_CONFLICT", "交维邮件正在被其他请求更新，请刷新后重试。") from exc
 
 
 def _require_confirmed(value):

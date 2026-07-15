@@ -20,6 +20,7 @@ def init_db() -> None:
     db_dir.mkdir(parents=True, exist_ok=True)
     _preserve_legacy_handover_tables()
     Base.metadata.create_all(bind=engine)
+    _migrate_continuous_handover_email()
     # create_all skips every index when a prior interrupted migration already
     # created the table. Create declared indexes independently for recovery.
     for table in Base.metadata.sorted_tables:
@@ -27,6 +28,62 @@ def init_db() -> None:
             index.create(bind=engine, checkfirst=True)
     if DATABASE_PATH is not None:
         logger.info("数据库文件: %s", DATABASE_PATH)
+
+
+def _migrate_continuous_handover_email() -> None:
+    """Add and backfill the continuous-email columns on an existing SQLite DB."""
+    if not str(engine.url).startswith("sqlite"):
+        return
+    inspector = inspect(engine)
+    existing = set(inspector.get_table_names())
+    if "handover_email_drafts" not in existing:
+        return
+    draft_columns = {column["name"] for column in inspector.get_columns("handover_email_drafts")}
+    event_columns = (
+        {column["name"] for column in inspector.get_columns("handover_email_delivery_events")}
+        if "handover_email_delivery_events" in existing
+        else set()
+    )
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            if "is_current" not in draft_columns:
+                connection.execute(text("ALTER TABLE handover_email_drafts ADD COLUMN is_current INTEGER NOT NULL DEFAULT 0"))
+            connection.execute(text("UPDATE handover_email_drafts SET is_current = 0"))
+            connection.execute(text("""
+                UPDATE handover_email_drafts
+                SET is_current = 1
+                WHERE id IN (
+                    SELECT COALESCE(
+                        (SELECT active.id FROM handover_email_drafts AS active
+                         WHERE active.review_run_id = runs.review_run_id AND active.status = 'active'
+                         ORDER BY active.updated_at DESC, active.id DESC LIMIT 1),
+                        (SELECT sent.id FROM handover_email_drafts AS sent
+                         WHERE sent.review_run_id = runs.review_run_id AND sent.status = 'sent'
+                         ORDER BY sent.updated_at DESC, sent.id DESC LIMIT 1)
+                    )
+                    FROM (SELECT DISTINCT review_run_id FROM handover_email_drafts) AS runs
+                )
+            """))
+            duplicates = connection.execute(text("""
+                SELECT review_run_id FROM handover_email_drafts
+                WHERE is_current = 1 GROUP BY review_run_id HAVING COUNT(*) > 1
+            """)).scalars().all()
+            if duplicates:
+                raise RuntimeError(f"交维邮件 current 回填产生重复审核轮次: {duplicates}")
+            connection.execute(text("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_handover_current_draft_per_run
+                ON handover_email_drafts (review_run_id) WHERE is_current = 1
+            """))
+            if "handover_email_delivery_events" in existing and "related_delivery_id" not in event_columns:
+                connection.execute(text("""
+                    ALTER TABLE handover_email_delivery_events
+                    ADD COLUMN related_delivery_id INTEGER REFERENCES handover_email_deliveries(id)
+                """))
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
 
 
 def _preserve_legacy_handover_tables() -> None:
