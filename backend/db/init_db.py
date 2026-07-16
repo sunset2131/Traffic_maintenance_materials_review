@@ -47,6 +47,35 @@ def _migrate_continuous_handover_email() -> None:
     with engine.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         try:
+            prefill_policy_added = "prefill_policy" not in draft_columns
+            if prefill_policy_added:
+                connection.execute(text(
+                    "ALTER TABLE handover_email_drafts ADD COLUMN "
+                    "prefill_policy VARCHAR(32) NOT NULL DEFAULT 'template_only'"
+                ))
+            if "creation_mode" in draft_columns:
+                if prefill_policy_added:
+                    connection.execute(text("""
+                        UPDATE handover_email_drafts
+                        SET prefill_policy = CASE
+                            WHEN creation_mode = 'ai' THEN 'legacy_high_only'
+                            ELSE 'template_only'
+                        END
+                    """))
+                else:
+                    connection.execute(text("""
+                        UPDATE handover_email_drafts
+                        SET prefill_policy = CASE
+                            WHEN creation_mode = 'ai' THEN 'legacy_high_only'
+                            ELSE 'template_only'
+                        END
+                        WHERE prefill_policy IS NULL OR TRIM(prefill_policy) = ''
+                    """))
+            elif not prefill_policy_added:
+                connection.execute(text("""
+                    UPDATE handover_email_drafts SET prefill_policy = 'template_only'
+                    WHERE prefill_policy IS NULL OR TRIM(prefill_policy) = ''
+                """))
             if "is_current" not in draft_columns:
                 connection.execute(text("ALTER TABLE handover_email_drafts ADD COLUMN is_current INTEGER NOT NULL DEFAULT 0"))
             connection.execute(text("UPDATE handover_email_drafts SET is_current = 0"))

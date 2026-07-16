@@ -26,12 +26,13 @@ from config import (
 from db.handover_models import SystemInformationProfile
 from db.models import ReviewRun
 from .handover_errors import conflict, not_found
-from .handover_security import scan_secret, scrub_secret
+from .handover_security import SECRET_RULE_VERSION, scan_secret
 
 
 PROFILE_SCHEMA_VERSION = "v1"
 PROMPT_VERSION = "handover-profile-v1"
 logger = logging.getLogger(__name__)
+SELECTION_METHODS = {"none", "unique", "internal_ai", "first_candidate_fallback"}
 
 FIELD_ALIASES = {
     "system_name": ("系统名称",),
@@ -137,6 +138,7 @@ def generate_profile(db: Session, run_id: int, retry: bool = False) -> tuple[dic
     try:
         report = json.loads(report_text)
         profile, partial = _build_profile(report, run)
+        stats = _profile_stats(profile)
         current = db.get(SystemInformationProfile, row.id)
         if current is None or current.status != "generating" or current.attempt_id != attempt_id:
             return get_latest_profile(db, run_id), False
@@ -146,10 +148,20 @@ def generate_profile(db: Session, run_id: int, retry: bool = False) -> tuple[dic
         current.lease_expires_at = None
         if partial:
             current.error_code = "FIELDS_REQUIRE_CONFIRMATION"
-            current.error_summary = "部分字段缺失或存在冲突，初稿将使用待确认标记。"
+            current.error_summary = "部分字段缺失或仍有候选冲突，请人工核对初稿。"
         db.commit()
         db.refresh(current)
         logger.info("handover_profile_completed run_id=%s profile_id=%s status=%s provider=%s", run_id, current.id, current.status, current.provider_type)
+        logger.info(
+            "handover_profile_selection_summary run_id=%s profile_id=%s selection_methods=%s "
+            "conflict_fallback_fields=%s sensitive_values_discarded=%s metadata_redactions=%s",
+            run_id,
+            current.id,
+            stats["selection_methods"],
+            stats["conflict_fallback_fields"],
+            stats["sensitive_values_discarded"],
+            stats["metadata_redactions"],
+        )
         return profile_resource(current), False
     except Exception:
         db.rollback()
@@ -169,6 +181,7 @@ def generate_profile(db: Session, run_id: int, retry: bool = False) -> tuple[dic
 
 def _build_profile(report: dict, run: ReviewRun) -> tuple[dict, bool]:
     candidates_by_field = {key: [] for key in FIELD_ALIASES}
+    discarded_by_field = {key: 0 for key in FIELD_ALIASES}
     for item in report.get("check_results") or []:
         item_name = str(item.get("item_name") or "")
         fields = item.get("fields") or {}
@@ -177,45 +190,58 @@ def _build_profile(report: dict, run: ReviewRun) -> tuple[dict, bool]:
                 continue
             for canonical, aliases in FIELD_ALIASES.items():
                 if _matches(str(raw_name), aliases):
-                    candidate = _candidate(raw_entry, item_name)
+                    candidate, discarded = _candidate(raw_entry, item_name)
                     if candidate:
                         candidates_by_field[canonical].append(candidate)
+                    if discarded:
+                        discarded_by_field[canonical] += 1
     if not candidates_by_field["system_name"]:
-        candidates_by_field["system_name"].append({
+        fallback, discarded = _candidate({
             "value": run.system_name,
-            "source_file": run.source_file_name or "审核记录",
+            "source": run.source_file_name or "审核记录",
             "evidence": f"审核轮次识别的系统名称：{run.system_name}",
             "confidence": "high",
-            "review_item": "审核元数据",
-            "extracted_at": _iso(run.created_at),
-        })
+        }, "审核元数据")
+        if fallback:
+            fallback["extracted_at"] = _iso(run.created_at)
+            candidates_by_field["system_name"].append(fallback)
+        if discarded:
+            discarded_by_field["system_name"] += 1
     profile = {}
     partial = False
     for key, candidates in candidates_by_field.items():
-        entry = _merge_candidates(candidates)
+        entry = _merge_candidates(candidates, discarded_by_field[key])
         if entry["status"] != "resolved":
             partial = True
         profile[key] = entry
     return profile, partial
 
 
-def _candidate(entry: dict, item_name: str) -> dict | None:
-    value, value_findings = scrub_secret(entry.get("value"))
-    source, source_findings = scrub_secret(entry.get("source"))
-    evidence, evidence_findings = scrub_secret(entry.get("evidence"))
-    if not value.strip() or value_findings or source_findings or evidence_findings:
-        return None
+def _candidate(entry: dict, item_name: str) -> tuple[dict | None, bool]:
+    value = _nonempty_string(entry.get("value"))
+    if value is None:
+        return None, False
+    if scan_secret(value):
+        return None, True
+
+    source = str(entry.get("source") or "").strip()
+    evidence = str(entry.get("evidence") or "").strip()
+    source_redacted = bool(scan_secret(source))
+    evidence_redacted = bool(scan_secret(evidence))
     return {
-        "value": value.strip(),
-        "source_file": source.strip(),
-        "evidence": evidence.strip(),
+        "value": value,
+        "source_file": "" if source_redacted else source,
+        "evidence": "" if evidence_redacted else evidence,
         "confidence": str(entry.get("confidence") or "low").lower(),
         "review_item": item_name,
         "extracted_at": datetime.utcnow().isoformat() + "Z",
-    }
+        "source_redacted": source_redacted,
+        "evidence_redacted": evidence_redacted,
+        "secret_rule_version": SECRET_RULE_VERSION,
+    }, False
 
 
-def _merge_candidates(candidates: list[dict]) -> dict:
+def _merge_candidates(candidates: list[dict], discarded_count: int = 0) -> dict:
     unique = []
     seen = set()
     for item in candidates:
@@ -224,26 +250,228 @@ def _merge_candidates(candidates: list[dict]) -> dict:
             seen.add(key)
             unique.append(item)
     if not unique:
-        return _entry(None, [], "missing")
+        return _entry(None, [], "missing", "none", discarded_count)
     if len(unique) == 1:
-        return _entry(unique[0], unique, "resolved")
+        return _entry(unique[0], unique, "resolved", "unique", discarded_count)
     selected = _resolve_with_internal_ai(unique)
-    return _entry(selected, unique, "resolved" if selected else "conflict")
+    if selected:
+        return _entry(selected, unique, "resolved", "internal_ai", discarded_count)
+    return _entry(unique[0], unique, "conflict", "first_candidate_fallback", discarded_count)
 
 
-def _entry(selected: dict | None, candidates: list[dict], status: str) -> dict:
+def _entry(
+    selected: dict | None,
+    candidates: list[dict],
+    status: str,
+    selection_method: str,
+    discarded_count: int = 0,
+) -> dict:
     base = selected or {}
     return {
         "value": base.get("value"),
-        "source_file": base.get("source_file"),
-        "evidence": base.get("evidence"),
-        "confidence": base.get("confidence", "low"),
+        "source_file": base.get("source_file", ""),
+        "evidence": base.get("evidence", ""),
+        "confidence": base.get("confidence"),
         "review_item": base.get("review_item"),
-        "extracted_at": base.get("extracted_at", datetime.utcnow().isoformat() + "Z"),
+        "extracted_at": base.get("extracted_at"),
         "candidates": candidates,
         "status": status,
+        "selection_method": selection_method,
+        "source_redacted": bool(base.get("source_redacted", False)),
+        "evidence_redacted": bool(base.get("evidence_redacted", False)),
+        "sensitive_value_discarded_count": max(0, int(discarded_count or 0)),
+        "secret_rule_version": SECRET_RULE_VERSION,
         "format_valid": True,
-        "secret_free": not any(scan_secret(str(base.get(key) or "")) for key in ("value", "source_file", "evidence")),
+        "secret_free": not bool(scan_secret(str(base.get("value") or ""))),
+    }
+
+
+def normalize_profile(profile: dict | None) -> dict:
+    """Return the stable safe field contract without mutating stored profile JSON."""
+    if not isinstance(profile, dict):
+        return {}
+    return {str(key): normalize_profile_entry(value) for key, value in profile.items()}
+
+
+def normalize_profile_entry(raw_entry) -> dict:
+    """Normalize one new or legacy profile field into the shared API/template contract."""
+    if not isinstance(raw_entry, dict):
+        return _entry(None, [], "missing", "none")
+
+    raw_candidates = raw_entry.get("candidates")
+    candidates = []
+    discarded = _nonnegative_int(raw_entry.get("sensitive_value_discarded_count"))
+    if isinstance(raw_candidates, list):
+        seen = set()
+        for raw_candidate in raw_candidates:
+            candidate, unsafe = _normalize_stored_candidate(raw_candidate)
+            if unsafe:
+                discarded += 1
+            if candidate is None:
+                continue
+            key = _candidate_key(candidate["value"])
+            if key not in seen:
+                seen.add(key)
+                candidates.append(candidate)
+
+    raw_value = _nonempty_string(raw_entry.get("value"))
+    if raw_value and raw_entry.get("secret_free") is False:
+        raw_key = _candidate_key(raw_value)
+        candidates = [candidate for candidate in candidates if _candidate_key(candidate["value"]) != raw_key]
+        raw_value = None
+        discarded += 1
+    elif raw_value and scan_secret(raw_value):
+        raw_value = None
+        discarded += 1
+
+    selected = _candidate_for_value(candidates, raw_value)
+    raw_method = raw_entry.get("selection_method")
+    method = raw_method if raw_method in SELECTION_METHODS else None
+    status = str(raw_entry.get("status") or "").lower()
+
+    if not _selection_is_consistent(method, raw_value, selected, candidates, status):
+        method = None
+
+    if method is None:
+        if raw_value:
+            if len(candidates) > 1 and selected:
+                method = "internal_ai"
+            elif len(candidates) <= 1 and (not candidates or selected):
+                method = "unique"
+            else:
+                selected = candidates[0] if candidates else None
+                raw_value = selected.get("value") if selected else None
+                method = "first_candidate_fallback" if selected else "none"
+        elif len(candidates) == 1:
+            selected = candidates[0]
+            raw_value = selected["value"]
+            method = "unique"
+        elif len(candidates) > 1:
+            selected = candidates[0]
+            raw_value = selected["value"]
+            method = "first_candidate_fallback"
+        else:
+            method = "none"
+
+    if method == "none" or not raw_value:
+        return _entry(None, candidates, "missing", "none", discarded)
+
+    if selected is None:
+        selected = _direct_selected_candidate(raw_entry, raw_value)
+    if selected is None:
+        return _entry(None, candidates, "missing", "none", discarded)
+
+    normalized_status = "conflict" if method == "first_candidate_fallback" else "resolved"
+    return _entry(selected, candidates, normalized_status, method, discarded)
+
+
+def _normalize_stored_candidate(raw_candidate) -> tuple[dict | None, bool]:
+    if not isinstance(raw_candidate, dict):
+        return None, False
+    value = _nonempty_string(raw_candidate.get("value"))
+    if value is None:
+        return None, False
+    if scan_secret(value):
+        return None, True
+    source = str(raw_candidate.get("source_file") or "").strip()
+    evidence = str(raw_candidate.get("evidence") or "").strip()
+    source_redacted = bool(raw_candidate.get("source_redacted", False)) or bool(scan_secret(source))
+    evidence_redacted = bool(raw_candidate.get("evidence_redacted", False)) or bool(scan_secret(evidence))
+    return {
+        "value": value,
+        "source_file": "" if source_redacted else source,
+        "evidence": "" if evidence_redacted else evidence,
+        "confidence": _optional_string(raw_candidate.get("confidence")),
+        "review_item": _optional_string(raw_candidate.get("review_item")),
+        "extracted_at": _optional_string(raw_candidate.get("extracted_at")),
+        "source_redacted": source_redacted,
+        "evidence_redacted": evidence_redacted,
+        "secret_rule_version": str(raw_candidate.get("secret_rule_version") or SECRET_RULE_VERSION),
+    }, False
+
+
+def _direct_selected_candidate(raw_entry: dict, value: str) -> dict | None:
+    if scan_secret(value):
+        return None
+    source = str(raw_entry.get("source_file") or "").strip()
+    evidence = str(raw_entry.get("evidence") or "").strip()
+    source_redacted = bool(raw_entry.get("source_redacted", False)) or bool(scan_secret(source))
+    evidence_redacted = bool(raw_entry.get("evidence_redacted", False)) or bool(scan_secret(evidence))
+    return {
+        "value": value,
+        "source_file": "" if source_redacted else source,
+        "evidence": "" if evidence_redacted else evidence,
+        "confidence": _optional_string(raw_entry.get("confidence")),
+        "review_item": _optional_string(raw_entry.get("review_item")),
+        "extracted_at": _optional_string(raw_entry.get("extracted_at")),
+        "source_redacted": source_redacted,
+        "evidence_redacted": evidence_redacted,
+        "secret_rule_version": str(raw_entry.get("secret_rule_version") or SECRET_RULE_VERSION),
+    }
+
+
+def _selection_is_consistent(method, value, selected, candidates, status: str) -> bool:
+    if method == "none":
+        return not value and not candidates
+    if method == "unique":
+        return bool(value) and len(candidates) <= 1 and (not candidates or selected is not None)
+    if method == "internal_ai":
+        return bool(value) and len(candidates) > 1 and selected is not None
+    if method == "first_candidate_fallback":
+        return (
+            bool(value)
+            and len(candidates) > 1
+            and selected is candidates[0]
+            and status == "conflict"
+        )
+    return False
+
+
+def _candidate_for_value(candidates: list[dict], value: str | None) -> dict | None:
+    if not value:
+        return None
+    key = _candidate_key(value)
+    return next((candidate for candidate in candidates if _candidate_key(candidate["value"]) == key), None)
+
+
+def _candidate_key(value) -> str:
+    return " ".join(str(value or "").lower().split())
+
+
+def _nonempty_string(value) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _optional_string(value) -> str | None:
+    return str(value).strip() if value is not None and str(value).strip() else None
+
+
+def _nonnegative_int(value) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _profile_stats(profile: dict) -> dict:
+    methods = {method: 0 for method in sorted(SELECTION_METHODS)}
+    discarded = 0
+    redactions = 0
+    for entry in profile.values():
+        method = entry.get("selection_method", "none")
+        methods[method if method in methods else "none"] += 1
+        discarded += _nonnegative_int(entry.get("sensitive_value_discarded_count"))
+        for candidate in entry.get("candidates") or []:
+            redactions += int(bool(candidate.get("source_redacted")))
+            redactions += int(bool(candidate.get("evidence_redacted")))
+    return {
+        "selection_methods": methods,
+        "conflict_fallback_fields": methods["first_candidate_fallback"],
+        "sensitive_values_discarded": discarded,
+        "metadata_redactions": redactions,
     }
 
 
@@ -316,7 +544,7 @@ def profile_resource(row: SystemInformationProfile, run_id: int | None = None) -
         "model_name": row.model_name,
         "prompt_version": row.prompt_version,
         "source_report_hash": row.source_report_hash,
-        "profile": json.loads(row.profile_json or "{}"),
+        "profile": normalize_profile(json.loads(row.profile_json or "{}")),
         "error": ({"code": row.error_code, "summary": row.error_summary} if row.error_code else None),
         "updated_at": _iso(row.updated_at),
     }

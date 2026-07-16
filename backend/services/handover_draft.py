@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import re
 import secrets
 import uuid
@@ -17,6 +18,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from config import (
+    HANDOVER_AI_DIRECT_PREFILL_ENABLED,
     HANDOVER_MAX_TOTAL_CONTENT_BYTES,
     HANDOVER_RECIPIENT_IMPORT_MAX_BYTES,
     HANDOVER_RECIPIENT_PREVIEW_TTL_SECONDS,
@@ -37,6 +39,7 @@ from db.handover_models import (
 )
 from db.models import ReviewRun
 from .handover_errors import HandoverError, bad_request, conflict, gone, not_found
+from .handover_profile import normalize_profile
 from .handover_security import html_to_text, require_secret_free, sanitize_html
 from .handover_storage import download_remote_image, scan_attachment, store_content, validate_upload, verify_content
 from .handover_template import render_template, template_hash
@@ -44,6 +47,8 @@ from .handover_config import delivery_config_status
 
 
 EMAIL_RE = re.compile(r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
+PREFILL_POLICIES = {"any_safe_value", "disabled", "template_only", "legacy_high_only"}
+logger = logging.getLogger(__name__)
 
 
 def create_or_get_draft(db: Session, run_id: int, creation_mode: str, template_version: str) -> tuple[dict, bool]:
@@ -58,6 +63,7 @@ def create_or_get_draft(db: Session, run_id: int, creation_mode: str, template_v
         return draft_resource(db, existing), False
     if creation_mode not in {"ai", "template_only"}:
         raise bad_request("INVALID_CREATION_MODE", "creation_mode 只支持 ai 或 template_only。")
+    prefill_policy = _new_prefill_policy(creation_mode)
     profile = None
     if creation_mode == "ai":
         profile = db.execute(
@@ -67,7 +73,7 @@ def create_or_get_draft(db: Session, run_id: int, creation_mode: str, template_v
         ).scalars().first()
         if profile is None:
             raise conflict("PROFILE_NOT_READY", "AI 信息档案尚未生成完成，可选择跳过 AI 创建人工草稿。")
-    profile_json = json.loads(profile.profile_json) if profile else None
+    profile_json = normalize_profile(json.loads(profile.profile_json)) if profile else None
     subject, raw_html = render_template(template_version, profile_json, run.system_name)
     html, _removed = sanitize_html(raw_html)
     draft = HandoverEmailDraft(
@@ -83,6 +89,7 @@ def create_or_get_draft(db: Session, run_id: int, creation_mode: str, template_v
         html_body=html,
         text_body=html_to_text(html),
         creation_mode=creation_mode,
+        prefill_policy=prefill_policy,
     )
     db.add(draft)
     try:
@@ -94,6 +101,13 @@ def create_or_get_draft(db: Session, run_id: int, creation_mode: str, template_v
             return draft_resource(db, existing), False
         raise
     db.refresh(draft)
+    logger.info(
+        "handover_draft_created draft_id=%s review_run_id=%s profile_id=%s prefill_policy=%s",
+        draft.id,
+        draft.review_run_id,
+        draft.profile_id,
+        draft.prefill_policy,
+    )
     return draft_resource(db, draft), True
 
 
@@ -274,6 +288,7 @@ def abandon_draft(db: Session, draft_id: int, expected_revision: int, confirmed:
 
 
 def draft_resource(db: Session, draft: HandoverEmailDraft) -> dict:
+    prefill_policy = _validate_prefill_policy(draft.prefill_policy)
     recipients = _recipient_list(db, draft.id)
     attachments = []
     for row in _attachment_rows(db, draft.id):
@@ -295,6 +310,7 @@ def draft_resource(db: Session, draft: HandoverEmailDraft) -> dict:
         if state == "incomplete":
             incomplete_roots.append({"id": root.id, "revision": root.draft_revision, "requested_at": _iso(root.requested_at), "outstanding_recipient_count": outstanding})
     profile = db.get(SystemInformationProfile, draft.profile_id) if draft.profile_id else None
+    profile_fields = normalize_profile(json.loads(profile.profile_json or "{}")) if profile else None
     pending = _has_pending(db, draft.id)
     actions = []
     if draft.is_current and draft.status in {"active", "sent"} and not pending:
@@ -305,9 +321,9 @@ def draft_resource(db: Session, draft: HandoverEmailDraft) -> dict:
     return {
         "id": draft.id, "review_run_id": draft.review_run_id, "status": draft.status, "is_current": bool(draft.is_current), "revision": draft.revision,
         "template": {"version": draft.template_version, "hash": draft.template_hash},
-        "profile": ({"id": profile.id, "generation_no": profile.generation_no, "status": profile.status} if profile else None),
+        "profile": ({"id": profile.id, "generation_no": profile.generation_no, "status": profile.status, "profile": profile_fields} if profile else None),
         "subject": draft.subject, "html_body": draft.html_body, "text_body": draft.text_body,
-        "creation_mode": draft.creation_mode, "source_draft_id": draft.source_draft_id,
+        "creation_mode": draft.creation_mode, "prefill_policy": prefill_policy, "source_draft_id": draft.source_draft_id,
         "recipients": recipients, "attachments": attachments, "inline_images": images,
         "content_total_bytes": sum(item["size_bytes"] for item in attachments + images),
         "latest_test": ({"status": latest_test.status, "draft_revision": latest_test.draft_revision} if latest_test else {"status": "never_tested", "draft_revision": None}),
@@ -319,6 +335,19 @@ def draft_resource(db: Session, draft: HandoverEmailDraft) -> dict:
         "allowed_actions": actions, "created_at": _iso(draft.created_at), "updated_at": _iso(draft.updated_at), "sent_at": _iso(draft.sent_at),
         "sender": {"from": SMTP_FROM, "reply_to": HANDOVER_REPLY_TO},
     }
+
+
+def _new_prefill_policy(creation_mode: str) -> str:
+    if creation_mode == "template_only":
+        return "template_only"
+    return "any_safe_value" if HANDOVER_AI_DIRECT_PREFILL_ENABLED else "disabled"
+
+
+def _validate_prefill_policy(value: str) -> str:
+    policy = str(value or "").strip()
+    if policy not in PREFILL_POLICIES:
+        raise HandoverError(500, "INVALID_PREFILL_POLICY", "草稿预填策略无效，已拒绝继续处理。")
+    return policy
 
 
 def normalize_recipients(raw_recipients: list) -> tuple[list[dict], list[dict]]:

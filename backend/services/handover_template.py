@@ -8,6 +8,8 @@ from pathlib import Path
 
 from config import HANDOVER_AI_DIRECT_PREFILL_ENABLED, HANDOVER_DEFAULT_TEMPLATE_VERSION
 from .handover_errors import bad_request
+from .handover_profile import normalize_profile
+from .handover_security import scan_secret
 
 
 PENDING = "【待确认：{}】"
@@ -30,7 +32,7 @@ def list_templates() -> dict:
 
 def render_template(version: str, profile: dict | None, system_name: str) -> tuple[str, str]:
     template_hash(version)
-    values = profile or {}
+    values = normalize_profile(profile)
     get = lambda key, label: _value(values.get(key), label)
     name = get("system_name", "系统名称") if values else (system_name or PENDING.format("系统名称"))
     today = datetime.now().strftime("%Y%m%d")
@@ -77,15 +79,11 @@ def render_template(version: str, profile: dict | None, system_name: str) -> tup
 
 
 def _value(entry: dict | None, label: str) -> str:
-    if not isinstance(entry, dict):
+    if not HANDOVER_AI_DIRECT_PREFILL_ENABLED or not isinstance(entry, dict):
         return PENDING.format(label)
-    direct = (
-        HANDOVER_AI_DIRECT_PREFILL_ENABLED
-        and entry.get("status") == "resolved"
-        and entry.get("confidence") == "high"
-        and bool(entry.get("source_file"))
-        and bool(entry.get("evidence"))
-        and bool(entry.get("format_valid", True))
-        and bool(entry.get("secret_free", False))
-    )
-    return str(entry.get("value")) if direct and entry.get("value") else PENDING.format(label)
+    if entry.get("secret_free") is False:
+        return PENDING.format(label)
+    value = str(entry.get("value") or "").strip()
+    if not value or scan_secret(value):
+        return PENDING.format(label)
+    return value

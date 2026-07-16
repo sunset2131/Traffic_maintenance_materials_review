@@ -15,7 +15,7 @@
         <section class="work-panel p-4"><label class="text-xs font-semibold text-slate-600">主题</label><input v-model="subject" class="mt-2 h-10 w-full border border-slate-300 px-3 text-sm font-semibold" :disabled="locked" @input="markDirty"></section>
         <HandoverRichEditor v-model="htmlBody" :disabled="locked" @update:model-value="markDirty" @request-image="addRemoteImage" />
         <div class="flex flex-wrap items-center justify-between gap-3"><p class="text-sm text-slate-500">{{ saveStateText }}</p><div class="flex gap-2"><button v-if="conflictState" class="quiet-button" type="button" @click="copyLocalHtml">复制本地 HTML</button><button v-if="conflictState" class="quiet-button" type="button" @click="reloadDraft">重新加载</button><button class="primary-button" type="button" :disabled="locked || !dirty || saveBusy || conflictState" @click="flushSave">{{ saveBusy ? '保存中...' : '保存' }}</button></div></div>
-        <HandoverAiSources :profile="profile" />
+        <HandoverAiSources :profile="draft.profile || profile" :prefill-policy="draft.prefill_policy" />
       </template>
       <template v-else-if="tab === 'recipients'">
         <HandoverRecipientEditor :recipients="draft.recipients" :disabled="locked || !draft.allowed_actions.includes('edit')" :busy="Boolean(busy)" @save="saveRecipients" />

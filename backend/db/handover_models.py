@@ -63,6 +63,7 @@ class HandoverEmailDraft(Base):
     html_body: Mapped[str] = mapped_column(Text, nullable=False)
     text_body: Mapped[str] = mapped_column(Text, nullable=False)
     creation_mode: Mapped[str] = mapped_column(String(24), nullable=False)
+    prefill_policy: Mapped[str] = mapped_column(String(32), nullable=False, default="template_only")
     source_draft_id: Mapped[int | None] = mapped_column(ForeignKey("handover_email_drafts.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
