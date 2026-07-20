@@ -11,7 +11,7 @@
         </div>
         <button
           type="button"
-          class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
+          class="motion-control h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
           :disabled="systemsLoading"
           @click="loadSystems"
         >
@@ -24,7 +24,7 @@
           <button
             type="button"
             :class="[
-              'mb-4 w-full border px-3 py-3 text-left transition',
+              'motion-control mb-4 w-full border px-3 py-3 text-left transition',
               activeView === 'upload'
                 ? 'border-teal-300 bg-teal-50 text-teal-950'
                 : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50',
@@ -52,7 +52,7 @@
               :key="system.id"
               type="button"
               :class="[
-                'border px-3 py-3 text-left transition',
+                'motion-control border px-3 py-3 text-left transition',
                 selectedSystemId === system.id
                   && activeView === 'system'
                   ? 'border-teal-300 bg-teal-50 text-teal-950'
@@ -81,7 +81,12 @@
         </aside>
 
         <section class="flex min-w-0 flex-col gap-5">
-          <section v-if="activeView === 'upload'" class="flex flex-col gap-5">
+          <Transition
+            :name="viewTransitionName"
+            mode="out-in"
+            @enter="animateMotionItems"
+          >
+          <div v-if="activeView === 'upload'" key="upload-view" class="flex flex-col gap-5">
             <section class="work-panel p-4 sm:p-5">
               <div class="flex flex-col gap-3 border-b border-slate-200 pb-4 xl:flex-row xl:items-center xl:justify-between">
                 <div>
@@ -91,12 +96,12 @@
                 <span class="status-pill bg-slate-100 text-slate-600">新系统入口</span>
               </div>
               <div class="mt-4 grid gap-3 sm:grid-cols-2">
-                <div class="metric-tile">
+                <div class="metric-tile" data-motion-item>
                   <p class="text-xs font-medium text-slate-500">处理范围</p>
                   <p class="mt-2 text-lg font-semibold text-slate-950">完整审核</p>
                   <p class="mt-1 text-xs text-slate-500">自动识别系统名称和 BM/S 域</p>
                 </div>
-                <div class="metric-tile">
+                <div class="metric-tile" data-motion-item>
                   <p class="text-xs font-medium text-slate-500">保存方式</p>
                   <p class="mt-2 text-lg font-semibold text-slate-950">新增或归档</p>
                   <p class="mt-1 text-xs text-slate-500">按识别出的系统维度保存历史</p>
@@ -117,9 +122,9 @@
               :allowed-modes="['new']"
               @submit-file="handleUpload"
             />
-          </section>
+          </div>
 
-          <template v-else>
+          <div v-else :key="`system-view-${selectedSystemId || 'empty'}`" class="flex flex-col gap-5">
           <section class="work-panel p-4 sm:p-5">
             <div class="flex flex-col gap-4 border-b border-slate-200 pb-4 xl:flex-row xl:items-center xl:justify-between">
               <div class="min-w-0">
@@ -140,7 +145,7 @@
                     >
                     <button
                       type="button"
-                      class="flex h-9 w-9 shrink-0 items-center justify-center border border-teal-600 bg-teal-600 text-white transition hover:bg-teal-700 disabled:bg-slate-300"
+                      class="motion-control flex h-9 w-9 shrink-0 items-center justify-center border border-teal-600 bg-teal-600 text-white transition hover:bg-teal-700 disabled:bg-slate-300"
                       title="保存别名"
                       aria-label="保存别名"
                       :disabled="systemAliasSaving"
@@ -150,7 +155,7 @@
                     </button>
                     <button
                       type="button"
-                      class="flex h-9 w-9 shrink-0 items-center justify-center border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-100 disabled:text-slate-300"
+                      class="motion-control flex h-9 w-9 shrink-0 items-center justify-center border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-100 disabled:text-slate-300"
                       title="取消编辑"
                       aria-label="取消编辑"
                       :disabled="systemAliasSaving"
@@ -166,7 +171,7 @@
                     <button
                       v-if="selectedSystem"
                       type="button"
-                      class="flex h-8 w-8 shrink-0 items-center justify-center border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-100"
+                      class="motion-control flex h-8 w-8 shrink-0 items-center justify-center border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-100"
                       title="编辑系统别名"
                       aria-label="编辑系统别名"
                       @click="beginSystemAliasEdit"
@@ -187,7 +192,7 @@
                 <button
                   v-if="selectedSystem.latest_status === 'failed'"
                   type="button"
-                  class="h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300"
+                  class="motion-control h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300"
                   :disabled="loading"
                   @click="toggleReviewAction('recheck')"
                 >
@@ -195,7 +200,7 @@
                 </button>
                 <button
                   type="button"
-                  class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
+                  class="motion-control h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
                   :disabled="loading"
                   @click="toggleReviewAction('full')"
                 >
@@ -216,15 +221,17 @@
             </div>
           </section>
 
-          <UploadZone
-            v-if="reviewActionMode"
-            :key="reviewActionMode"
-            :loading="loading"
-            :error-message="errorMessage"
-            :selected-system="selectedSystem"
-            :allowed-modes="[reviewActionMode]"
-            @submit-file="handleUpload"
-          />
+          <Transition name="panel-expand">
+            <UploadZone
+              v-if="reviewActionMode"
+              :key="reviewActionMode"
+              :loading="loading"
+              :error-message="errorMessage"
+              :selected-system="selectedSystem"
+              :allowed-modes="[reviewActionMode]"
+              @submit-file="handleUpload"
+            />
+          </Transition>
 
           <section class="work-panel p-4 sm:p-5">
             <div class="mb-3 flex items-center justify-between">
@@ -283,7 +290,7 @@
                       :aria-selected="workspaceTab === tab.value"
                       :disabled="tab.value === 'handover' && selectedRun?.status !== 'passed'"
                       :class="[
-                        'h-12 border-b-2 px-3 text-sm font-semibold transition sm:px-4',
+                        'motion-control h-12 border-b-2 px-3 text-sm font-semibold transition sm:px-4',
                         workspaceTab === tab.value
                           ? 'border-teal-600 text-teal-700'
                           : 'border-transparent text-slate-500 hover:text-slate-800 disabled:text-slate-300',
@@ -307,6 +314,12 @@
               </div>
             </div>
 
+            <Transition
+              :name="workspaceTransitionName"
+              mode="out-in"
+              @enter="animateMotionItems"
+            >
+            <div :key="workspaceTab" class="workspace-transition-shell">
             <div v-if="workspaceTab === 'report'">
               <div class="flex items-center justify-between border-b border-slate-200 px-4 py-3 sm:px-5">
                 <p class="muted">{{ selectedRun ? `第 ${selectedRun.run_no} 次 · ${reviewTypeText(selectedRun.review_type)} · ${formatDate(selectedRun.created_at)}` : '选择审核历史后查看报告。' }}</p>
@@ -350,7 +363,7 @@
                 当前报告暂无整改项。
               </div>
               <div v-else class="flex flex-col gap-3">
-                <article v-for="item in rectificationItems" :key="item.item_name" class="border border-slate-200 bg-white p-4">
+                <article v-for="item in rectificationItems" :key="item.item_name" class="border border-slate-200 bg-white p-4" data-motion-item>
                   <div class="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-2">
@@ -435,7 +448,7 @@
               <div v-else-if="notificationsError" class="border border-red-200 bg-red-50 px-4 py-8 text-center text-sm text-red-700">{{ notificationsError }}</div>
               <div v-else-if="!notificationItems.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">暂无通知记录。</div>
               <div v-else class="grid gap-3 lg:grid-cols-2">
-                <article v-for="item in notificationItems" :key="`${item.email}-${item.sent_at || item.status}`" class="border border-slate-200 bg-white px-4 py-3">
+                <article v-for="item in notificationItems" :key="`${item.email}-${item.sent_at || item.status}`" class="border border-slate-200 bg-white px-4 py-3" data-motion-item>
                   <div class="flex items-start justify-between gap-3">
                     <p class="min-w-0 break-words text-sm font-semibold text-slate-950">{{ notificationRecipientText(item) }}</p>
                     <span :class="['status-pill shrink-0', item.status === 'sent' ? 'bg-emerald-50 text-emerald-700' : item.status === 'failed' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-700']">{{ notificationStatusText(item.status) }}</span>
@@ -468,8 +481,11 @@
                 <pre class="max-h-[680px] overflow-auto border border-slate-200 bg-slate-950 p-4 text-xs leading-5 text-slate-100">{{ formattedJson }}</pre>
               </div>
             </div>
+            </div>
+            </Transition>
           </section>
-          </template>
+          </div>
+          </Transition>
         </section>
       </div>
     </div>
@@ -539,6 +555,7 @@ const systemAliasDraft = ref('')
 const systemAliasError = ref('')
 const systemAliasInputRef = ref(null)
 const workspaceTab = ref('report')
+const workspaceTabTransition = ref('workspace-tab-forward')
 const reviewActionMode = ref(null)
 const jsonMode = ref('raw')
 
@@ -551,6 +568,16 @@ const workspaceTabs = [
   { label: '确认交维邮件', value: 'handover' },
   { label: '原始 JSON', value: 'json' },
 ]
+
+const workspaceTabOrder = Object.fromEntries(
+  workspaceTabs.map((tab, index) => [tab.value, index]),
+)
+
+const viewTransitionName = computed(() => (
+  activeView.value === 'upload' ? 'workspace-view-backward' : 'workspace-view-forward'
+))
+
+const workspaceTransitionName = computed(() => workspaceTabTransition.value)
 
 const selectedSystem = computed(() => systems.value.find((item) => item.id === selectedSystemId.value) || null)
 
@@ -787,8 +814,18 @@ async function selectWorkspaceTab(tab) {
   if (tab === 'handover' && selectedRun.value?.status !== 'passed') return
   if (workspaceTab.value === tab) return
   if (!await flushHandoverIfNeeded()) return
-  workspaceTab.value = tab
+  setWorkspaceTab(tab)
   if (tab === 'json') await loadRawJson()
+}
+
+function setWorkspaceTab(nextTab) {
+  if (workspaceTab.value === nextTab) return
+  const currentIndex = workspaceTabOrder[workspaceTab.value] ?? 0
+  const nextIndex = workspaceTabOrder[nextTab] ?? currentIndex
+  workspaceTabTransition.value = nextIndex >= currentIndex
+    ? 'workspace-tab-forward'
+    : 'workspace-tab-backward'
+  workspaceTab.value = nextTab
 }
 
 async function loadRunDetail(runId) {
@@ -802,7 +839,7 @@ async function loadRunDetail(runId) {
     const data = await fetchReviewRun(runId)
     currentReport.value = data.report
     if (workspaceTab.value === 'report' || workspaceTab.value === 'rectification') {
-      workspaceTab.value = data.run?.status === 'failed' ? 'rectification' : 'report'
+      setWorkspaceTab(data.run?.status === 'failed' ? 'rectification' : 'report')
     }
     if (workspaceTab.value === 'json') await loadRawJson(runId)
     await loadRunNotifications(runId)
@@ -899,7 +936,7 @@ async function handleUpload({ file, mode }) {
       reviewActionMode.value = null
       selectedRunId.value = result.run.id
       currentReport.value = result.report
-      workspaceTab.value = result.run.status === 'failed' ? 'rectification' : 'report'
+      setWorkspaceTab(result.run.status === 'failed' ? 'rectification' : 'report')
       rawPayload.value = null
       rawPayloadRunId.value = null
       await loadRunNotifications(result.run.id)
@@ -963,6 +1000,23 @@ async function downloadReport(format) {
   } finally {
     reportDownloadingFormats.value[format] = false
   }
+}
+
+function prefersReducedMotion() {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function animateMotionItems(root) {
+  if (prefersReducedMotion() || !root?.querySelectorAll) return
+  const items = Array.from(root.querySelectorAll('[data-motion-item]'))
+  if (!items.length) return
+  animate(
+    items,
+    { opacity: [0, 1], y: [10, 0] },
+    { duration: 0.32, delay: stagger(0.045) },
+  )
 }
 
 function statusText(status) {
@@ -1155,7 +1209,11 @@ async function flushHandoverIfNeeded() {
 }
 
 onMounted(async () => {
-  animate('.motion-enter', { opacity: [0, 1], y: [10, 0] }, { duration: 0.45, delay: stagger(0.08) })
+  if (!prefersReducedMotion()) {
+    animate('.motion-enter', { opacity: [0, 1], y: [10, 0] }, { duration: 0.45, delay: stagger(0.08) })
+  }
   await loadSystems(true)
+  await nextTick()
+  animateMotionItems(document.querySelector('main'))
 })
 </script>

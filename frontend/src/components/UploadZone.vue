@@ -11,7 +11,7 @@
           :key="option.value"
           type="button"
           :class="[
-            'h-9 px-3 text-xs font-semibold transition',
+            'motion-control h-9 px-3 text-xs font-semibold transition',
             mode === option.value
               ? 'bg-teal-600 text-white'
               : 'bg-white text-slate-600 hover:bg-slate-50',
@@ -25,14 +25,16 @@
     </div>
 
     <div
-      class="mt-4 flex min-h-40 flex-col items-center justify-center border border-dashed px-4 py-6 text-center transition"
-      :class="dropActive ? 'border-teal-400 bg-teal-50' : 'border-slate-300 bg-slate-50 hover:border-teal-300'"
+      class="motion-dropzone mt-4 flex min-h-40 flex-col items-center justify-center border border-dashed px-4 py-6 text-center transition"
+      :class="dropActive
+        ? 'motion-dropzone-active border-teal-400 bg-teal-50'
+        : 'border-slate-300 bg-slate-50 hover:border-teal-300'"
       @dragenter.prevent="dropActive = true"
       @dragover.prevent="dropActive = true"
       @dragleave.prevent="dropActive = false"
       @drop.prevent="handleDrop"
     >
-      <div class="flex h-11 w-11 items-center justify-center rounded bg-white text-lg font-semibold text-teal-700 shadow-sm">
+      <div class="motion-dropzone-icon flex h-11 w-11 items-center justify-center rounded bg-white text-lg font-semibold text-teal-700 shadow-sm">
         ↑
       </div>
       <p class="mt-3 text-sm font-semibold text-slate-950">
@@ -43,14 +45,14 @@
       <div class="mt-4 flex flex-wrap justify-center gap-2">
         <button
           type="button"
-          class="h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
+          class="motion-control h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
           @click="fileInput?.click()"
         >
           选择文件
         </button>
         <button
           type="button"
-          class="h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300"
+          class="motion-control h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300"
           :disabled="!selectedFile || loading || submitDisabled"
           @click="submit"
         >
@@ -61,7 +63,7 @@
       <input ref="fileInput" class="hidden" type="file" accept=".zip" @change="handlePick" />
     </div>
 
-    <p v-if="localError || errorMessage" class="mt-3 text-sm text-red-600">
+    <p v-if="localError || errorMessage" class="motion-feedback mt-3 text-sm text-red-600">
       {{ localError || errorMessage }}
     </p>
   </section>
