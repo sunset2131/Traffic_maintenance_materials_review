@@ -86,9 +86,40 @@ export function fetchRunNotifications(runId) {
 }
 
 export function downloadReviewRunPdf(runId) {
-  return api.get(`/review-runs/${runId}/report.pdf`, {
+  return downloadReviewRunFile(runId, 'pdf')
+}
+
+export function downloadReviewRunXlsx(runId) {
+  return downloadReviewRunFile(runId, 'xlsx')
+}
+
+function downloadReviewRunFile(runId, extension) {
+  return api.get(`/review-runs/${runId}/report.${extension}`, {
     responseType: 'blob',
-  }).then((response) => response.data)
+  }).then((response) => ({
+    blob: response.data,
+    filename: parseDownloadFilename(
+      response.headers?.['content-disposition'],
+      `review-run-${runId}-report.${extension}`,
+    ),
+  }))
+}
+
+function parseDownloadFilename(contentDisposition, fallback) {
+  if (!contentDisposition) return fallback
+
+  const encodedMatch = contentDisposition.match(/filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i)
+  if (encodedMatch) {
+    const encoded = encodedMatch[1].trim().replace(/^"|"$/g, '')
+    try {
+      return decodeURIComponent(encoded)
+    } catch (_error) {
+      // Continue to the ASCII filename when the UTF-8 value is malformed.
+    }
+  }
+
+  const plainMatch = contentDisposition.match(/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i)
+  return (plainMatch?.[1] || plainMatch?.[2] || fallback).trim()
 }
 
 export async function uploadPipelineZip(file) {

@@ -296,30 +296,31 @@
                     </button>
                   </div>
                 </div>
-                <button
+                <ReportDownloadMenu
                   v-if="workspaceTab === 'report'"
-                  type="button"
-                  class="hidden h-9 shrink-0 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400 sm:block"
-                  :disabled="!selectedRunId || pdfDownloading"
-                  @click="downloadPdfReport"
-                >
-                  {{ pdfDownloading ? '下载中...' : '下载 PDF' }}
-                </button>
+                  class="hidden shrink-0 sm:block"
+                  :disabled="!selectedRunId"
+                  :downloading-formats="reportDownloadingFormats"
+                  :context-key="selectedRunId || ''"
+                  @download="downloadReport"
+                />
               </div>
             </div>
 
             <div v-if="workspaceTab === 'report'">
               <div class="flex items-center justify-between border-b border-slate-200 px-4 py-3 sm:px-5">
                 <p class="muted">{{ selectedRun ? `第 ${selectedRun.run_no} 次 · ${reviewTypeText(selectedRun.review_type)} · ${formatDate(selectedRun.created_at)}` : '选择审核历史后查看报告。' }}</p>
-                <button
-                  type="button"
-                  class="h-9 shrink-0 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400 sm:hidden"
-                  :disabled="!selectedRunId || pdfDownloading"
-                  @click="downloadPdfReport"
-                >
-                  {{ pdfDownloading ? '下载中...' : '下载 PDF' }}
-                </button>
+                <ReportDownloadMenu
+                  class="shrink-0 sm:hidden"
+                  :disabled="!selectedRunId"
+                  :downloading-formats="reportDownloadingFormats"
+                  :context-key="selectedRunId || ''"
+                  @download="downloadReport"
+                />
               </div>
+              <p v-if="reportDownloadError" class="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 sm:px-5">
+                {{ reportDownloadError }}
+              </p>
               <ReviewResult
                 :result="currentReport"
                 :loading="detailLoading || loading"
@@ -483,8 +484,10 @@ import ContactEditor from './components/ContactEditor.vue'
 import UploadZone from './components/UploadZone.vue'
 import ReviewResult from './components/ReviewResult.vue'
 import ExtractedInformation from './components/ExtractedInformation.vue'
+import ReportDownloadMenu from './components/ReportDownloadMenu.vue'
 import {
   downloadReviewRunPdf,
+  downloadReviewRunXlsx,
   fetchReviewRun,
   fetchReviewRunRaw,
   fetchRunNotifications,
@@ -528,7 +531,8 @@ const systemsLoading = ref(false)
 const runsLoading = ref(false)
 const detailLoading = ref(false)
 const rawLoading = ref(false)
-const pdfDownloading = ref(false)
+const reportDownloadingFormats = ref({ pdf: false, xlsx: false })
+const reportDownloadError = ref('')
 const systemAliasEditing = ref(false)
 const systemAliasSaving = ref(false)
 const systemAliasDraft = ref('')
@@ -789,6 +793,7 @@ async function selectWorkspaceTab(tab) {
 
 async function loadRunDetail(runId) {
   detailLoading.value = true
+  reportDownloadError.value = ''
   rawPayload.value = null
   rawPayloadRunId.value = null
   resetNotifications()
@@ -932,24 +937,31 @@ function downloadJson() {
   URL.revokeObjectURL(url)
 }
 
-async function downloadPdfReport() {
-  if (!selectedRunId.value || pdfDownloading.value) return
-  pdfDownloading.value = true
-  errorMessage.value = ''
+async function downloadReport(format) {
+  if (!selectedRunId.value || reportDownloadingFormats.value[format]) return
+  if (!['pdf', 'xlsx'].includes(format)) return
+
+  const runId = selectedRunId.value
+  reportDownloadingFormats.value[format] = true
+  reportDownloadError.value = ''
   try {
-    const blob = await downloadReviewRunPdf(selectedRunId.value)
+    const download = format === 'pdf' ? downloadReviewRunPdf : downloadReviewRunXlsx
+    const { blob, filename } = await download(runId)
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `review-run-${selectedRunId.value}-report.pdf`
+    link.download = filename
     document.body.appendChild(link)
     link.click()
     link.remove()
     URL.revokeObjectURL(url)
   } catch (error) {
-    errorMessage.value = await readBlobError(error, 'PDF 报告下载失败。')
+    reportDownloadError.value = await readBlobError(
+      error,
+      `${format.toUpperCase()} 报告下载失败。`,
+    )
   } finally {
-    pdfDownloading.value = false
+    reportDownloadingFormats.value[format] = false
   }
 }
 

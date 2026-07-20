@@ -253,7 +253,7 @@ SMTP_USE_SSL=true
 - 查看主机、接口/URL 和账号的提取状态、明确关联、来源文件和证据摘要。
 - 查看 20 类材料覆盖情况和整改清单。
 - 查看、复制和下载 `raw_report`、`merged_report`。
-- 导出中文 PDF 审核报告。
+- 通过“下载报告”分别导出中文 PDF 或结构化 XLSX 审核报告。
 
 ### 负责人和审核通知
 
@@ -331,6 +331,7 @@ AI-1/
 | `GET` | `/api/review-runs/{run_id}` | 获取审核详情 |
 | `GET` | `/api/review-runs/{run_id}/raw` | 获取原始与合并报告 |
 | `GET` | `/api/review-runs/{run_id}/report.pdf` | 下载 PDF 报告 |
+| `GET` | `/api/review-runs/{run_id}/report.xlsx` | 下载 XLSX 报告 |
 | `GET/PUT` | `/api/systems/{system_id}/contacts` | 查询或覆盖负责人 |
 | `GET` | `/api/review-runs/{run_id}/notifications` | 查询通知记录 |
 

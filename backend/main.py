@@ -31,6 +31,12 @@ from pipeline.archive_handler import extract_and_filter
 from pipeline.domain_detector import detect_domain
 from pipeline.doc_parser import parse_directory
 from services.pdf_report import build_review_pdf
+from services.report_export import (
+    ReportExportLimitError,
+    build_report_filename,
+    report_response_headers,
+)
+from services.xlsx_report import build_review_xlsx
 from services.contact_service import (
     ContactValidationError,
     list_system_contacts,
@@ -96,6 +102,7 @@ app.add_middleware(
     allow_credentials=bool(handover_origins),
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
 
@@ -524,17 +531,7 @@ async def get_review_run_notifications(run_id: int):
 async def download_review_run_pdf(run_id: int):
     """下载某次审核的 PDF 报告。"""
     with SessionLocal() as db:
-        run = db.get(ReviewRun, run_id)
-        if run is None:
-            raise HTTPException(status_code=404, detail="审核记录不存在")
-        try:
-            merged_report = json.loads(run.merged_report_json)
-        except json.JSONDecodeError:
-            logger.exception("审核记录 JSON 解析失败: run_id=%s", run_id)
-            raise HTTPException(status_code=500, detail="审核记录 JSON 解析失败")
-
-        if not isinstance(merged_report, dict):
-            raise HTTPException(status_code=500, detail="审核记录 JSON 格式异常")
+        run, system, merged_report = _load_review_export(db, run_id)
 
         try:
             pdf_bytes = build_review_pdf(run, merged_report)
@@ -544,14 +541,50 @@ async def download_review_run_pdf(run_id: int):
             logger.exception("PDF 报告生成失败: run_id=%s", run_id)
             raise HTTPException(status_code=500, detail=f"PDF 报告生成失败: {str(e)}")
 
-    headers = {
-        "Content-Disposition": f'attachment; filename="review-run-{run_id}-report.pdf"',
-    }
+    filename = build_report_filename(system, run_id, "pdf", fallback=run)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers=headers,
+        headers=report_response_headers(filename, run_id, "pdf"),
     )
+
+
+@app.get("/api/review-runs/{run_id}/report.xlsx")
+async def download_review_run_xlsx(run_id: int):
+    """下载某次审核的 XLSX 报告。"""
+    with SessionLocal() as db:
+        run, system, merged_report = _load_review_export(db, run_id)
+        try:
+            xlsx_bytes = build_review_xlsx(run, merged_report)
+        except ReportExportLimitError as e:
+            logger.warning("XLSX 报告超过导出限制: run_id=%s", run_id)
+            raise HTTPException(status_code=500, detail=str(e))
+        except RuntimeError as e:
+            raise HTTPException(status_code=501, detail=str(e))
+        except Exception:
+            logger.exception("XLSX 报告生成失败: run_id=%s", run_id)
+            raise HTTPException(status_code=500, detail="XLSX 报告生成失败")
+
+    filename = build_report_filename(system, run_id, "xlsx", fallback=run)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=report_response_headers(filename, run_id, "xlsx"),
+    )
+
+
+def _load_review_export(db, run_id: int) -> tuple[ReviewRun, System | None, dict]:
+    run = db.get(ReviewRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="审核记录不存在")
+    try:
+        merged_report = json.loads(run.merged_report_json)
+    except (json.JSONDecodeError, TypeError):
+        logger.exception("审核记录 JSON 解析失败: run_id=%s", run_id)
+        raise HTTPException(status_code=500, detail="审核记录 JSON 解析失败")
+    if not isinstance(merged_report, dict):
+        raise HTTPException(status_code=500, detail="审核记录 JSON 格式异常")
+    return run, db.get(System, run.system_id), merged_report
 
 
 # --- 开发测试接口（随代码进度自动扩展） ---

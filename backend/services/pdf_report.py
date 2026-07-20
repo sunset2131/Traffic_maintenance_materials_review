@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .report_export import get_rectification_items
+
 
 PASS_THRESHOLD = 80
 LOCAL_TZ = ZoneInfo("Asia/Shanghai")
@@ -343,49 +345,7 @@ def _register_chinese_font() -> str:
 
 
 def _rectification_items(report: dict) -> list[dict]:
-    existing = report.get("rectification_items")
-    if isinstance(existing, list):
-        return existing
-    return _build_rectification_items(report.get("check_results") or [])
-
-
-def _build_rectification_items(check_results: list[dict]) -> list[dict]:
-    items = []
-    for item in check_results:
-        if item.get("pass", item.get("passed")) is True:
-            continue
-        missing_fields = _ensure_list(item.get("missing_fields"))
-        score = _optional_number(item.get("score"))
-        items.append({
-            "item_name": _text(item.get("item_name"), "未命名检查项"),
-            "priority": _priority(score, missing_fields),
-            "score": score,
-            "missing_fields": missing_fields,
-            "suggestions": _dedupe_text_list(_ensure_list(item.get("suggestions"))),
-            "deductions": _ensure_list(item.get("deductions")),
-            "reason": _text(item.get("reason")),
-        })
-    items.sort(key=_rectification_sort_key)
-    return items
-
-
-def _priority(score: float | None, missing_fields: list) -> str:
-    if score is None or score < 60 or len(missing_fields) >= 3:
-        return "high"
-    if score < PASS_THRESHOLD or missing_fields:
-        return "medium"
-    return "low"
-
-
-def _rectification_sort_key(item: dict) -> tuple:
-    priority_order = {"high": 0, "medium": 1, "low": 2}
-    score = item.get("score")
-    return (
-        priority_order.get(item.get("priority"), 3),
-        score if score is not None else -1,
-        -len(item.get("missing_fields") or []),
-        str(item.get("item_name") or ""),
-    )
+    return get_rectification_items(report)
 
 
 def _score_detail_text(score_detail: dict) -> str:

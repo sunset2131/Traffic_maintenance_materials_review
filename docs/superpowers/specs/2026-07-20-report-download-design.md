@@ -120,7 +120,7 @@ GET /api/review-runs/{run_id}/report.pdf
 - 按钮通过 `aria-haspopup="menu"` 和 `aria-expanded` 暴露状态；
 - 菜单项可通过键盘聚焦和 Enter 触发；
 - Escape、点击菜单外部、选择格式后关闭菜单；
-- 使用 `reportDownloadingFormat: null | "pdf" | "xlsx"` 表示下载状态，防止同一格式重复请求；
+- 使用 `reportDownloadingFormats: { pdf: boolean, xlsx: boolean }` 分别表示下载状态，防止同一格式重复请求并正确支持两种格式并行下载；
 - 下载期间另一个格式仍可选择，符合“单种格式失败不影响另一种格式”的约束；
 - 切换审核轮次或离开报告页签时关闭菜单。
 
