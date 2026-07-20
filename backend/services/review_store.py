@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from db.models import ReviewItem, ReviewRun, System
+from pipeline.entity_extractor import sanitize_report_extracted_information
 
 from .system_service import build_system_key, normalize_system_alias, normalize_system_name
 
@@ -251,9 +252,10 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
         .order_by(ReviewItem.id.asc())
     ).scalars().all()
 
+    report = sanitize_report_extracted_information(_loads_json(run.merged_report_json) or {})
     return {
         "run": run_to_dict(run),
-        "report": _loads_json(run.merged_report_json) or {},
+        "report": report,
         "items": [item_to_dict(item) for item in items],
     }
 
@@ -267,7 +269,7 @@ def get_review_run_raw(db: Session, run_id: int) -> dict | None:
         "run_id": run.id,
         "review_type": run.review_type,
         "raw_report": _loads_json(run.raw_report_json) or {},
-        "merged_report": _loads_json(run.merged_report_json) or {},
+        "merged_report": sanitize_report_extracted_information(_loads_json(run.merged_report_json) or {}),
     }
 
 

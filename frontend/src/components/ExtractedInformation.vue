@@ -40,7 +40,7 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h } from 'vue'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, Teleport, watch } from 'vue'
 
 const props = defineProps({
   result: { type: Object, default: null },
@@ -124,6 +124,193 @@ const accountColumns = [
   { key: 'evidence', label: '证据' },
 ]
 
+const TruncatedPopoverText = defineComponent({
+  name: 'TruncatedPopoverText',
+  props: {
+    value: { type: [String, Array], default: '' },
+    type: { type: String, required: true },
+  },
+  setup(popoverProps) {
+    const triggerRef = ref(null)
+    const popoverRef = ref(null)
+    const open = ref(false)
+    const positioned = ref(false)
+    const visuallyTruncated = ref(false)
+    const popoverPosition = ref({ left: 16, top: 16 })
+    let hideTimer = null
+    let listening = false
+    let resizeObserver = null
+
+    const entries = computed(() => {
+      const values = Array.isArray(popoverProps.value) ? popoverProps.value : [popoverProps.value]
+      const normalized = values.map((value) => String(value || '').trim()).filter(Boolean)
+      return normalized.length ? normalized : ['未提供']
+    })
+    const fullText = computed(() => entries.value.join('、'))
+    const limit = computed(() => (popoverProps.type === 'source' ? 30 : 80))
+    const exceedsLimit = computed(() => Array.from(fullText.value).length > limit.value)
+    const truncated = computed(() => exceedsLimit.value || visuallyTruncated.value)
+    const visibleText = computed(() => {
+      if (!exceedsLimit.value) return fullText.value
+      return `${Array.from(fullText.value).slice(0, limit.value).join('')}…`
+    })
+    const triggerStyle = computed(() => (popoverProps.type === 'source'
+      ? { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+      : {
+          display: '-webkit-box',
+          overflow: 'hidden',
+          WebkitBoxOrient: 'vertical',
+          WebkitLineClamp: '2',
+        }))
+
+    const clearHideTimer = () => {
+      if (hideTimer) window.clearTimeout(hideTimer)
+      hideTimer = null
+    }
+    const measureTruncation = () => {
+      const trigger = triggerRef.value
+      if (!trigger) return
+      visuallyTruncated.value = popoverProps.type === 'source'
+        ? trigger.scrollWidth > trigger.clientWidth + 1
+        : trigger.scrollHeight > trigger.clientHeight + 1
+    }
+    const removeGlobalListeners = () => {
+      if (!listening) return
+      document.removeEventListener('pointerdown', handleOutsidePointerDown)
+      window.removeEventListener('scroll', handleScroll, true)
+      window.removeEventListener('resize', close)
+      listening = false
+    }
+    const close = () => {
+      clearHideTimer()
+      open.value = false
+      positioned.value = false
+      removeGlobalListeners()
+    }
+    const handleOutsidePointerDown = (event) => {
+      if (triggerRef.value?.contains(event.target) || popoverRef.value?.contains(event.target)) return
+      close()
+    }
+    const handleScroll = (event) => {
+      if (event.target instanceof Node && popoverRef.value?.contains(event.target)) return
+      close()
+    }
+    const addGlobalListeners = () => {
+      if (listening) return
+      document.addEventListener('pointerdown', handleOutsidePointerDown)
+      window.addEventListener('scroll', handleScroll, true)
+      window.addEventListener('resize', close)
+      listening = true
+    }
+    const updatePosition = () => {
+      const trigger = triggerRef.value
+      const popover = popoverRef.value
+      if (!trigger || !popover) return
+
+      const margin = 16
+      const gap = 8
+      const triggerRect = trigger.getBoundingClientRect()
+      const popoverRect = popover.getBoundingClientRect()
+      const maxLeft = Math.max(margin, window.innerWidth - margin - popoverRect.width)
+      const left = Math.min(Math.max(margin, triggerRect.left), maxLeft)
+      const below = triggerRect.bottom + gap
+      const above = triggerRect.top - gap - popoverRect.height
+      const top = below + popoverRect.height <= window.innerHeight - margin
+        ? below
+        : Math.max(margin, above)
+
+      popoverPosition.value = { left, top }
+      positioned.value = true
+    }
+    const show = () => {
+      if (!truncated.value) return
+      clearHideTimer()
+      if (!open.value) {
+        open.value = true
+        positioned.value = false
+        addGlobalListeners()
+      }
+      nextTick(updatePosition)
+    }
+    const scheduleClose = () => {
+      clearHideTimer()
+      hideTimer = window.setTimeout(close, 120)
+    }
+    const handleKeydown = (event) => {
+      if (event.key === 'Escape') close()
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        show()
+      }
+    }
+
+    watch(() => popoverProps.value, () => {
+      close()
+      nextTick(measureTruncation)
+    }, { deep: true })
+    onMounted(() => {
+      nextTick(measureTruncation)
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(measureTruncation)
+        if (triggerRef.value) resizeObserver.observe(triggerRef.value)
+      }
+    })
+    onBeforeUnmount(() => {
+      resizeObserver?.disconnect()
+      close()
+    })
+
+    return () => {
+      const trigger = h('span', {
+        ref: triggerRef,
+        class: [
+          'block max-w-[340px] break-words',
+          truncated.value && 'cursor-help rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2',
+        ],
+        style: triggerStyle.value,
+        tabindex: truncated.value ? 0 : undefined,
+        role: truncated.value ? 'button' : undefined,
+        'aria-label': truncated.value
+          ? `查看${popoverProps.type === 'source' ? '完整来源' : '完整证据'}`
+          : undefined,
+        'aria-expanded': truncated.value ? String(open.value) : undefined,
+        onMouseenter: show,
+        onMouseleave: scheduleClose,
+        onFocus: show,
+        onBlur: scheduleClose,
+        onClick: show,
+        onKeydown: handleKeydown,
+      }, visibleText.value)
+
+      const popover = open.value ? h('div', {
+        ref: popoverRef,
+        class: 'fixed z-50 max-h-[360px] overflow-auto border border-slate-200 bg-white p-3 text-left text-sm leading-6 text-slate-700 shadow-xl',
+        style: {
+          left: `${popoverPosition.value.left}px`,
+          top: `${popoverPosition.value.top}px`,
+          visibility: positioned.value ? 'visible' : 'hidden',
+          width: 'min(420px, calc(100vw - 32px))',
+        },
+        role: 'tooltip',
+        onMouseenter: clearHideTimer,
+        onMouseleave: scheduleClose,
+      }, [
+        h('p', { class: 'mb-2 border-b border-slate-200 pb-2 text-xs font-semibold text-slate-500' },
+          popoverProps.type === 'source' ? '完整来源' : '完整证据'),
+        ...entries.value.map((entry, index) => h('p', {
+          class: ['whitespace-pre-wrap break-words', index > 0 && 'mt-2 border-t border-slate-100 pt-2'],
+          key: `${index}-${entry}`,
+        }, entry)),
+      ]) : null
+
+      return h('span', { class: 'block' }, [
+        trigger,
+        popover ? h(Teleport, { to: 'body' }, popover) : null,
+      ])
+    }
+  },
+})
+
 const EntityTable = defineComponent({
   name: 'EntityTable',
   props: {
@@ -136,11 +323,19 @@ const EntityTable = defineComponent({
       if (Array.isArray(value)) return value.join('、') || '未提供'
       return String(value || '').trim() || '未提供'
     }
-    const renderCell = (row, column) => h(
-      'td',
-      { class: 'max-w-[340px] break-words px-3 py-2.5 text-slate-700', key: column.key },
-      display(row[column.key]),
-    )
+    const renderCell = (row, column) => {
+      const isPopoverColumn = column.key === 'sources' || column.key === 'evidence'
+      return h(
+        'td',
+        { class: 'max-w-[340px] break-words px-3 py-2.5 text-slate-700', key: column.key },
+        isPopoverColumn
+          ? h(TruncatedPopoverText, {
+              value: row[column.key],
+              type: column.key === 'sources' ? 'source' : 'evidence',
+            })
+          : display(row[column.key]),
+      )
+    }
     const renderRow = (row) => h(
       'tr',
       { class: 'border-b border-slate-100 align-top last:border-0', key: row.id },

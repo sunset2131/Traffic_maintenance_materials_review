@@ -136,6 +136,104 @@ class EntityExtractionTests(unittest.TestCase):
         }
         self.assertFalse(rejected & hostnames)
 
+    def test_dotted_document_section_numbers_are_not_ips(self):
+        self.write_material(
+            "系统架构功能介绍.txt",
+            "\n".join(
+                [
+                    "2.2.1.1 党建宣传内容管理整体介绍",
+                    "2.2.1.2 功能介绍",
+                    "2.2.1.3 数据表结构",
+                    "2.2.2.1 web 端",
+                    "2.2.2.2 小程序端",
+                    "2.2.3.1 情况概览介绍",
+                    "2.2.3.2 功能介绍（产业振兴为例）",
+                    "2.2.3.3 数据表结构",
+                    "2.2.3.4 接口功能介绍",
+                    "2.2.3.5 Shipping 功能",
+                ]
+            ),
+        )
+
+        result = entity_extractor.extract_entity_information(
+            str(self.root),
+            enabled=False,
+        )
+        ips = {value for host in result["hosts"] for value in host.get("ips", [])}
+
+        self.assertFalse(ips)
+
+    def test_real_ips_with_network_context_are_preserved(self):
+        self.write_material(
+            "主机清单.txt",
+            "\n".join(
+                [
+                    "主机 IP：2.2.1.1",
+                    "2.2.1.2 应用服务器",
+                    "2.2.1.3:8080",
+                    "https://2.2.1.4/api/status",
+                    "2.2.1.5",
+                    "IPv6：2001:db8::1",
+                ]
+            ),
+        )
+
+        result = entity_extractor.extract_entity_information(
+            str(self.root),
+            enabled=False,
+        )
+        ips = {value for host in result["hosts"] for value in host.get("ips", [])}
+
+        self.assertEqual(
+            ips,
+            {"2.2.1.1", "2.2.1.2", "2.2.1.3", "2.2.1.4", "2.2.1.5", "2001:db8::1"},
+        )
+
+    def test_placeholder_hostname_in_url_is_filtered_but_url_is_kept(self):
+        self.write_material(
+            "接口说明.txt",
+            "接口地址：https://xxx.xxx.xxx.xx/api/status\n",
+        )
+
+        result = entity_extractor.extract_entity_information(
+            str(self.root),
+            enabled=False,
+        )
+
+        hostnames = {
+            name
+            for host in result["hosts"]
+            for name in host.get("hostnames", [])
+        }
+        self.assertNotIn("xxx.xxx.xxx.xx", hostnames)
+        self.assertEqual(result["interfaces"][0]["url"], "https://xxx.xxx.xxx.xx/api/status")
+
+    def test_legacy_placeholder_hosts_are_removed_without_mutating_input(self):
+        raw = {
+            "status": "complete",
+            "hosts": [{
+                "id": "legacy-host",
+                "ips": [],
+                "hostnames": ["xxx.xxx.xxx.xx"],
+                "extraction_methods": ["url"],
+            }],
+            "interfaces": [{"host_id": "legacy-host", "url": "https://xxx.xxx.xxx.xx/api"}],
+            "accounts": [],
+            "warnings": [],
+        }
+
+        sanitized = entity_extractor.sanitize_extracted_information(raw)
+
+        self.assertEqual(raw["hosts"][0]["hostnames"], ["xxx.xxx.xxx.xx"])
+        self.assertEqual(sanitized["hosts"], [])
+        self.assertNotIn("host_id", sanitized["interfaces"][0])
+        self.assertIn("已过滤历史占位主机名", sanitized["warnings"][-1])
+
+        report = {"system_name": "测试系统", "extracted_information": raw}
+        sanitized_report = entity_extractor.sanitize_report_extracted_information(report)
+        self.assertEqual(sanitized_report["extracted_information"]["hosts"], [])
+        self.assertEqual(report["extracted_information"]["hosts"][0]["id"], "legacy-host")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+from copy import deepcopy
 from urllib.parse import urlsplit, urlunsplit
 
 from openai import OpenAI
@@ -27,6 +28,8 @@ SUPPORTED_SUFFIXES = {".docx", ".doc", ".xlsx", ".xls", ".pdf", ".txt"}
 METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
 METHOD_RE = re.compile(r"\b(" + "|".join(METHODS) + r")\b", re.IGNORECASE)
 URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+IPV4_CANDIDATE_RE = re.compile(r"(?<![\w:.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
+IP_LITERAL_CANDIDATE_RE = re.compile(r"(?<![\w:.])(?:[0-9A-Fa-f:.]{3,})(?![\w:.])")
 DOTTED_HOST_RE = re.compile(
     r"(?<![@\w])(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+"
     r"[a-zA-Z]{2,63}(?![\w@])"
@@ -36,6 +39,13 @@ HOST_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 HOST_CONTEXT_RE = re.compile(r"(?:主机|服务器|节点|hostname|\bhost\b)", re.IGNORECASE)
+NETWORK_CONTEXT_RE = re.compile(
+    r"(?:\b(?:ip|ipv4|ipv6|host|hostname|server|node|address|port|gateway|netmask|subnet|dns|url)\b"
+    r"|IP(?:v[46])?(?=\s|地址|信息|[:：=]|$)|URL(?=\s|地址|信息|[:：=]|$)"
+    r"|地址|主机|服务器|节点|端口|网关|掩码|子网|域名|防火墙|路由)",
+    re.IGNORECASE,
+)
+SECTION_NUMBER_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 ACCOUNT_RE = re.compile(
     r"(?:用户名|账号|账户|user(?:name)?)\s*[:：=]\s*([A-Za-z0-9_.@-]{2,64})",
     re.IGNORECASE,
@@ -93,7 +103,7 @@ def extract_entity_information(root_dir: str, enabled: bool = True) -> dict:
         elif not enabled:
             result["warnings"].append("实体提取 AI 已禁用，仅使用程序扫描结果。")
 
-        payload = accumulator.finalize()
+        payload = sanitize_extracted_information(accumulator.finalize())
         result["warnings"].extend(payload.pop("warnings", []))
         result.update(payload)
         if result["status"] != "failed":
@@ -418,11 +428,41 @@ class _Accumulator:
 
 def _extract_ips(text: str) -> list[str]:
     values = []
-    for token in re.findall(r"(?<![\w:.])(?:[0-9A-Fa-f:.]{3,})(?![\w:.])", text):
+    for match in IPV4_CANDIDATE_RE.finditer(text):
+        token = match.group(0)
+        if _is_probable_section_number(text, match.start(), match.end(), token):
+            continue
+        normalized = _normalize_ip(token)
+        if normalized and normalized not in values:
+            values.append(normalized)
+    for match in IP_LITERAL_CANDIDATE_RE.finditer(text):
+        token = match.group(0)
+        if "." in token:
+            continue
         normalized = _normalize_ip(token.strip("[](),;"))
         if normalized and normalized not in values:
             values.append(normalized)
     return values
+
+
+def _is_probable_section_number(text: str, start: int, end: int, token: str) -> bool:
+    """Reject dotted document headings such as ``2.2.1.1 功能介绍``."""
+    if not SECTION_NUMBER_RE.fullmatch(token):
+        return False
+
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end < 0:
+        line_end = len(text)
+    prefix = text[line_start:start].strip(" \t\ufeff")
+    suffix = text[end:line_end]
+
+    if prefix or not re.match(r"^[ \t]+", suffix):
+        return False
+    title = suffix.strip()
+    if not title or NETWORK_CONTEXT_RE.search(title):
+        return False
+    return bool(re.search(r"[A-Za-z\u4e00-\u9fff]", title))
 
 
 def _extract_urls(text: str) -> list[str]:
@@ -453,7 +493,7 @@ def _extract_hostname_candidates(
 
     for url in urls:
         host = urlsplit(url).hostname
-        add(host, "url", reject_artifacts=False)
+        add(host, "url")
     for match in HOST_LABEL_RE.findall(text):
         add(match, "explicit_label")
     if ips and HOST_CONTEXT_RE.search(text):
@@ -488,6 +528,78 @@ def _is_artifact_name(value: str) -> bool:
     if any(label in placeholder_labels for label in labels):
         return True
     return bool(re.search(r"(?:^|[._-])20xx(?:$|[._-])", normalized))
+
+
+def sanitize_extracted_information(value: dict | None) -> dict:
+    """Remove placeholder hostnames from new and legacy report payloads."""
+    if not isinstance(value, dict):
+        return value or {}
+
+    result = deepcopy(value)
+    hosts = result.get("hosts")
+    if not isinstance(hosts, list):
+        return result
+
+    cleaned_hosts = []
+    host_id_map = {}
+    removed_host_ids = set()
+    removed_count = 0
+    for raw_host in hosts:
+        if not isinstance(raw_host, dict):
+            continue
+        host = raw_host
+        old_id = host.get("id")
+        original_hostnames = list(host.get("hostnames", [])) if isinstance(host.get("hostnames"), list) else []
+        hostnames = [
+            name for name in original_hostnames
+            if not _is_artifact_name(str(name or ""))
+        ]
+        removed_count += len(original_hostnames) - len(hostnames)
+        host["hostnames"] = hostnames
+        ips = host.get("ips") if isinstance(host.get("ips"), list) else []
+        if not ips and not hostnames:
+            if old_id:
+                removed_host_ids.add(old_id)
+            continue
+        if old_id and hostnames != original_hostnames:
+            new_id = _make_id("host", ips + hostnames)
+            host_id_map[old_id] = new_id
+            host["id"] = new_id
+        cleaned_hosts.append(host)
+
+    result["hosts"] = cleaned_hosts
+    for collection_name in ("interfaces", "accounts"):
+        collection = result.get(collection_name)
+        if not isinstance(collection, list):
+            continue
+        for item in collection:
+            if not isinstance(item, dict):
+                continue
+            host_id = item.get("host_id")
+            if host_id in removed_host_ids:
+                item.pop("host_id", None)
+                item.pop("association_method", None)
+            elif host_id in host_id_map:
+                item["host_id"] = host_id_map[host_id]
+
+    if removed_count:
+        warnings = result.setdefault("warnings", [])
+        warning = "已过滤历史占位主机名，未计入主机结果。"
+        if warning not in warnings:
+            warnings.append(warning)
+    return result
+
+
+def sanitize_report_extracted_information(report: dict | None) -> dict:
+    """Return a report copy with only its extracted-information branch cleaned."""
+    if not isinstance(report, dict):
+        return report or {}
+    result = deepcopy(report)
+    if "extracted_information" in result:
+        result["extracted_information"] = sanitize_extracted_information(
+            result.get("extracted_information")
+        )
+    return result
 
 
 def _url_host_values(url: str) -> list[str]:
