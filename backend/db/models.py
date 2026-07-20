@@ -21,6 +21,7 @@ class System(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     system_key: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     system_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    system_alias: Mapped[str | None] = mapped_column(String(255), nullable=True)
     normalized_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     domain: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     latest_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

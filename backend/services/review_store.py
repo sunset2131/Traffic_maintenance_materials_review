@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from db.models import ReviewItem, ReviewRun, System
 
-from .system_service import build_system_key, normalize_system_name
+from .system_service import build_system_key, normalize_system_alias, normalize_system_name
 
 
 PASS_MESSAGE = "交维材料审核通过"
@@ -144,10 +144,13 @@ def save_recheck_review(
 
 
 def system_to_dict(system: System) -> dict:
+    display_name = system.system_alias or system.system_name
     return {
         "id": system.id,
         "system_key": system.system_key,
         "system_name": system.system_name,
+        "system_alias": system.system_alias,
+        "display_name": display_name,
         "normalized_name": system.normalized_name,
         "domain": system.domain,
         "latest_run_id": system.latest_run_id,
@@ -157,6 +160,22 @@ def system_to_dict(system: System) -> dict:
         "created_at": _dt(system.created_at),
         "updated_at": _dt(system.updated_at),
     }
+
+
+def update_system_alias(db: Session, system_id: int, alias) -> dict | None:
+    """Set or clear a system display alias without changing review identity."""
+    normalized_alias = normalize_system_alias(alias)
+    system = db.get(System, system_id)
+    if system is None:
+        return None
+    try:
+        system.system_alias = normalized_alias
+        db.commit()
+        db.refresh(system)
+        return system_to_dict(system)
+    except Exception:
+        db.rollback()
+        raise
 
 
 def run_to_dict(run: ReviewRun) -> dict:

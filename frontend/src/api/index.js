@@ -59,6 +59,10 @@ export function fetchSystemRuns(systemId) {
   return api.get(`/systems/${systemId}/runs`).then((response) => response.data)
 }
 
+export function saveSystemAlias(systemId, alias) {
+  return api.put(`/systems/${systemId}/alias`, { alias }).then((response) => response.data)
+}
+
 export function fetchSystemContacts(systemId) {
   return api.get(`/systems/${systemId}/contacts`).then((response) => response.data)
 }

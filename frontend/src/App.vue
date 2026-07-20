@@ -62,7 +62,10 @@
             >
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
-                  <p class="truncate text-sm font-semibold">{{ system.system_name || '未知系统' }}</p>
+                  <p class="truncate text-sm font-semibold">{{ system.display_name || system.system_name || '未知系统' }}</p>
+                  <p v-if="system.system_alias" class="mt-1 truncate text-xs text-slate-500" :title="system.system_name">
+                    原名称：{{ system.system_name }}
+                  </p>
                   <p class="mt-1 text-xs text-slate-500">{{ system.domain || '-' }} · {{ system.run_count || 0 }} 次审核</p>
                 </div>
                 <span :class="['status-pill shrink-0', statusClass(system.latest_status)]">
@@ -121,15 +124,63 @@
             <div class="flex flex-col gap-4 border-b border-slate-200 pb-4 xl:flex-row xl:items-center xl:justify-between">
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
-                  <h2 class="text-lg font-semibold text-slate-950">
-                    {{ selectedSystem ? selectedSystem.system_name : '系统概览' }}
-                  </h2>
+                  <template v-if="selectedSystem && systemAliasEditing">
+                    <label for="system-alias-input" class="sr-only">系统别名</label>
+                    <input
+                      id="system-alias-input"
+                      ref="systemAliasInputRef"
+                      v-model="systemAliasDraft"
+                      type="text"
+                      maxlength="255"
+                      class="h-9 min-w-0 w-full border border-teal-400 bg-white px-3 text-sm font-semibold text-slate-950 outline-none focus:ring-2 focus:ring-teal-100 sm:w-80"
+                      placeholder="输入系统别名，留空可清除"
+                      :disabled="systemAliasSaving"
+                      @keydown.enter.prevent="saveSelectedSystemAlias"
+                      @keydown.esc.prevent="cancelSystemAliasEdit"
+                    >
+                    <button
+                      type="button"
+                      class="flex h-9 w-9 shrink-0 items-center justify-center border border-teal-600 bg-teal-600 text-white transition hover:bg-teal-700 disabled:bg-slate-300"
+                      title="保存别名"
+                      aria-label="保存别名"
+                      :disabled="systemAliasSaving"
+                      @click="saveSelectedSystemAlias"
+                    >
+                      <Check class="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      class="flex h-9 w-9 shrink-0 items-center justify-center border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-100 disabled:text-slate-300"
+                      title="取消编辑"
+                      aria-label="取消编辑"
+                      :disabled="systemAliasSaving"
+                      @click="cancelSystemAliasEdit"
+                    >
+                      <X class="h-4 w-4" />
+                    </button>
+                  </template>
+                  <template v-else>
+                    <h2 class="min-w-0 truncate text-lg font-semibold text-slate-950">
+                      {{ selectedSystem ? (selectedSystem.display_name || selectedSystem.system_name) : '系统概览' }}
+                    </h2>
+                    <button
+                      v-if="selectedSystem"
+                      type="button"
+                      class="flex h-8 w-8 shrink-0 items-center justify-center border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-100"
+                      title="编辑系统别名"
+                      aria-label="编辑系统别名"
+                      @click="beginSystemAliasEdit"
+                    >
+                      <Pencil class="h-4 w-4" />
+                    </button>
+                  </template>
                   <span v-if="selectedSystem" :class="['status-pill', statusClass(selectedSystem.latest_status)]">
                     {{ statusText(selectedSystem.latest_status) }}
                   </span>
                 </div>
+                <p v-if="systemAliasError" class="mt-1 text-sm text-red-600">{{ systemAliasError }}</p>
                 <p class="muted mt-1">
-                  {{ selectedSystem ? `${selectedSystem.domain || '-'} 域 · 最近审核 ${formatDate(selectedSystem.latest_review_at)}` : '选择左侧系统后查看概览和审核历史。' }}
+                  {{ selectedSystemMeta }}
                 </p>
               </div>
               <div v-if="selectedSystem" class="flex flex-wrap gap-2">
@@ -425,8 +476,9 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref } from 'vue'
 import { animate, stagger } from 'motion'
+import { Check, Pencil, X } from 'lucide-vue-next'
 import ContactEditor from './components/ContactEditor.vue'
 import UploadZone from './components/UploadZone.vue'
 import ReviewResult from './components/ReviewResult.vue'
@@ -441,6 +493,7 @@ import {
   fetchSystems,
   recheckSystem,
   reviewExistingSystemFull,
+  saveSystemAlias,
   saveSystemContacts,
   uploadFullReview,
 } from './api'
@@ -476,6 +529,11 @@ const runsLoading = ref(false)
 const detailLoading = ref(false)
 const rawLoading = ref(false)
 const pdfDownloading = ref(false)
+const systemAliasEditing = ref(false)
+const systemAliasSaving = ref(false)
+const systemAliasDraft = ref('')
+const systemAliasError = ref('')
+const systemAliasInputRef = ref(null)
 const workspaceTab = ref('report')
 const reviewActionMode = ref(null)
 const jsonMode = ref('raw')
@@ -493,6 +551,17 @@ const workspaceTabs = [
 const selectedSystem = computed(() => systems.value.find((item) => item.id === selectedSystemId.value) || null)
 
 const selectedRun = computed(() => runs.value.find((item) => item.id === selectedRunId.value) || null)
+
+const selectedSystemMeta = computed(() => {
+  if (!selectedSystem.value) return '选择左侧系统后查看概览和审核历史。'
+  const parts = []
+  if (selectedSystem.value.system_alias) {
+    parts.push(`原名称：${selectedSystem.value.system_name || '未知系统'}`)
+  }
+  parts.push(`${selectedSystem.value.domain || '-'} 域`)
+  parts.push(`最近审核 ${formatDate(selectedSystem.value.latest_review_at)}`)
+  return parts.join(' · ')
+})
 
 const systemContactsStatusText = computed(() => {
   if (systemContactsLoading.value) return '正在加载负责人...'
@@ -580,6 +649,7 @@ async function selectSystem(systemId) {
   if (!await flushHandoverIfNeeded()) return
   activeView.value = 'system'
   if (selectedSystemId.value === systemId) return
+  cancelSystemAliasEdit()
   reviewActionMode.value = null
   selectedSystemId.value = systemId
   await loadRuns(systemId, true)
@@ -588,12 +658,53 @@ async function selectSystem(systemId) {
 
 async function openUploadPage() {
   if (!await flushHandoverIfNeeded()) return
+  cancelSystemAliasEdit()
   reviewActionMode.value = null
   activeView.value = 'upload'
 }
 
 function toggleReviewAction(mode) {
   reviewActionMode.value = reviewActionMode.value === mode ? null : mode
+}
+
+async function beginSystemAliasEdit() {
+  if (!selectedSystem.value) return
+  systemAliasDraft.value = selectedSystem.value.system_alias || ''
+  systemAliasError.value = ''
+  systemAliasEditing.value = true
+  await nextTick()
+  systemAliasInputRef.value?.focus()
+  systemAliasInputRef.value?.select()
+}
+
+function cancelSystemAliasEdit() {
+  systemAliasEditing.value = false
+  systemAliasDraft.value = ''
+  systemAliasError.value = ''
+}
+
+async function saveSelectedSystemAlias() {
+  if (!selectedSystem.value || systemAliasSaving.value) return
+  const alias = systemAliasDraft.value.trim()
+  if (alias.length > 255) {
+    systemAliasError.value = '系统别名不能超过 255 个字符。'
+    return
+  }
+  systemAliasSaving.value = true
+  systemAliasError.value = ''
+  try {
+    const updated = await saveSystemAlias(selectedSystem.value.id, alias || null)
+    const index = systems.value.findIndex((item) => item.id === updated.id)
+    if (index >= 0) {
+      systems.value[index] = { ...systems.value[index], ...updated }
+    }
+    systemAliasEditing.value = false
+    systemAliasDraft.value = ''
+  } catch (error) {
+    systemAliasError.value = readError(error, '系统别名保存失败。')
+  } finally {
+    systemAliasSaving.value = false
+  }
 }
 
 async function loadRuns(systemId, selectFirst = false) {

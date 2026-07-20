@@ -20,6 +20,7 @@ def init_db() -> None:
     db_dir.mkdir(parents=True, exist_ok=True)
     _preserve_legacy_handover_tables()
     Base.metadata.create_all(bind=engine)
+    _migrate_system_alias()
     _migrate_continuous_handover_email()
     # create_all skips every index when a prior interrupted migration already
     # created the table. Create declared indexes independently for recovery.
@@ -28,6 +29,20 @@ def init_db() -> None:
             index.create(bind=engine, checkfirst=True)
     if DATABASE_PATH is not None:
         logger.info("数据库文件: %s", DATABASE_PATH)
+
+
+def _migrate_system_alias() -> None:
+    """Add the nullable display alias to an existing SQLite systems table."""
+    if not str(engine.url).startswith("sqlite"):
+        return
+    inspector = inspect(engine)
+    if "systems" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("systems")}
+    if "system_alias" in columns:
+        return
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE systems ADD COLUMN system_alias VARCHAR(255)"))
 
 
 def _migrate_continuous_handover_email() -> None:

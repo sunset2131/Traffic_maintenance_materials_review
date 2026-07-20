@@ -48,7 +48,9 @@ from services.review_store import (
     list_systems,
     save_full_review,
     save_full_review_for_system,
+    update_system_alias,
 )
+from services.system_service import SystemAliasValidationError
 from services.recheck_service import (
     RecheckNotFoundError,
     RecheckStateError,
@@ -427,6 +429,24 @@ async def get_system_list():
     """获取已审核系统列表。"""
     with SessionLocal() as db:
         return list_systems(db)
+
+
+@app.put("/api/systems/{system_id}/alias")
+async def update_system_display_alias(system_id: int, payload: dict):
+    """Set or clear a system display alias."""
+    if "alias" not in payload:
+        raise HTTPException(status_code=400, detail="缺少系统别名字段 alias")
+    try:
+        with SessionLocal() as db:
+            system = update_system_alias(db, system_id, payload.get("alias"))
+    except SystemAliasValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("系统别名保存失败: system_id=%s", system_id)
+        raise HTTPException(status_code=500, detail=f"系统别名保存失败: {str(e)}")
+    if system is None:
+        raise HTTPException(status_code=404, detail="系统不存在")
+    return system
 
 
 @app.get("/api/systems/{system_id}/contacts")
