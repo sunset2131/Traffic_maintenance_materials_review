@@ -11,7 +11,7 @@ import json
 import logging
 import os
 
-from config import BACKEND_DIR
+from config import BACKEND_DIR, ENTITY_EXTRACTION_ENABLED
 
 from .archive_handler import extract_and_filter
 from .domain_detector import detect_domain
@@ -20,6 +20,7 @@ from .ai_extractor import extract_fields
 from .rule_prescreener import prescreen
 from .ai_decision import make_decision
 from .report_builder import build_report, analyze_coverage
+from .entity_extractor import extract_entity_information
 from utils.time_utils import select_check_item_time
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,13 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     # 1. 解压 + 过滤
     extract_dir = extract_and_filter(zip_bytes)
     logger.info(f"解压完成: {extract_dir}")
+
+    # Entity extraction is deliberately independent from selected review items.
+    # It scans the complete uploaded ZIP and never affects scoring decisions.
+    entity_information = extract_entity_information(
+        extract_dir,
+        enabled=ENTITY_EXTRACTION_ENABLED,
+    )
 
     # 2. 域识别
     domain_info = detect_domain(extract_dir)
@@ -197,6 +205,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
         target_item_names=normalized_targets,
         missing_target_items=missing_target_items,
     )
+    report["extracted_information"] = entity_information
 
     return report
 

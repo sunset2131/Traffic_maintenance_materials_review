@@ -277,6 +277,12 @@
               />
             </div>
 
+            <ExtractedInformation
+              v-else-if="workspaceTab === 'extracted'"
+              :result="currentReport"
+              :loading="detailLoading || loading"
+            />
+
             <div v-else-if="workspaceTab === 'rectification'" class="p-4 sm:p-5">
               <div class="mb-4 flex items-center justify-between">
                 <div>
@@ -424,6 +430,7 @@ import { animate, stagger } from 'motion'
 import ContactEditor from './components/ContactEditor.vue'
 import UploadZone from './components/UploadZone.vue'
 import ReviewResult from './components/ReviewResult.vue'
+import ExtractedInformation from './components/ExtractedInformation.vue'
 import {
   downloadReviewRunPdf,
   fetchReviewRun,
@@ -475,6 +482,7 @@ const jsonMode = ref('raw')
 
 const workspaceTabs = [
   { label: '审核报告', value: 'report' },
+  { label: '信息提取', value: 'extracted' },
   { label: '整改清单', value: 'rectification' },
   { label: '负责人', value: 'contacts' },
   { label: '通知记录', value: 'notifications' },

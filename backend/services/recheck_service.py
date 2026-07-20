@@ -114,6 +114,11 @@ def merge_recheck_report(
     merged_report["recheck_scope"] = "partial"
     merged_report["target_item_names"] = list(target_item_names)
     merged_report["raw_review_scope"] = raw_report.get("review_scope")
+    # Entity extraction always belongs to the newly uploaded ZIP, even though
+    # check results are merged only for failed items.
+    merged_report["extracted_information"] = copy.deepcopy(
+        raw_report.get("extracted_information") or {}
+    )
     if raw_report.get("missing_target_items"):
         merged_report["missing_target_items"] = raw_report.get("missing_target_items")
     return merged_report

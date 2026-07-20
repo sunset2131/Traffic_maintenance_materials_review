@@ -100,6 +100,7 @@ AI_BASE_URL = os.environ.get("AI_BASE_URL", "https://api.xiaomimimo.com/v1")
 AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求超时（秒）
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
+ENTITY_EXTRACTION_ENABLED = _bool_from_env("ENTITY_EXTRACTION_ENABLED", True)
 
 # --- 邮件通知配置 ---
 # 真实密钥建议统一放在项目根目录 .env 中；SMTP_* 为第一版标准名。
