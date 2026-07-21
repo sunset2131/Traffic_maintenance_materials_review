@@ -93,6 +93,9 @@ UPLOAD_DIR = _path_from_env("UPLOAD_DIR", "uploads")
 OUTPUT_DIR = _path_from_env("OUTPUT_DIR", "outputs")
 DATA_DIR = BASE_DIR / "data"
 DATABASE_URL, DATABASE_PATH = _database_from_env()
+REVIEW_MAX_UPLOAD_BYTES = _int_from_env("REVIEW_MAX_UPLOAD_BYTES", 200 * 1024 * 1024)
+REVIEW_MAX_QUEUED_TASKS = _int_from_env("REVIEW_MAX_QUEUED_TASKS", 20)
+DEBUG_REVIEW_ENDPOINTS_ENABLED = _bool_from_env("DEBUG_REVIEW_ENDPOINTS_ENABLED", False)
 
 # --- AI 服务配置（OpenAI 兼容接口）---
 AI_API_KEY = os.environ.get("AI_API_KEY", "")

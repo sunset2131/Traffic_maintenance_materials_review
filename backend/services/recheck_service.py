@@ -26,6 +26,40 @@ class RecheckStateError(Exception):
     pass
 
 
+def get_recheck_basis(
+    db: Session,
+    system_id: int,
+    base_run_id: int | None = None,
+) -> dict:
+    """Return the immutable report and target items for a recheck submission."""
+    system = db.get(System, system_id)
+    if system is None:
+        raise RecheckNotFoundError("系统不存在")
+
+    if base_run_id is None:
+        latest_run = _get_latest_run(db, system)
+    else:
+        latest_run = db.get(ReviewRun, base_run_id)
+        if latest_run is None or latest_run.system_id != system.id:
+            raise RecheckStateError("复审基准审核记录不存在")
+        if system.latest_run_id != base_run_id:
+            raise RecheckStateError("复审基准已不是系统最新审核记录")
+
+    if latest_run is None:
+        raise RecheckStateError("该系统暂无可复审的审核记录")
+
+    previous_report = _loads_report(latest_run.merged_report_json)
+    failed_item_names = _failed_item_names(previous_report)
+    return {
+        "system_id": system.id,
+        "base_run_id": latest_run.id,
+        "base_status": latest_run.status,
+        "previous_report": previous_report,
+        "failed_item_names": failed_item_names,
+        "needs_recheck": latest_run.status != "passed" and bool(failed_item_names),
+    }
+
+
 def recheck_failed_items(
     db: Session,
     system_id: int,

@@ -19,6 +19,16 @@
         </button>
       </header>
 
+      <ReviewTaskStatus
+        :active-tasks="activeReviewTasks"
+        :recent-tasks="recentReviewTasks"
+        :error="reviewTasksError"
+        :announcement="reviewTaskAnnouncement"
+        @view-report="viewTaskReport"
+        @resubmit="resubmitTask"
+        @refresh="refreshReviewTaskLists"
+      />
+
       <div class="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
         <aside class="motion-enter work-panel h-fit p-4 lg:sticky lg:top-5">
           <button
@@ -67,6 +77,9 @@
                     原名称：{{ system.system_name }}
                   </p>
                   <p class="mt-1 text-xs text-slate-500">{{ system.domain || '-' }} · {{ system.run_count || 0 }} 次审核</p>
+                  <p v-if="activeTaskForSystem(system.id)" class="mt-1 text-xs font-semibold text-sky-700">
+                    {{ activeTaskForSystem(system.id).status === 'running' ? '审核中' : '排队中' }}
+                  </p>
                 </div>
                 <span :class="['status-pill shrink-0', statusClass(system.latest_status)]">
                   {{ statusText(system.latest_status) }}
@@ -112,11 +125,11 @@
             <ContactEditor
               ref="contactEditorRef"
               v-model="uploadContacts"
-              :loading="loading"
+              :loading="reviewSubmitting"
             />
 
             <UploadZone
-              :loading="loading"
+              :loading="reviewSubmitting"
               :error-message="errorMessage"
               :selected-system="null"
               :allowed-modes="['new']"
@@ -193,7 +206,7 @@
                   v-if="selectedSystem.latest_status === 'failed'"
                   type="button"
                   class="motion-control h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300"
-                  :disabled="loading"
+                  :disabled="reviewSubmitting"
                   @click="toggleReviewAction('recheck')"
                 >
                   {{ reviewActionMode === 'recheck' ? '收起复审' : '复审未通过项' }}
@@ -201,7 +214,7 @@
                 <button
                   type="button"
                   class="motion-control h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
-                  :disabled="loading"
+                  :disabled="reviewSubmitting"
                   @click="toggleReviewAction('full')"
                 >
                   {{ reviewActionMode === 'full' ? '收起上传' : '重新完整审核' }}
@@ -225,7 +238,7 @@
             <UploadZone
               v-if="reviewActionMode"
               :key="reviewActionMode"
-              :loading="loading"
+              :loading="reviewSubmitting"
               :error-message="errorMessage"
               :selected-system="selectedSystem"
               :allowed-modes="[reviewActionMode]"
@@ -336,7 +349,7 @@
               </p>
               <ReviewResult
                 :result="currentReport"
-                :loading="detailLoading || loading"
+                :loading="detailLoading"
                 :file-name="currentFileName"
                 embedded
               />
@@ -345,7 +358,7 @@
             <ExtractedInformation
               v-else-if="workspaceTab === 'extracted'"
               :result="currentReport"
-              :loading="detailLoading || loading"
+              :loading="detailLoading"
             />
 
             <div v-else-if="workspaceTab === 'rectification'" class="p-4 sm:p-5">
@@ -501,6 +514,8 @@ import UploadZone from './components/UploadZone.vue'
 import ReviewResult from './components/ReviewResult.vue'
 import ExtractedInformation from './components/ExtractedInformation.vue'
 import ReportDownloadMenu from './components/ReportDownloadMenu.vue'
+import ReviewTaskStatus from './components/ReviewTaskStatus.vue'
+import { useReviewTasks } from './composables/useReviewTasks'
 import {
   downloadReviewRunPdf,
   downloadReviewRunXlsx,
@@ -542,7 +557,7 @@ const notificationRunId = ref(null)
 const notificationsLoading = ref(false)
 const notificationsError = ref('')
 const errorMessage = ref('')
-const loading = ref(false)
+const reviewSubmitting = ref(false)
 const systemsLoading = ref(false)
 const runsLoading = ref(false)
 const detailLoading = ref(false)
@@ -558,6 +573,17 @@ const workspaceTab = ref('report')
 const workspaceTabTransition = ref('workspace-tab-forward')
 const reviewActionMode = ref(null)
 const jsonMode = ref('raw')
+
+const {
+  activeTasks: activeReviewTasks,
+  recentTasks: recentReviewTasks,
+  tasksError: reviewTasksError,
+  latestAnnouncement: reviewTaskAnnouncement,
+  start: startReviewTasks,
+  registerTask: registerReviewTask,
+  refreshActive: refreshActiveReviewTasks,
+  refreshRecent: refreshRecentReviewTasks,
+} = useReviewTasks({ onTaskTerminal: handleReviewTaskTerminal })
 
 const workspaceTabs = [
   { label: '审核报告', value: 'report' },
@@ -696,6 +722,23 @@ async function openUploadPage() {
 
 function toggleReviewAction(mode) {
   reviewActionMode.value = reviewActionMode.value === mode ? null : mode
+}
+
+async function refreshSystemsSilently(affectedSystemId = null) {
+  try {
+    const data = await fetchSystems()
+    systems.value = data.items || []
+    if (!selectedSystemId.value || affectedSystemId !== selectedSystemId.value) return
+
+    const previousRunId = selectedRunId.value
+    const history = await fetchSystemRuns(selectedSystemId.value)
+    runs.value = history.runs || []
+    if (previousRunId && runs.value.some((run) => run.id === previousRunId)) {
+      selectedRunId.value = previousRunId
+    }
+  } catch (error) {
+    reviewTasksError.value = readError(error, '审核完成后的系统数据刷新失败。')
+  }
 }
 
 async function beginSystemAliasEdit() {
@@ -909,7 +952,7 @@ async function handleUpload({ file, mode }) {
     contactsForSubmit = validation.contacts
   }
 
-  loading.value = true
+  reviewSubmitting.value = true
   try {
     let result
     if (mode === 'recheck') {
@@ -920,35 +963,58 @@ async function handleUpload({ file, mode }) {
       result = await uploadFullReview(file, contactsForSubmit)
     }
 
-    if (result.status === 'passed' && result.message && !result.run) {
+    if (result.status === 'passed' && result.message && !result.task) {
       errorMessage.value = result.message
+      return
     }
-
-    await loadSystems(true)
-    const nextSystemId = result.system?.id || selectedSystemId.value
-    if (nextSystemId) {
-      selectedSystemId.value = nextSystemId
-      await loadRuns(nextSystemId, true)
-      await loadSystemContacts(nextSystemId)
+    if (!result.task?.id) {
+      throw new Error('服务端未返回审核任务。')
     }
-    if (result.run?.id) {
-      activeView.value = 'system'
-      reviewActionMode.value = null
-      selectedRunId.value = result.run.id
-      currentReport.value = result.report
-      setWorkspaceTab(result.run.status === 'failed' ? 'rectification' : 'report')
-      rawPayload.value = null
-      rawPayloadRunId.value = null
-      await loadRunNotifications(result.run.id)
-      if (mode === 'new') {
-        uploadContacts.value = [createBlankContact()]
-      }
+    await registerReviewTask(result.task)
+    if (mode === 'new') {
+      uploadContacts.value = [createBlankContact()]
     }
   } catch (error) {
     errorMessage.value = readError(error, '上传或审核失败，请稍后重试。')
   } finally {
-    loading.value = false
+    reviewSubmitting.value = false
   }
+}
+
+async function handleReviewTaskTerminal(task) {
+  await refreshSystemsSilently(task.system_id)
+}
+
+async function refreshReviewTaskLists() {
+  await Promise.all([
+    refreshActiveReviewTasks(true),
+    refreshRecentReviewTasks(),
+  ])
+}
+
+function activeTaskForSystem(systemId) {
+  return activeReviewTasks.value.find((task) => task.system_id === systemId) || null
+}
+
+async function viewTaskReport(task) {
+  if (!task?.system_id || !task?.review_run_id) return
+  if (!await flushHandoverIfNeeded()) return
+  cancelSystemAliasEdit()
+  reviewActionMode.value = null
+  activeView.value = 'system'
+  selectedSystemId.value = task.system_id
+  selectedRunId.value = task.review_run_id
+  await loadRuns(task.system_id, false)
+}
+
+async function resubmitTask(task) {
+  if (task?.task_type === 'new_full') {
+    await openUploadPage()
+    return
+  }
+  if (!task?.system_id) return
+  await selectSystem(task.system_id)
+  reviewActionMode.value = task.task_type === 'recheck' ? 'recheck' : 'full'
 }
 
 async function copyJson() {
@@ -1152,7 +1218,7 @@ function formatDate(value) {
 
 function readError(error, fallback) {
   const detail = error?.response?.data?.detail
-  return typeof detail === 'string' ? detail : detail?.detail || error.message || fallback
+  return typeof detail === 'string' ? detail : detail?.message || detail?.detail || error.message || fallback
 }
 
 async function readBlobError(error, fallback) {
@@ -1213,6 +1279,7 @@ onMounted(async () => {
     animate('.motion-enter', { opacity: [0, 1], y: [10, 0] }, { duration: 0.45, delay: stagger(0.08) })
   }
   await loadSystems(true)
+  await startReviewTasks()
   await nextTick()
   animateMotionItems(document.querySelector('main'))
 })

@@ -7,7 +7,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile, HTTPException
+from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.responses import JSONResponse
@@ -16,7 +16,7 @@ from config import (
     BACKEND_HOST,
     BACKEND_PORT,
     DATABASE_URL,
-    NOTIFICATION_ENABLED,
+    DEBUG_REVIEW_ENDPOINTS_ENABLED,
     UPLOAD_DIR,
     OUTPUT_DIR,
     HANDOVER_ALLOWED_ORIGINS,
@@ -24,7 +24,7 @@ from config import (
 )
 from db.init_db import init_db
 from db.models import ReviewRun, System
-from db.session import SessionLocal
+from db.session import SessionLocal, engine
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.orchestrator import load_rules, match_check_items
 from pipeline.archive_handler import extract_and_filter
@@ -41,30 +41,22 @@ from services.contact_service import (
     ContactValidationError,
     list_system_contacts,
     replace_system_contacts,
-    validate_contacts_payload,
 )
-from services.notification_service import (
-    list_review_run_notifications,
-    send_review_run_notification,
-)
+from services.notification_service import list_review_run_notifications
 from services.review_store import (
     get_review_run_detail,
     get_review_run_raw,
     get_system_runs,
     list_systems,
-    save_full_review,
-    save_full_review_for_system,
     update_system_alias,
 )
 from services.system_service import SystemAliasValidationError
-from services.recheck_service import (
-    RecheckNotFoundError,
-    RecheckStateError,
-    recheck_failed_items,
-)
 from services.handover_errors import HandoverError
 from services.handover_config import delivery_config_status, profile_ai_config_status
+from services.review_task_manager import NotificationDispatcher, ReviewTaskManager
+from services.review_task_service import recover_interrupted_tasks, review_task_counts
 from handover_router import router as handover_router
+from review_task_router import cleanup_stale_review_uploads, router as review_task_router
 
 # 日志配置
 logging.basicConfig(
@@ -81,10 +73,26 @@ async def lifespan(app: FastAPI):
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     HANDOVER_ATTACHMENT_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
+    removed_uploads = cleanup_stale_review_uploads()
+    interrupted_tasks = recover_interrupted_tasks(SessionLocal)
+    notification_dispatcher = NotificationDispatcher(SessionLocal)
+    review_task_manager = ReviewTaskManager(
+        SessionLocal,
+        notification_scheduler=notification_dispatcher.schedule,
+    )
+    app.state.notification_dispatcher = notification_dispatcher
+    app.state.review_task_manager = review_task_manager
+    review_task_manager.start()
     logger.info(f"上传目录: {UPLOAD_DIR}")
     logger.info(f"输出目录: {OUTPUT_DIR}")
     logger.info(f"数据库连接: {DATABASE_URL}")
-    yield
+    logger.info("清理审核临时上传: %s，恢复中断任务: %s", removed_uploads, interrupted_tasks)
+    try:
+        yield
+    finally:
+        review_task_manager.stop(wait=True)
+        notification_dispatcher.close(wait=True)
+        engine.dispose()
 
 
 app = FastAPI(
@@ -112,12 +120,16 @@ async def handover_error_handler(_request, exc: HandoverError):
 
 
 app.include_router(handover_router, prefix="/api")
+app.include_router(review_task_router, prefix="/api")
 
 
 @app.get("/")
 async def health_check():
     """健康检查"""
     ready, missing = delivery_config_status()
+    manager = getattr(app.state, "review_task_manager", None)
+    with SessionLocal() as db:
+        running_count, queued_count = review_task_counts(db)
     return {
         "status": "ok",
         "service": "交维材料 AI 审核系统",
@@ -126,6 +138,9 @@ async def health_check():
         "handover_delivery_missing": missing,
         "handover_profile_ai": profile_ai_config_status(),
         "handover_storage": "ready" if HANDOVER_ATTACHMENT_DIR.exists() else "unavailable",
+        "review_task_manager": "ready" if manager is not None and manager.ready else "unavailable",
+        "review_task_running": running_count,
+        "review_task_queued": queued_count,
     }
 
 
@@ -140,6 +155,7 @@ async def review_archive(file: UploadFile = File(...)):
     Returns:
         审核报告 JSON
     """
+    _require_debug_review_endpoints()
     # 校验文件类型
     if not file.filename or not file.filename.lower().endswith(".zip"):
         raise HTTPException(
@@ -180,255 +196,6 @@ async def review_archive(file: UploadFile = File(...)):
         )
 
     return report
-
-
-@app.post("/api/review/full")
-async def review_archive_full(
-    background_tasks: BackgroundTasks,
-    file: UploadFile = File(...),
-    contacts_json: str = Form(...),
-):
-    """
-    上传交维材料 ZIP 压缩包，执行完整审核并保存审核记录。
-
-    Returns:
-        {
-            "system": {...},
-            "run": {...},
-            "report": {...}
-        }
-    """
-    if not file.filename or not file.filename.lower().endswith(".zip"):
-        raise HTTPException(
-            status_code=400,
-            detail="仅支持 .zip 格式的压缩包",
-        )
-
-    try:
-        contacts = json.loads(contacts_json)
-        contacts = validate_contacts_payload(contacts)
-    except json.JSONDecodeError:
-        raise HTTPException(status_code=400, detail="负责人 JSON 格式不正确")
-    except ContactValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    zip_bytes = await file.read()
-    if not zip_bytes:
-        raise HTTPException(status_code=400, detail="上传文件为空")
-
-    saved_name = f"{int(time.time())}_{file.filename}"
-    saved_path = UPLOAD_DIR / saved_name
-    saved_path.write_bytes(zip_bytes)
-    logger.info(f"文件已保存: {saved_path}")
-
-    try:
-        report = run_pipeline(zip_bytes)
-    except NotImplementedError as e:
-        raise HTTPException(
-            status_code=501,
-            detail={
-                "error": "部分功能尚未实现",
-                "detail": str(e),
-                "hint": "后续开发阶段将逐步实现各模块",
-            },
-        )
-    except Exception as e:
-        logger.exception("完整审核管道执行失败")
-        raise HTTPException(
-            status_code=500,
-            detail=f"审核处理失败: {str(e)}",
-        )
-
-    try:
-        with SessionLocal() as db:
-            result = save_full_review(
-                db=db,
-                report=report,
-                source_file_name=file.filename,
-                source_file_size=len(zip_bytes),
-            )
-            system_id = result.get("system", {}).get("id")
-            if not system_id:
-                raise RuntimeError("审核结果未返回系统 ID")
-            saved_contacts = replace_system_contacts(
-                db=db,
-                system_id=system_id,
-                contacts=contacts,
-            )
-            if saved_contacts is None:
-                raise RuntimeError("负责人保存失败：系统不存在")
-            result["contacts"] = saved_contacts
-            if _should_notify_first_full_review(result, saved_contacts):
-                background_tasks.add_task(
-                    _send_review_run_notification_background,
-                    result["run"]["id"],
-                )
-            return result
-    except Exception as e:
-        logger.exception("审核结果保存失败")
-        raise HTTPException(
-            status_code=500,
-            detail=f"审核结果保存失败: {str(e)}",
-        )
-
-
-def _should_notify_first_full_review(result: dict, contacts: list | None) -> bool:
-    if not NOTIFICATION_ENABLED or not contacts:
-        return False
-    run = result.get("run") if isinstance(result, dict) else None
-    if not isinstance(run, dict):
-        return False
-    return run.get("run_no") == 1 and run.get("review_type") == "full" and bool(run.get("id"))
-
-
-def _send_review_run_notification_background(run_id: int) -> None:
-    try:
-        with SessionLocal() as db:
-            send_review_run_notification(db, run_id)
-    except Exception:
-        logger.exception("审核通知后台发送失败: run_id=%s", run_id)
-
-
-def _add_review_notification_task(background_tasks: BackgroundTasks, result: dict | None) -> None:
-    if not NOTIFICATION_ENABLED or not isinstance(result, dict):
-        return
-    run = result.get("run")
-    if not isinstance(run, dict) or not run.get("id"):
-        return
-    background_tasks.add_task(
-        _send_review_run_notification_background,
-        run["id"],
-    )
-
-
-@app.post("/api/systems/{system_id}/review/full")
-async def review_existing_system_full(
-    system_id: int,
-    background_tasks: BackgroundTasks,
-    file: UploadFile = File(...),
-):
-    """
-    对已有系统重新执行完整审核，并保存为该系统的新一轮 full 历史记录。
-
-    返回结构尽量保持与 /api/review/full 一致：
-        {
-            "system": {...},
-            "run": {...},
-            "report": {...}
-        }
-    """
-    if not file.filename or not file.filename.lower().endswith(".zip"):
-        raise HTTPException(
-            status_code=400,
-            detail="仅支持 .zip 格式的压缩包",
-        )
-
-    with SessionLocal() as db:
-        if db.get(System, system_id) is None:
-            raise HTTPException(status_code=404, detail="系统不存在")
-
-    zip_bytes = await file.read()
-    if not zip_bytes:
-        raise HTTPException(status_code=400, detail="上传文件为空")
-
-    saved_name = f"{int(time.time())}_{file.filename}"
-    saved_path = UPLOAD_DIR / saved_name
-    saved_path.write_bytes(zip_bytes)
-    logger.info(f"重新完整审核文件已保存: {saved_path}")
-
-    try:
-        report = run_pipeline(zip_bytes)
-    except NotImplementedError as e:
-        raise HTTPException(
-            status_code=501,
-            detail={
-                "error": "部分功能尚未实现",
-                "detail": str(e),
-                "hint": "后续开发阶段将逐步实现各模块",
-            },
-        )
-    except Exception as e:
-        logger.exception("重新完整审核管道执行失败")
-        raise HTTPException(
-            status_code=500,
-            detail=f"审核处理失败: {str(e)}",
-        )
-
-    try:
-        with SessionLocal() as db:
-            result = save_full_review_for_system(
-                db=db,
-                system_id=system_id,
-                report=report,
-                source_file_name=file.filename,
-                source_file_size=len(zip_bytes),
-            )
-            if result is None:
-                raise HTTPException(status_code=404, detail="系统不存在")
-            _add_review_notification_task(background_tasks, result)
-            return result
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("重新完整审核结果保存失败")
-        raise HTTPException(
-            status_code=500,
-            detail=f"审核结果保存失败: {str(e)}",
-        )
-
-
-@app.post("/api/systems/{system_id}/recheck")
-async def recheck_system_failed_items(
-    system_id: int,
-    background_tasks: BackgroundTasks,
-    file: UploadFile = File(...),
-):
-    """上传整改后的 ZIP，只复审目标系统最新审核中的未通过项。"""
-    if not file.filename or not file.filename.lower().endswith(".zip"):
-        raise HTTPException(
-            status_code=400,
-            detail="仅支持 .zip 格式的压缩包",
-        )
-
-    zip_bytes = await file.read()
-    if not zip_bytes:
-        raise HTTPException(status_code=400, detail="上传文件为空")
-
-    saved_name = f"{int(time.time())}_{file.filename}"
-    saved_path = UPLOAD_DIR / saved_name
-    saved_path.write_bytes(zip_bytes)
-    logger.info(f"复审文件已保存: {saved_path}")
-
-    try:
-        with SessionLocal() as db:
-            result = recheck_failed_items(
-                db=db,
-                system_id=system_id,
-                zip_bytes=zip_bytes,
-                source_file_name=file.filename,
-                source_file_size=len(zip_bytes),
-            )
-            _add_review_notification_task(background_tasks, result)
-            return result
-    except RecheckNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except RecheckStateError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except NotImplementedError as e:
-        raise HTTPException(
-            status_code=501,
-            detail={
-                "error": "部分功能尚未实现",
-                "detail": str(e),
-                "hint": "后续开发阶段将逐步实现各模块",
-            },
-        )
-    except Exception as e:
-        logger.exception("复审处理失败")
-        raise HTTPException(
-            status_code=500,
-            detail=f"复审处理失败: {str(e)}",
-        )
 
 
 @app.get("/api/systems")
@@ -621,6 +388,7 @@ async def test_pipeline(file: UploadFile = File(...)):
     - Step 4: 文档解析（parse_directory，六格式）
     - Step 5: 完整管道（AI 提取 / 规则预判 / AI 决策 / 报告 → 待实现）
     """
+    _require_debug_review_endpoints()
     if not file.filename or not file.filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="仅支持 .zip 格式的压缩包")
 
@@ -753,6 +521,11 @@ async def test_pipeline(file: UploadFile = File(...)):
         "summary": f"已实现: {implemented}, 待实现: {pending}, 错误: {errors}",
         "steps": steps,
     }
+
+
+def _require_debug_review_endpoints() -> None:
+    if not DEBUG_REVIEW_ENDPOINTS_ENABLED:
+        raise HTTPException(status_code=404, detail="调试审核接口未启用")
 
 
 if __name__ == "__main__":

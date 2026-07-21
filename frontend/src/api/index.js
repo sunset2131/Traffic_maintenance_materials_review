@@ -59,6 +59,18 @@ export function fetchSystemRuns(systemId) {
   return api.get(`/systems/${systemId}/runs`).then((response) => response.data)
 }
 
+export function fetchReviewTask(taskId) {
+  return api.get(`/review-tasks/${taskId}`).then((response) => response.data)
+}
+
+export function fetchActiveReviewTasks() {
+  return api.get('/review-tasks', { params: { active: true } }).then((response) => response.data)
+}
+
+export function fetchRecentReviewTasks(limit = 20) {
+  return api.get('/review-tasks', { params: { recent: true, limit } }).then((response) => response.data)
+}
+
 export function saveSystemAlias(systemId, alias) {
   return api.put(`/systems/${systemId}/alias`, { alias }).then((response) => response.data)
 }

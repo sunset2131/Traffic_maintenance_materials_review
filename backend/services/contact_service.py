@@ -49,33 +49,10 @@ def replace_system_contacts(
     - duplicate emails under the same system are rejected case-insensitively
     - enabled defaults to True
     """
-    system = db.get(System, system_id)
-    if system is None:
-        return None
-
-    normalized_contacts = validate_contacts_payload(contacts)
-
     try:
-        existing_contacts = db.execute(
-            select(SystemContact).where(SystemContact.system_id == system_id)
-        ).scalars().all()
-        existing_contact_ids = [contact.id for contact in existing_contacts]
-        if existing_contact_ids:
-            db.execute(
-                update(ReviewNotification)
-                .where(ReviewNotification.contact_id.in_(existing_contact_ids))
-                .values(contact_id=None)
-            )
-        for contact in existing_contacts:
-            db.delete(contact)
-        db.flush()
-
-        created = []
-        for item in normalized_contacts:
-            contact = SystemContact(system_id=system_id, **item)
-            db.add(contact)
-            created.append(contact)
-
+        created = stage_replace_system_contacts(db, system_id, contacts)
+        if created is None:
+            return None
         db.commit()
         for contact in created:
             db.refresh(contact)
@@ -83,6 +60,39 @@ def replace_system_contacts(
     except Exception:
         db.rollback()
         raise
+
+
+def stage_replace_system_contacts(
+    db: Session,
+    system_id: int,
+    contacts: list[dict],
+) -> list[SystemContact] | None:
+    """Stage a complete contact replacement without committing."""
+    if db.get(System, system_id) is None:
+        return None
+
+    normalized_contacts = validate_contacts_payload(contacts)
+    existing_contacts = db.execute(
+        select(SystemContact).where(SystemContact.system_id == system_id)
+    ).scalars().all()
+    existing_contact_ids = [contact.id for contact in existing_contacts]
+    if existing_contact_ids:
+        db.execute(
+            update(ReviewNotification)
+            .where(ReviewNotification.contact_id.in_(existing_contact_ids))
+            .values(contact_id=None)
+        )
+    for contact in existing_contacts:
+        db.delete(contact)
+    db.flush()
+
+    created = []
+    for item in normalized_contacts:
+        contact = SystemContact(system_id=system_id, **item)
+        db.add(contact)
+        created.append(contact)
+    db.flush()
+    return created
 
 
 def get_enabled_contacts(db: Session, system_id: int) -> list[SystemContact]:

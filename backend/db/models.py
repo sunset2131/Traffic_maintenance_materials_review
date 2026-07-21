@@ -3,7 +3,7 @@ SQLAlchemy ORM models for audit history.
 """
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -89,6 +89,42 @@ class ReviewRun(Base):
         back_populates="run",
         cascade="all, delete-orphan",
     )
+
+
+class ReviewTask(Base):
+    __tablename__ = "review_tasks"
+    __table_args__ = (
+        CheckConstraint(
+            "task_type IN ('new_full', 'existing_full', 'recheck')",
+            name="ck_review_tasks_task_type",
+        ),
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed')",
+            name="ck_review_tasks_status",
+        ),
+        Index("ix_review_tasks_status_created_id", "status", "created_at", "id"),
+        Index("ix_review_tasks_system_status", "system_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    system_id: Mapped[int | None] = mapped_column(ForeignKey("systems.id"), nullable=True)
+    base_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id"), nullable=True)
+    review_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("review_runs.id"),
+        nullable=True,
+        unique=True,
+    )
+    source_file_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    source_file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    source_file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class ReviewItem(Base):

@@ -11,6 +11,7 @@
 当前版本已经具备可用的完整业务链路：
 
 - 完整审核：上传 ZIP、识别系统与域、解析材料、执行双阶段 AI 审核并保存结果。
+- 后台任务：正式审核提交后立即返回任务 ID，由单 Worker 串行执行；审核期间可以继续查看其他系统和历史报告。
 - 审核复查：只复审上一轮未通过项，再与上一轮已通过结果合并。
 - 信息提取：程序全量枚举主机、URL 等核心标识，可选单次 AI 补充非关键属性，并保留来源和证据。
 - 审核工作台：系统列表、别名管理、审核历史、报告详情、信息提取、整改清单、原始 JSON 和 PDF 导出。
@@ -135,6 +136,7 @@ PowerShell 执行策略不影响 npm 时，也可以使用 `npm run dev`。
 | 数据存储 | `DATABASE_URL`、`UPLOAD_DIR`、`OUTPUT_DIR` | SQLite、上传文件和输出目录 |
 | 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL` | 双阶段审核使用的 OpenAI 兼容接口 |
 | 审核限制 | `AI_TIMEOUT`、`AI_MAX_RETRIES`、`MAX_TEXT_LENGTH` | 单次模型请求和输入长度限制 |
+| 审核任务 | `REVIEW_MAX_UPLOAD_BYTES`、`REVIEW_MAX_QUEUED_TASKS`、`DEBUG_REVIEW_ENDPOINTS_ENABLED` | 上传大小、排队上限和同步调试接口开关 |
 | 信息提取 | `ENTITY_EXTRACTION_ENABLED` | 控制非关键属性的 AI 补充；程序枚举仍保留 |
 | 审核通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 审核结束后的负责人邮件通知 |
 | 交维发送 | `HANDOVER_DELIVERY_ENABLED`、`HANDOVER_ALLOWED_ORIGINS`、`HANDOVER_ALLOWED_CLIENT_CIDRS` | 真实发送开关和请求边界 |
@@ -322,9 +324,12 @@ AI-1/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/api/review/full` | 上传新系统材料，执行完整审核并保存 |
-| `POST` | `/api/systems/{system_id}/review/full` | 对已有系统重新完整审核 |
-| `POST` | `/api/systems/{system_id}/recheck` | 只复审最新轮次中的未通过项 |
+| `POST` | `/api/review/full` | 上传新系统材料，创建后台完整审核任务并返回 `202` |
+| `POST` | `/api/systems/{system_id}/review/full` | 为已有系统创建后台完整审核任务 |
+| `POST` | `/api/systems/{system_id}/recheck` | 创建未通过项复审任务；最新轮次已通过时不创建任务 |
+| `GET` | `/api/review-tasks/{task_id}` | 查询单个审核任务状态 |
+| `GET` | `/api/review-tasks?active=true` | 查询排队中和审核中的任务 |
+| `GET` | `/api/review-tasks?recent=true&limit=20` | 查询最近审核任务及终态 |
 | `GET` | `/api/systems` | 获取系统列表 |
 | `PUT` | `/api/systems/{system_id}/alias` | 设置或清除系统展示别名 |
 | `GET` | `/api/systems/{system_id}/runs` | 获取系统审核历史 |
@@ -388,7 +393,9 @@ npm.cmd run build
 ## 运行注意事项
 
 - `AI_TIMEOUT` 只限制单次模型调用。一次审核包含多次调用，总耗时可能明显更长。
-- Axios 和 Vite 开发代理不设置审核请求总超时；生产网关、Nginx 或负载均衡器也需要配置足够的上游超时。
+- 正式审核采用进程内单 Worker 串行执行，Uvicorn 必须保持 `--workers 1`；多进程或多实例部署不在当前任务队列保证范围内。
+- 上传接口只等待文件落盘和任务创建，不等待完整审核；前端通过短轮询获取任务终态。
+- 同步调试审核接口默认关闭，仅可通过 `DEBUG_REVIEW_ENDPOINTS_ENABLED=true` 在本地诊断环境启用。
 - `.doc` 解析依赖 `antiword`；未安装时这类文件会被跳过，其他格式不受影响。
 - `ZIP_FILENAME_ENCODING` 默认是 `gbk`，适合常见 Windows 中文 ZIP；异常时可尝试 `utf-8` 或 `cp437`。
 - 确认交维档案模型与审核模型相互独立。未配置档案模型时只做确定性归并，不会回退调用审核模型。

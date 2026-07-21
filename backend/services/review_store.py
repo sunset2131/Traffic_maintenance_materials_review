@@ -25,31 +25,47 @@ def save_full_review(
     source_file_size: int | None = None,
 ) -> dict:
     """Save a full pipeline report as system, run, and item rows."""
-    system_name = str(report.get("system_name") or "未知系统")
-    domain = str(report.get("domain") or "未知")
-    normalized_name = normalize_system_name(system_name)
-    system_key = build_system_key(system_name, domain)
-
     try:
-        system = _get_or_create_system(
+        system, run = stage_full_review(
             db=db,
-            system_key=system_key,
-            system_name=system_name,
-            normalized_name=normalized_name,
-            domain=domain,
-        )
-
-        return _save_full_review_to_system(
-            db=db,
-            system=system,
             report=report,
             source_file_name=source_file_name,
             source_file_size=source_file_size,
-            update_system_identity=True,
         )
+        db.commit()
+        db.refresh(system)
+        db.refresh(run)
+        return _full_review_result(system, run, report)
     except Exception:
         db.rollback()
         raise
+
+
+def stage_full_review(
+    db: Session,
+    report: dict,
+    source_file_name: str | None = None,
+    source_file_size: int | None = None,
+) -> tuple[System, ReviewRun]:
+    """Stage a new-system full review without committing the transaction."""
+    system_name = str(report.get("system_name") or "未知系统")
+    domain = str(report.get("domain") or "未知")
+    system = _get_or_create_system(
+        db=db,
+        system_key=build_system_key(system_name, domain),
+        system_name=system_name,
+        normalized_name=normalize_system_name(system_name),
+        domain=domain,
+    )
+    run = _stage_full_review_to_system(
+        db=db,
+        system=system,
+        report=report,
+        source_file_name=source_file_name,
+        source_file_size=source_file_size,
+        update_system_identity=True,
+    )
+    return system, run
 
 
 def save_full_review_for_system(
@@ -60,22 +76,46 @@ def save_full_review_for_system(
     source_file_size: int | None = None,
 ) -> dict | None:
     """Save a full pipeline report as a new run under an existing system."""
-    system = db.get(System, system_id)
-    if system is None:
-        return None
-
     try:
-        return _save_full_review_to_system(
+        staged = stage_full_review_for_system(
             db=db,
-            system=system,
+            system_id=system_id,
             report=report,
             source_file_name=source_file_name,
             source_file_size=source_file_size,
-            update_system_identity=False,
         )
+        if staged is None:
+            return None
+        system, run = staged
+        db.commit()
+        db.refresh(system)
+        db.refresh(run)
+        return _full_review_result(system, run, report)
     except Exception:
         db.rollback()
         raise
+
+
+def stage_full_review_for_system(
+    db: Session,
+    system_id: int,
+    report: dict,
+    source_file_name: str | None = None,
+    source_file_size: int | None = None,
+) -> tuple[System, ReviewRun] | None:
+    """Stage an existing-system full review without committing."""
+    system = db.get(System, system_id)
+    if system is None:
+        return None
+    run = _stage_full_review_to_system(
+        db=db,
+        system=system,
+        report=report,
+        source_file_name=source_file_name,
+        source_file_size=source_file_size,
+        update_system_identity=False,
+    )
+    return system, run
 
 
 def save_recheck_review(
@@ -88,51 +128,19 @@ def save_recheck_review(
     source_file_size: int | None = None,
 ) -> dict:
     """Save a recheck run with raw partial report and merged final report."""
-    summary = merged_report.get("summary") or {}
-    status = _status_from_summary(summary)
-    result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
-    run_no = _next_run_no(db, system.id)
-
     try:
-        run = ReviewRun(
-            system_id=system.id,
-            run_no=run_no,
-            review_type="recheck",
+        run = stage_recheck_review(
+            db=db,
+            system=system,
+            raw_report=raw_report,
+            merged_report=merged_report,
+            target_item_names=target_item_names,
             source_file_name=source_file_name,
             source_file_size=source_file_size,
-            status=status,
-            result_message=result_message,
-            domain=str(merged_report.get("domain") or system.domain),
-            system_name=str(merged_report.get("system_name") or system.system_name),
-            total=_to_int(summary.get("total")),
-            passed=_to_int(summary.get("passed")),
-            failed=_to_int(summary.get("failed")),
-            pass_rate=_to_float(summary.get("pass_rate"), 0),
-            average_score=_to_optional_float(summary.get("average_score")),
-            min_score=_to_optional_float(summary.get("min_score")),
-            max_score=_to_optional_float(summary.get("max_score")),
-            coverage_rate=_to_optional_float(summary.get("coverage_rate")),
-            target_item_names_json=_json_dumps(target_item_names),
-            merged_report_json=_json_dumps(merged_report),
-            raw_report_json=_json_dumps(raw_report),
         )
-        db.add(run)
-        db.flush()
-
-        for item in merged_report.get("check_results") or []:
-            db.add(_build_review_item(run=run, system=system, item=item))
-
-        system.system_name = run.system_name
-        system.domain = run.domain
-        system.latest_run_id = run.id
-        system.latest_status = status
-        system.latest_score = _to_optional_float(summary.get("average_score"))
-        system.latest_review_at = run.created_at or datetime.utcnow()
-
         db.commit()
         db.refresh(system)
         db.refresh(run)
-
         return {
             "system": system_to_dict(system),
             "run": run_to_dict(run),
@@ -142,6 +150,58 @@ def save_recheck_review(
     except Exception:
         db.rollback()
         raise
+
+
+def stage_recheck_review(
+    db: Session,
+    system: System,
+    raw_report: dict,
+    merged_report: dict,
+    target_item_names: list[str],
+    source_file_name: str | None = None,
+    source_file_size: int | None = None,
+) -> ReviewRun:
+    """Stage a merged recheck result without committing."""
+    summary = merged_report.get("summary") or {}
+    status = _status_from_summary(summary)
+    result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
+    run_no = _next_run_no(db, system.id)
+
+    run = ReviewRun(
+        system_id=system.id,
+        run_no=run_no,
+        review_type="recheck",
+        source_file_name=source_file_name,
+        source_file_size=source_file_size,
+        status=status,
+        result_message=result_message,
+        domain=str(merged_report.get("domain") or system.domain),
+        system_name=str(merged_report.get("system_name") or system.system_name),
+        total=_to_int(summary.get("total")),
+        passed=_to_int(summary.get("passed")),
+        failed=_to_int(summary.get("failed")),
+        pass_rate=_to_float(summary.get("pass_rate"), 0),
+        average_score=_to_optional_float(summary.get("average_score")),
+        min_score=_to_optional_float(summary.get("min_score")),
+        max_score=_to_optional_float(summary.get("max_score")),
+        coverage_rate=_to_optional_float(summary.get("coverage_rate")),
+        target_item_names_json=_json_dumps(target_item_names),
+        merged_report_json=_json_dumps(merged_report),
+        raw_report_json=_json_dumps(raw_report),
+    )
+    db.add(run)
+    db.flush()
+
+    for item in merged_report.get("check_results") or []:
+        db.add(_build_review_item(run=run, system=system, item=item))
+
+    system.system_name = run.system_name
+    system.domain = run.domain
+    system.latest_run_id = run.id
+    system.latest_status = status
+    system.latest_score = _to_optional_float(summary.get("average_score"))
+    system.latest_review_at = run.created_at or datetime.utcnow()
+    return run
 
 
 def system_to_dict(system: System) -> dict:
@@ -325,14 +385,14 @@ def _next_run_no(db: Session, system_id: int) -> int:
     return int(latest or 0) + 1
 
 
-def _save_full_review_to_system(
+def _stage_full_review_to_system(
     db: Session,
     system: System,
     report: dict,
     source_file_name: str | None,
     source_file_size: int | None,
     update_system_identity: bool,
-) -> dict:
+) -> ReviewRun:
     system_name = str(report.get("system_name") or system.system_name or "未知系统")
     domain = str(report.get("domain") or system.domain or "未知")
     summary = report.get("summary") or {}
@@ -378,10 +438,10 @@ def _save_full_review_to_system(
     system.latest_score = _to_optional_float(summary.get("average_score"))
     system.latest_review_at = run.created_at or datetime.utcnow()
 
-    db.commit()
-    db.refresh(system)
-    db.refresh(run)
+    return run
 
+
+def _full_review_result(system: System, run: ReviewRun, report: dict) -> dict:
     return {
         "system": system_to_dict(system),
         "run": run_to_dict(run),
