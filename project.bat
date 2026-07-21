@@ -2,6 +2,16 @@
 setlocal EnableExtensions EnableDelayedExpansion
 set "PROJECT_ROOT=%~dp0"
 set "LAUNCHER_PATH=%~f0"
+if exist "%PROJECT_ROOT%localinstall\runtime\node\node.exe" (
+    set "PATH=%PROJECT_ROOT%localinstall\runtime\node;%PATH%"
+)
+if exist "%PROJECT_ROOT%localinstall\runtime\python\python.exe" (
+    set "PROJECT_PYTHON=%PROJECT_ROOT%localinstall\runtime\python\python.exe"
+) else if exist "%PROJECT_ROOT%.venv\Scripts\python.exe" (
+    set "PROJECT_PYTHON=%PROJECT_ROOT%.venv\Scripts\python.exe"
+) else (
+    set "PROJECT_PYTHON=python.exe"
+)
 
 if /I "%~1"=="__run_backend" goto run_backend
 if /I "%~1"=="__run_frontend" goto run_frontend
@@ -68,7 +78,7 @@ if "!BACKEND_RUNNING!"=="1" echo [Backend] Already running under this launcher.
 if "!FRONTEND_RUNNING!"=="1" echo [Frontend] Already running under this launcher.
 
 if "!BACKEND_RUNNING!"=="0" (
-    where python.exe >nul 2>nul
+    "%PROJECT_PYTHON%" --version >nul 2>nul
     if errorlevel 1 (
         echo [ERROR] Python was not found in PATH.
         set "START_FAILED=1"
@@ -128,13 +138,31 @@ if "!BACKEND_RUNNING!"=="0" (
     )
 )
 
-if "!FRONTEND_RUNNING!"=="0" (
+if "!START_FAILED!"=="0" (
+    echo [Backend] Waiting for port %BACKEND_PORT%...
+    call :wait_for_port "%BACKEND_PORT%" "30"
+    if errorlevel 1 (
+        echo [ERROR] Backend did not become ready within 30 seconds.
+        set "START_FAILED=1"
+    )
+)
+
+if "!FRONTEND_RUNNING!"=="0" if "!START_FAILED!"=="0" (
     call :launch_service "__run_frontend" "%FRONTEND_MARKER%" "%FRONTEND_PID_FILE%" "%PROJECT_ROOT%frontend"
     if errorlevel 1 (
         echo [ERROR] Failed to create the frontend process window.
         set "START_FAILED=1"
     ) else (
         echo [Frontend] Start command launched on port %FRONTEND_PORT%.
+    )
+)
+
+if "!START_FAILED!"=="0" (
+    echo [Frontend] Waiting for port %FRONTEND_PORT%...
+    call :wait_for_port "%FRONTEND_PORT%" "30"
+    if errorlevel 1 (
+        echo [ERROR] Frontend did not become ready within 30 seconds.
+        set "START_FAILED=1"
     )
 )
 
@@ -215,6 +243,13 @@ if "!PORT_CHECK_CODE!"=="0" set "PORT_CHECK_RESULT=busy"
 if "!PORT_CHECK_CODE!"=="2" set "PORT_CHECK_RESULT=invalid"
 exit /b 0
 
+:wait_for_port
+set "WAIT_PORT=%~1"
+set "WAIT_SECONDS=%~2"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
+    "$port = [int]$env:WAIT_PORT; $deadline = (Get-Date).AddSeconds([int]$env:WAIT_SECONDS); do { if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { exit 0 }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $deadline); exit 1" >nul 2>nul
+exit /b %errorlevel%
+
 :load_config
 set "BACKEND_PORT=8005"
 set "FRONTEND_PORT=8000"
@@ -245,7 +280,7 @@ exit /b 0
 title AI-1 Backend
 set "AI1_LAUNCHER_MARKER=%~2"
 cd /D "%PROJECT_ROOT%backend" || exit /b 1
-python.exe main.py
+"%PROJECT_PYTHON%" main.py
 exit /b %errorlevel%
 
 :run_frontend

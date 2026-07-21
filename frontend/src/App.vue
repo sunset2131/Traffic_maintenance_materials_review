@@ -1074,11 +1074,20 @@ function prefersReducedMotion() {
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+function runMotionAnimation(target, keyframes, options) {
+  try {
+    return animate(target, keyframes, options)
+  } catch (error) {
+    console.warn('Motion animation skipped:', error)
+    return null
+  }
+}
+
 function animateMotionItems(root) {
   if (prefersReducedMotion() || !root?.querySelectorAll) return
   const items = Array.from(root.querySelectorAll('[data-motion-item]'))
   if (!items.length) return
-  animate(
+  runMotionAnimation(
     items,
     { opacity: [0, 1], y: [10, 0] },
     { duration: 0.32, delay: stagger(0.045) },
@@ -1276,7 +1285,11 @@ async function flushHandoverIfNeeded() {
 
 onMounted(async () => {
   if (!prefersReducedMotion()) {
-    animate('.motion-enter', { opacity: [0, 1], y: [10, 0] }, { duration: 0.45, delay: stagger(0.08) })
+    runMotionAnimation(
+      '.motion-enter',
+      { opacity: [0, 1], y: [10, 0] },
+      { duration: 0.45, delay: stagger(0.08) },
+    )
   }
   await loadSystems(true)
   await startReviewTasks()

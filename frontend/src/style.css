@@ -69,8 +69,8 @@
   }
 
   .motion-enter {
-    opacity: 0;
-    transform: translateY(10px);
+    opacity: 1;
+    transform: none;
   }
 
   .workspace-transition-shell {

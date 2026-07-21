@@ -189,8 +189,12 @@ watch(
   async (value) => {
     if (!value) return
     await nextTick()
-    animate('.result-panel', { opacity: [0, 1], y: [8, 0] }, { duration: 0.35 })
-    animate('.check-card', { opacity: [0, 1], y: [8, 0] }, { duration: 0.32, delay: stagger(0.04) })
+    try {
+      animate('.result-panel', { opacity: [0, 1], y: [8, 0] }, { duration: 0.35 })
+      animate('.check-card', { opacity: [0, 1], y: [8, 0] }, { duration: 0.32, delay: stagger(0.04) })
+    } catch (error) {
+      console.warn('Result animation skipped:', error)
+    }
   },
 )
 </script>

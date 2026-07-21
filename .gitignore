@@ -37,6 +37,9 @@ coverage/
 *.tsbuildinfo
 *.log
 
+# Portable offline deployment bundle
+localinstall/
+
 # Local AI / agent workspaces
 .agent/
 .agents/
