@@ -4,14 +4,16 @@
 
 流程：
   ZIP 上传 → 解压过滤 → 域识别 → 匹配检查项 →
-  逐项：文档解析 → AI 提取（一阶段） → 规则预判 → AI 决策（二阶段） →
+  信息提取旁路与检查项有限并发：
+    逐项：文档解析 → AI 提取（一阶段） → 规则预判 → AI 决策（二阶段） →
   材料覆盖分析 → 汇总报告
 """
 import json
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from config import BACKEND_DIR, ENTITY_EXTRACTION_ENABLED
+from config import BACKEND_DIR, ENTITY_EXTRACTION_ENABLED, REVIEW_ITEM_CONCURRENCY
 
 from .archive_handler import extract_and_filter
 from .domain_detector import detect_domain
@@ -89,13 +91,6 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     extract_dir = extract_and_filter(zip_bytes)
     logger.info(f"解压完成: {extract_dir}")
 
-    # Entity extraction is deliberately independent from selected review items.
-    # It scans the complete uploaded ZIP and never affects scoring decisions.
-    entity_information = extract_entity_information(
-        extract_dir,
-        enabled=ENTITY_EXTRACTION_ENABLED,
-    )
-
     # 2. 域识别
     domain_info = detect_domain(extract_dir)
     domain = domain_info["domain"]
@@ -120,59 +115,19 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
             len(missing_target_items),
         )
 
-    # 4. 逐检查项处理
-    decisions = []
-    all_docs = []  # 收集全部文档用于材料覆盖分析
-    coverage_docs = []  # 覆盖分析额外扫描文件名/路径，即使正文解析失败也可识别材料存在
-
-    for item in items:
-        rule = item["rule"]
-        check_dir = item["dir"]
-
-        # 预初始化，便于 except 占位时回填（Day4-5 make_decision 实现后此分支不再走到）
-        docs = []
-        extracted = {}
-        prescreen_result = {}
-
-        try:
-            # 4a. 文档解析
-            docs = parse_directory(check_dir["path"])
-            all_docs.extend(docs)
-            coverage_docs.extend(_collect_coverage_docs(check_dir["path"]))
-
-            # 4b. 第一阶段 AI：信息提取（证据驱动，传 synonyms 动态生成字段提示）
-            extracted = extract_fields(rule, docs, synonyms=synonyms)
-
-            # 4c. 规则预判：识别缺失字段
-            prescreen_result = prescreen(rule, extracted)
-            missing = prescreen_result.get("missing_fields", [])
-
-            # 4d. 第二阶段 AI：评分决策
-            # 拼接证据链（所有文档内容摘要）
-            evidence = "\n\n".join(
-                f"--- {d['file_name']} ---\n{d['content']}" for d in docs
-            )
-
-            decision = make_decision(rule, extracted, missing, evidence, synonyms=synonyms)
-            decision["item_name"] = rule.get("name", check_dir["name"])
-            decision.update(select_check_item_time(docs))
-            decisions.append(decision)
-
-        except NotImplementedError as e:
-            logger.warning(f"检查项 '{rule.get('name')}' 模块尚未实现: {e}")
-            # 占位结果，后续模块实现后自动生效
-            # 一阶段提取与规则预判已跑出，回填便于查看（make_decision 实现后此分支不再走到）
-            fallback_decision = {
-                "item_name": rule.get("name", "未知"),
-                "pass": None,
-                "reason": f"模块尚未实现: {e}",
-                "missing_fields": prescreen_result.get("missing_fields", []),
-                "suggestions": [],
-                "fields": extracted,
-                "prescreen": prescreen_result,
-            }
-            fallback_decision.update(select_check_item_time(docs))
-            decisions.append(fallback_decision)
+    # Entity extraction is independent from scoring. Run it alongside check items
+    # so the bypass AI call does not block the review loop.
+    entity_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="review-entity")
+    entity_future = entity_executor.submit(
+        extract_entity_information,
+        extract_dir,
+        ENTITY_EXTRACTION_ENABLED,
+    )
+    try:
+        decisions, all_docs, coverage_docs = _run_check_items(items, synonyms)
+        entity_information = entity_future.result()
+    finally:
+        entity_executor.shutdown(wait=True)
 
     # 5. 材料覆盖分析
     try:
@@ -208,6 +163,87 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     report["extracted_information"] = entity_information
 
     return report
+
+
+def _run_check_items(items: list[dict], synonyms: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    """Review check items with limited concurrency; preserve match order."""
+    if not items:
+        return [], [], []
+
+    workers = max(1, min(REVIEW_ITEM_CONCURRENCY, len(items)))
+    logger.info("检查项并行: workers=%s items=%s", workers, len(items))
+
+    if workers == 1:
+        outcomes = [_review_one_item(item, synonyms) for item in items]
+    else:
+        outcomes = [None] * len(items)
+        errors: list[tuple[int, BaseException]] = []
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review-item") as pool:
+            future_map = {
+                pool.submit(_review_one_item, item, synonyms): index
+                for index, item in enumerate(items)
+            }
+            for future in as_completed(future_map):
+                index = future_map[future]
+                try:
+                    outcomes[index] = future.result()
+                except Exception as exc:
+                    logger.exception(
+                        "检查项失败: %s",
+                        items[index]["rule"].get("name", index),
+                    )
+                    errors.append((index, exc))
+        if errors:
+            errors.sort(key=lambda item: item[0])
+            raise errors[0][1]
+
+    decisions = []
+    all_docs = []
+    coverage_docs = []
+    for decision, docs, item_coverage in outcomes:
+        decisions.append(decision)
+        all_docs.extend(docs)
+        coverage_docs.extend(item_coverage)
+    return decisions, all_docs, coverage_docs
+
+
+def _review_one_item(item: dict, synonyms: dict) -> tuple[dict, list[dict], list[dict]]:
+    """Parse, extract, score one check item. NotImplementedError becomes a placeholder."""
+    rule = item["rule"]
+    check_dir = item["dir"]
+    docs: list[dict] = []
+    extracted: dict = {}
+    prescreen_result: dict = {}
+    coverage_docs: list[dict] = []
+
+    try:
+        docs = parse_directory(check_dir["path"])
+        coverage_docs = _collect_coverage_docs(check_dir["path"])
+        extracted = extract_fields(rule, docs, synonyms=synonyms)
+        prescreen_result = prescreen(rule, extracted)
+        missing = prescreen_result.get("missing_fields", [])
+        evidence = "\n\n".join(
+            f"--- {d['file_name']} ---\n{d['content']}" for d in docs
+        )
+        decision = make_decision(rule, extracted, missing, evidence, synonyms=synonyms)
+        decision["item_name"] = rule.get("name", check_dir["name"])
+        decision.update(select_check_item_time(docs))
+        return decision, docs, coverage_docs
+    except NotImplementedError as e:
+        logger.warning(f"检查项 '{rule.get('name')}' 模块尚未实现: {e}")
+        fallback_decision = {
+            "item_name": rule.get("name", "未知"),
+            "pass": None,
+            "reason": f"模块尚未实现: {e}",
+            "missing_fields": prescreen_result.get("missing_fields", []),
+            "suggestions": [],
+            "fields": extracted,
+            "prescreen": prescreen_result,
+        }
+        fallback_decision.update(select_check_item_time(docs))
+        if not coverage_docs:
+            coverage_docs = _collect_coverage_docs(check_dir["path"])
+        return fallback_decision, docs, coverage_docs
 
 
 def _normalize_target_item_names(target_item_names: list[str] | None) -> list[str]:

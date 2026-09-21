@@ -22,6 +22,7 @@ from config import (
     HANDOVER_PROFILE_AI_MODEL,
     HANDOVER_PROFILE_AI_TIMEOUT,
     HANDOVER_PROFILE_LEASE_SECONDS,
+    openai_chat_extra_body,
 )
 from db.handover_models import SystemInformationProfile
 from db.models import ReviewRun
@@ -489,6 +490,7 @@ def _resolve_with_internal_ai(candidates: list[dict]) -> dict | None:
             ],
             temperature=0,
             response_format={"type": "json_object"},
+            extra_body=openai_chat_extra_body(),
         )
         parsed = json.loads(response.choices[0].message.content or "{}")
         index = parsed.get("index")

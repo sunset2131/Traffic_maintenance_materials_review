@@ -14,16 +14,14 @@ import json
 import logging
 import re
 
-from openai import OpenAI
-
-from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, AI_MAX_RETRIES, MAX_TEXT_LENGTH
+from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH
 from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
 from services.handover_security import scrub_secret
 
-logger = logging.getLogger(__name__)
+from .ai_client import create_chat_completion
 
-_client = None
+logger = logging.getLogger(__name__)
 
 
 # ===== 统一提示词框架 =====
@@ -207,18 +205,6 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
     return "\n\n".join(chunks)
 
 
-def _get_client() -> OpenAI:
-    """OpenAI 客户端懒加载单例：构造时不校验 key，调用时才校验，故懒加载安全。"""
-    global _client
-    if _client is None:
-        _client = OpenAI(
-            api_key=AI_API_KEY,
-            base_url=AI_BASE_URL,
-            timeout=AI_TIMEOUT,
-        )
-    return _client
-
-
 def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = None) -> dict:
     """
     将检查项的全部材料文本发送给 AI，按证据驱动原则提取指定字段信息。
@@ -254,28 +240,19 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
     field_prompt = build_field_prompt(required_fields, synonyms or {})
     user_msg = COMMON_PROMPT + field_prompt + "\n\n【材料内容】\n" + text
 
-    client = _get_client()
     last_raw = ""
     for attempt in range(AI_MAX_RETRIES):
         try:
-            kwargs = {
-                "model": AI_MODEL,
-                "messages": [
+            resp = create_chat_completion(
+                messages=[
                     {
                         "role": "system",
                         "content": "你是交维材料 AI 审核引擎的信息提取模块。严格按用户指令的 JSON 结构返回，只返回 JSON 对象，不要任何解释。",
                     },
                     {"role": "user", "content": user_msg},
                 ],
-                "temperature": 0,
-            }
-            # response_format 部分兼容接口不支持，先尝试带，失败则降级去掉该参数
-            try:
-                resp = client.chat.completions.create(
-                    response_format={"type": "json_object"}, **kwargs
-                )
-            except Exception:
-                resp = client.chat.completions.create(**kwargs)
+                json_object=True,
+            )
             last_raw = resp.choices[0].message.content or ""
         except Exception as e:
             logger.warning(f"AI 调用失败 (attempt {attempt + 1}/{AI_MAX_RETRIES}): {e}")

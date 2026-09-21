@@ -135,8 +135,9 @@ PowerShell 执行策略不影响 npm 时，也可以使用 `npm run dev`。
 | API 代理 | `VITE_API_PROXY_TARGET` | Vite 将 `/api` 请求代理到后端 |
 | 数据存储 | `DATABASE_URL`、`UPLOAD_DIR`、`OUTPUT_DIR` | SQLite、上传文件和输出目录 |
 | 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL` | 双阶段审核使用的 OpenAI 兼容接口 |
+| 思考模式 | `AI_THINKING_TYPE`、`AI_REASONING_EFFORT` | GLM 深度思考开关与推理强度；默认 `enabled` + `low` |
 | 审核限制 | `AI_TIMEOUT`、`AI_MAX_RETRIES`、`MAX_TEXT_LENGTH` | 单次模型请求和输入长度限制 |
-| 审核任务 | `REVIEW_MAX_UPLOAD_BYTES`、`REVIEW_MAX_QUEUED_TASKS`、`DEBUG_REVIEW_ENDPOINTS_ENABLED` | 上传大小、排队上限和同步调试接口开关 |
+| 审核任务 | `REVIEW_MAX_UPLOAD_BYTES`、`REVIEW_MAX_QUEUED_TASKS`、`REVIEW_ITEM_CONCURRENCY`、`DEBUG_REVIEW_ENDPOINTS_ENABLED` | 上传大小、排队上限、一次审核内检查项并发数（默认 3，最大 8）和同步调试接口开关 |
 | 信息提取 | `ENTITY_EXTRACTION_ENABLED` | 控制非关键属性的 AI 补充；程序枚举仍保留 |
 | 审核通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 审核结束后的负责人邮件通知 |
 | 交维发送 | `HANDOVER_DELIVERY_ENABLED`、`HANDOVER_ALLOWED_ORIGINS`、`HANDOVER_ALLOWED_CLIENT_CIDRS` | 真实发送开关和请求边界 |
@@ -193,10 +194,8 @@ SMTP_USE_SSL=true
   -> 安全解压并过滤临时文件
   -> 识别 BM/S 域和系统名称
   -> 按 rules.json 匹配检查项
-  -> 解析 Word、Excel、PDF、TXT
-  -> AI 提取必需字段和证据
-  -> 规则预判缺失字段
-  -> AI 评分并生成扣分项与整改建议
+  -> 信息提取旁路与检查项有限并发
+  -> 逐项：解析材料 → AI 提取必需字段 → 规则预判 → AI 评分
   -> 汇总检查结果、整改清单和材料覆盖率
   -> 保存系统、审核轮次、单项结果和原始 JSON
 ```
@@ -212,7 +211,7 @@ SMTP_USE_SSL=true
   -> 写入报告的 extracted_information
 ```
 
-该旁路与检查项评分相互独立，不合并上一轮结果。AI 最多调用一次；输入超过 8000 个字符或调用失败时，保留程序扫描结果并标记提示。
+该旁路与检查项评分相互独立，不合并上一轮结果，并与检查项审核并行执行。AI 最多调用一次；输入超过 8000 个字符或调用失败时，保留程序扫描结果并标记提示。
 
 ### 未通过项复审
 
@@ -393,7 +392,8 @@ npm.cmd run build
 ## 运行注意事项
 
 - `AI_TIMEOUT` 只限制单次模型调用。一次审核包含多次调用，总耗时可能明显更长。
-- 正式审核采用进程内单 Worker 串行执行，Uvicorn 必须保持 `--workers 1`；多进程或多实例部署不在当前任务队列保证范围内。
+- 正式审核任务队列仍是进程内单 Worker；一次审核内部的检查项可按 `REVIEW_ITEM_CONCURRENCY` 有限并发，信息提取旁路与检查项并行。Uvicorn 必须保持 `--workers 1`；多进程或多实例部署不在当前任务队列保证范围内。
+- 若模型接口不支持 `response_format=json_object`，进程会在首次失败后缓存该结果，后续请求不再携带该参数，避免每次都打两枪。
 - 上传接口只等待文件落盘和任务创建，不等待完整审核；前端通过短轮询获取任务终态。
 - 同步调试审核接口默认关闭，仅可通过 `DEBUG_REVIEW_ENDPOINTS_ENABLED=true` 在本地诊断环境启用。
 - `.doc` 解析依赖 `antiword`；未安装时这类文件会被跳过，其他格式不受影响。

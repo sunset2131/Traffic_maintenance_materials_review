@@ -14,11 +14,10 @@ import re
 from copy import deepcopy
 from urllib.parse import urlsplit, urlunsplit
 
-from openai import OpenAI
-
-from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT
+from config import AI_API_KEY
 from services.handover_security import scrub_secret
 
+from .ai_client import create_chat_completion
 from .doc_parser import parse_directory
 
 logger = logging.getLogger(__name__)
@@ -167,14 +166,12 @@ def _call_ai(text: str) -> dict:
 只提取 hosts、interfaces、accounts 三个数组。每条记录必须包含 source_file 和 evidence，且 evidence 必须是材料原文片段。
 不要创建材料没有出现的实体，不要输出密码、Token、Cookie、私钥或访问密钥。
 格式：{"hosts":[{"hostname":"","ip":"","system":"","source_file":"","evidence":""}],"interfaces":[{"url":"","method":"","name":"","source_file":"","evidence":""}],"accounts":[{"username":"","system":"","host":"","source_file":"","evidence":""}]}"""
-    client = OpenAI(api_key=AI_API_KEY, base_url=AI_BASE_URL, timeout=AI_TIMEOUT)
-    response = client.chat.completions.create(
-        model=AI_MODEL,
+    response = create_chat_completion(
         messages=[
             {"role": "system", "content": prompt},
             {"role": "user", "content": f"【材料】\n{text}"},
         ],
-        temperature=0,
+        json_object=True,
     )
     raw = response.choices[0].message.content or "{}"
     raw = raw.strip()

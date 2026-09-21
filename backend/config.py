@@ -96,6 +96,8 @@ DATABASE_URL, DATABASE_PATH = _database_from_env()
 REVIEW_MAX_UPLOAD_BYTES = _int_from_env("REVIEW_MAX_UPLOAD_BYTES", 200 * 1024 * 1024)
 REVIEW_MAX_QUEUED_TASKS = _int_from_env("REVIEW_MAX_QUEUED_TASKS", 20)
 DEBUG_REVIEW_ENDPOINTS_ENABLED = _bool_from_env("DEBUG_REVIEW_ENDPOINTS_ENABLED", False)
+# 一次审核内检查项并行上限。任务队列仍是全库单 Worker；1 表示检查项串行。
+REVIEW_ITEM_CONCURRENCY = max(1, min(_int_from_env("REVIEW_ITEM_CONCURRENCY", 3), 8))
 
 # --- AI 服务配置（OpenAI 兼容接口）---
 AI_API_KEY = os.environ.get("AI_API_KEY", "")
@@ -104,6 +106,17 @@ AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求超时（秒）
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
 ENTITY_EXTRACTION_ENABLED = _bool_from_env("ENTITY_EXTRACTION_ENABLED", True)
+# GLM-5.3 / GLM-5.3-FLASH 仅支持 max、high、low；GLM-5.3 不能关闭思考。
+AI_THINKING_TYPE = os.environ.get("AI_THINKING_TYPE", "enabled").strip() or "enabled"
+AI_REASONING_EFFORT = os.environ.get("AI_REASONING_EFFORT", "low").strip() or "low"
+
+
+def openai_chat_extra_body() -> dict:
+    """OpenAI 兼容请求体扩展：开启 GLM 思考并以轻度推理运行。"""
+    return {
+        "thinking": {"type": AI_THINKING_TYPE},
+        "reasoning_effort": AI_REASONING_EFFORT,
+    }
 
 # --- 邮件通知配置 ---
 # 真实密钥建议统一放在项目根目录 .env 中；SMTP_* 为第一版标准名。
