@@ -70,6 +70,8 @@ def report_response_headers(filename: str, run_id: int, extension: str) -> dict[
 def review_type_text(value: Any) -> str:
     if value == "recheck":
         return "复审"
+    if value == "force_pass":
+        return "强制确认通过"
     if value == "full":
         return "完整审核"
     return plain_text(value, "未知")

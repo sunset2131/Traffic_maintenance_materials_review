@@ -51,7 +51,7 @@ def send_review_run_notification(db: Session, run_id: int) -> dict:
     if system is None:
         return {"status": "skipped", "reason": "system_not_found", "run_id": run.id}
 
-    if not NOTIFICATION_ENABLED:
+    if not NOTIFICATION_ENABLED and run.review_type != "force_pass":
         return {"status": "skipped", "reason": "notification_disabled", "run_id": run.id}
 
     contacts = get_enabled_contacts(db, run.system_id)
@@ -186,6 +186,8 @@ def _load_merged_report(run: ReviewRun) -> dict:
 
 
 def _build_subject(run: ReviewRun) -> str:
+    if run.review_type == "force_pass":
+        return f"交维材料审核通过（强制确认）：{run.system_name}"
     status_text = _status_text(run.status)
     return f"交维材料审核{status_text}：{run.system_name}"
 
@@ -198,7 +200,7 @@ def _build_html_body(run: ReviewRun, report: dict) -> str:
     return "\n".join([
         "<html><body>",
         f"<h2>{_escape(run.system_name)}交维材料审核通知</h2>",
-        "<p>本次审核已完成，PDF 报告见附件。</p>",
+        _notification_intro(run),
         _summary_table(run, summary),
         _check_results_table(check_results),
         _rectification_table(rectification_items),
@@ -311,8 +313,21 @@ def _pass_text(value: Any) -> str:
     return "未知"
 
 
+def _notification_intro(run: ReviewRun) -> str:
+    if run.review_type == "force_pass":
+        return (
+            "<p>本轮为人工强制确认通过。系统已列为通过，"
+            "检查项结果仍保留上一轮审核内容。PDF 报告见附件。</p>"
+        )
+    return "<p>本次审核已完成，PDF 报告见附件。</p>"
+
+
 def _review_type_text(value: Any) -> str:
-    return "复审" if value == "recheck" else "完整审核"
+    if value == "recheck":
+        return "复审"
+    if value == "force_pass":
+        return "强制确认通过"
+    return "完整审核"
 
 
 def _format_score(value: Any) -> str:

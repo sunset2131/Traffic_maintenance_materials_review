@@ -205,8 +205,17 @@
                 <button
                   v-if="selectedSystem.latest_status === 'failed'"
                   type="button"
+                  class="motion-control h-9 border border-amber-300 bg-amber-50 px-3 text-sm font-semibold text-amber-900 transition hover:bg-amber-100 disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+                  :disabled="reviewSubmitting || forcePassSubmitting || Boolean(activeTaskForSystem(selectedSystem.id))"
+                  @click="beginForcePass"
+                >
+                  强制确认通过
+                </button>
+                <button
+                  v-if="selectedSystem.latest_status === 'failed'"
+                  type="button"
                   class="motion-control h-9 bg-teal-600 px-4 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:bg-slate-300"
-                  :disabled="reviewSubmitting"
+                  :disabled="reviewSubmitting || forcePassSubmitting || Boolean(activeTaskForSystem(selectedSystem.id))"
                   @click="toggleReviewAction('recheck')"
                 >
                   {{ reviewActionMode === 'recheck' ? '收起复审' : '复审未通过项' }}
@@ -214,10 +223,39 @@
                 <button
                   type="button"
                   class="motion-control h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
-                  :disabled="reviewSubmitting"
+                  :disabled="reviewSubmitting || forcePassSubmitting"
                   @click="toggleReviewAction('full')"
                 >
                   {{ reviewActionMode === 'full' ? '收起上传' : '重新完整审核' }}
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="forcePassConfirming"
+              class="mt-4 border border-amber-200 bg-amber-50 px-4 py-3"
+            >
+              <p class="text-sm font-semibold text-amber-950">确认将该系统强制列为通过？</p>
+              <p class="mt-1 text-sm leading-6 text-amber-900">
+                系统状态将变为通过，检查项分数仍保留上一轮结果，并向已启用通知的负责人发送审核邮件。
+              </p>
+              <p v-if="forcePassError" class="mt-2 text-sm text-red-600">{{ forcePassError }}</p>
+              <div class="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  class="motion-control h-9 bg-amber-700 px-4 text-sm font-semibold text-white transition hover:bg-amber-800 disabled:bg-slate-300"
+                  :disabled="forcePassSubmitting"
+                  @click="confirmForcePass"
+                >
+                  {{ forcePassSubmitting ? '确认中...' : '确认通过并通知负责人' }}
+                </button>
+                <button
+                  type="button"
+                  class="motion-control h-9 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:text-slate-400"
+                  :disabled="forcePassSubmitting"
+                  @click="cancelForcePass"
+                >
+                  取消
                 </button>
               </div>
             </div>
@@ -346,6 +384,12 @@
               </div>
               <p v-if="reportDownloadError" class="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 sm:px-5">
                 {{ reportDownloadError }}
+              </p>
+              <p
+                v-if="selectedRun?.review_type === 'force_pass'"
+                class="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900 sm:px-5"
+              >
+                本轮为人工强制确认通过。系统已列为通过，检查项分数仍来自上一轮审核。
               </p>
               <ReviewResult
                 :result="currentReport"
@@ -525,6 +569,7 @@ import {
   fetchSystemContacts,
   fetchSystemRuns,
   fetchSystems,
+  forcePassSystem,
   recheckSystem,
   reviewExistingSystemFull,
   saveSystemAlias,
@@ -558,6 +603,9 @@ const notificationsLoading = ref(false)
 const notificationsError = ref('')
 const errorMessage = ref('')
 const reviewSubmitting = ref(false)
+const forcePassConfirming = ref(false)
+const forcePassSubmitting = ref(false)
+const forcePassError = ref('')
 const systemsLoading = ref(false)
 const runsLoading = ref(false)
 const detailLoading = ref(false)
@@ -708,6 +756,8 @@ async function selectSystem(systemId) {
   if (selectedSystemId.value === systemId) return
   cancelSystemAliasEdit()
   reviewActionMode.value = null
+  forcePassConfirming.value = false
+  forcePassError.value = ''
   selectedSystemId.value = systemId
   await loadRuns(systemId, true)
   await loadSystemContacts(systemId)
@@ -717,11 +767,47 @@ async function openUploadPage() {
   if (!await flushHandoverIfNeeded()) return
   cancelSystemAliasEdit()
   reviewActionMode.value = null
+  forcePassConfirming.value = false
+  forcePassError.value = ''
   activeView.value = 'upload'
 }
 
 function toggleReviewAction(mode) {
+  forcePassConfirming.value = false
+  forcePassError.value = ''
   reviewActionMode.value = reviewActionMode.value === mode ? null : mode
+}
+
+function beginForcePass() {
+  reviewActionMode.value = null
+  forcePassError.value = ''
+  forcePassConfirming.value = true
+}
+
+function cancelForcePass() {
+  if (forcePassSubmitting.value) return
+  forcePassConfirming.value = false
+  forcePassError.value = ''
+}
+
+async function confirmForcePass() {
+  if (!selectedSystemId.value || forcePassSubmitting.value) return
+  forcePassError.value = ''
+  forcePassSubmitting.value = true
+  try {
+    const result = await forcePassSystem(selectedSystemId.value)
+    forcePassConfirming.value = false
+    const data = await fetchSystems()
+    systems.value = data.items || []
+    await loadRuns(selectedSystemId.value, true)
+    if (result?.message) {
+      errorMessage.value = ''
+    }
+  } catch (error) {
+    forcePassError.value = readError(error, '强制确认通过失败，请稍后重试。')
+  } finally {
+    forcePassSubmitting.value = false
+  }
 }
 
 async function refreshSystemsSilently(affectedSystemId = null) {
@@ -1110,6 +1196,7 @@ function statusClass(status) {
 
 function reviewTypeText(type) {
   if (type === 'recheck') return '复审'
+  if (type === 'force_pass') return '强制确认通过'
   return '完整审核'
 }
 

@@ -16,6 +16,7 @@ from .system_service import build_system_key, normalize_system_alias, normalize_
 
 PASS_MESSAGE = "交维材料审核通过"
 FAIL_MESSAGE = "交维材料审核未通过，请复审"
+FORCE_PASS_MESSAGE = "人工强制确认通过"
 
 
 def save_full_review(
@@ -199,6 +200,77 @@ def stage_recheck_review(
     system.domain = run.domain
     system.latest_run_id = run.id
     system.latest_status = status
+    system.latest_score = _to_optional_float(summary.get("average_score"))
+    system.latest_review_at = run.created_at or datetime.utcnow()
+    return run
+
+
+def save_force_pass_review(
+    db: Session,
+    *,
+    system: System,
+    base_run: ReviewRun,
+    merged_report: dict,
+    raw_report: dict,
+) -> tuple[System, ReviewRun]:
+    """Persist a passed override run copied from the latest review, then commit."""
+    try:
+        run = _stage_force_pass_review(
+            db,
+            system=system,
+            base_run=base_run,
+            merged_report=merged_report,
+            raw_report=raw_report,
+        )
+        db.commit()
+        db.refresh(system)
+        db.refresh(run)
+        return system, run
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _stage_force_pass_review(
+    db: Session,
+    *,
+    system: System,
+    base_run: ReviewRun,
+    merged_report: dict,
+    raw_report: dict,
+) -> ReviewRun:
+    summary = merged_report.get("summary") or {}
+    run_no = _next_run_no(db, system.id)
+    run = ReviewRun(
+        system_id=system.id,
+        run_no=run_no,
+        review_type="force_pass",
+        source_file_name=base_run.source_file_name,
+        source_file_size=base_run.source_file_size,
+        status="passed",
+        result_message=FORCE_PASS_MESSAGE,
+        domain=str(merged_report.get("domain") or system.domain),
+        system_name=str(merged_report.get("system_name") or system.system_name),
+        total=_to_int(summary.get("total")),
+        passed=_to_int(summary.get("passed")),
+        failed=_to_int(summary.get("failed")),
+        pass_rate=_to_float(summary.get("pass_rate"), 0),
+        average_score=_to_optional_float(summary.get("average_score")),
+        min_score=_to_optional_float(summary.get("min_score")),
+        max_score=_to_optional_float(summary.get("max_score")),
+        coverage_rate=_to_optional_float(summary.get("coverage_rate")),
+        target_item_names_json=None,
+        merged_report_json=_json_dumps(merged_report),
+        raw_report_json=_json_dumps(raw_report),
+    )
+    db.add(run)
+    db.flush()
+
+    for item in merged_report.get("check_results") or []:
+        db.add(_build_review_item(run=run, system=system, item=item))
+
+    system.latest_run_id = run.id
+    system.latest_status = "passed"
     system.latest_score = _to_optional_float(summary.get("average_score"))
     system.latest_review_at = run.created_at or datetime.utcnow()
     return run

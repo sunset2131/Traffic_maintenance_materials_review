@@ -497,7 +497,11 @@ def _format_datetime(value) -> str:
 
 
 def _review_type_text(value) -> str:
-    return "复审" if value == "recheck" else "完整审核"
+    if value == "recheck":
+        return "复审"
+    if value == "force_pass":
+        return "强制确认通过"
+    return "完整审核"
 
 
 def _status_text(value) -> str:

@@ -251,6 +251,11 @@ def _ensure_system_exists(db: Session, task_type: str, system_id: int | None) ->
         raise ReviewTaskError(404, "REVIEW_SYSTEM_NOT_FOUND", "系统不存在。")
 
 
+def ensure_system_has_no_active_task(db: Session, system_id: int | None) -> None:
+    """Reject when the system already has a queued or running review task."""
+    _ensure_no_system_activity(db, system_id)
+
+
 def _ensure_no_system_activity(db: Session, system_id: int | None) -> None:
     if system_id is None:
         return

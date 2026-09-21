@@ -51,6 +51,10 @@ export function recheckSystem(systemId, file) {
   }).then((response) => response.data)
 }
 
+export function forcePassSystem(systemId) {
+  return api.post(`/systems/${systemId}/force-pass`).then((response) => response.data)
+}
+
 export function fetchSystems() {
   return api.get('/systems').then((response) => response.data)
 }

@@ -7,7 +7,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi import FastAPI, File, UploadFile, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.responses import JSONResponse
@@ -42,7 +42,8 @@ from services.contact_service import (
     list_system_contacts,
     replace_system_contacts,
 )
-from services.notification_service import list_review_run_notifications
+from services.force_pass_service import ForcePassError, force_pass_system
+from services.notification_service import list_review_run_notifications, send_review_run_notification
 from services.review_store import (
     get_review_run_detail,
     get_review_run_raw,
@@ -221,6 +222,34 @@ async def update_system_display_alias(system_id: int, payload: dict):
     if system is None:
         raise HTTPException(status_code=404, detail="系统不存在")
     return system
+
+
+@app.post("/api/systems/{system_id}/force-pass")
+async def force_pass_system_review(system_id: int, request: Request):
+    """Mark the latest failed review as passed and notify enabled contacts."""
+    try:
+        with SessionLocal() as db:
+            result = force_pass_system(db, system_id)
+    except ForcePassError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+    except Exception as e:
+        logger.exception("强制确认通过失败: system_id=%s", system_id)
+        raise HTTPException(status_code=500, detail=f"强制确认通过失败: {str(e)}")
+
+    run_id = result["run"]["id"]
+    dispatcher = getattr(request.app.state, "notification_dispatcher", None)
+    try:
+        if dispatcher is not None:
+            dispatcher.schedule(run_id)
+        else:
+            with SessionLocal() as db:
+                send_review_run_notification(db, run_id)
+        result["notification"] = {"status": "scheduled", "run_id": run_id}
+    except Exception:
+        logger.exception("强制确认通过后通知调度失败: run_id=%s", run_id)
+        result["notification"] = {"status": "schedule_failed", "run_id": run_id}
+        result["message"] = "已强制确认通过，但负责人通知未能发出，请稍后在通知记录中重试。"
+    return result
 
 
 @app.get("/api/systems/{system_id}/contacts")
