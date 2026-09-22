@@ -78,6 +78,79 @@ class ReviewTaskTest(unittest.TestCase):
             self.assertEqual(len(run.system.contacts), 1)
             self.assertEqual(run.system.contacts[0].email, "owner@example.com")
 
+    def test_unknown_name_new_uploads_create_separate_systems(self):
+        first_id = self._create_new_task("first-unknown.zip")
+        second_id = self._create_new_task("second-unknown.zip")
+
+        unknown_pipeline = lambda *_args, **_kwargs: {
+            "system_name": "未知系统",
+            "domain": "未知",
+            "summary": {"total": 1, "passed": 0, "failed": 1, "pass_rate": 0},
+            "check_results": [{"item_name": "材料完整性", "pass": False, "score": 0}],
+        }
+        with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir):
+            self.assertEqual(claim_next_task(self.Session), first_id)
+            run_review_task(self.Session, first_id, pipeline_runner=unknown_pipeline)
+            self.assertEqual(claim_next_task(self.Session), second_id)
+            run_review_task(self.Session, second_id, pipeline_runner=unknown_pipeline)
+
+        with self.Session() as db:
+            systems = db.query(System).order_by(System.id).all()
+            self.assertEqual(len(systems), 2)
+            self.assertNotEqual(systems[0].id, systems[1].id)
+            self.assertNotEqual(systems[0].system_key, systems[1].system_key)
+            self.assertTrue(systems[0].system_name.startswith("未知系统（first-unknown）-"))
+            self.assertTrue(systems[1].system_name.startswith("未知系统（second-unknown）-"))
+            self.assertEqual(systems[0].runs[0].run_no, 1)
+            self.assertEqual(systems[1].runs[0].run_no, 1)
+
+    def test_unknown_name_recheck_stays_on_original_system(self):
+        initial_id = self._create_new_task("unknown-initial.zip")
+        unknown_pipeline = lambda *_args, **_kwargs: {
+            "system_name": "未知系统",
+            "domain": "未知",
+            "summary": {"total": 1, "passed": 0, "failed": 1, "pass_rate": 0},
+            "check_results": [{"item_name": "材料完整性", "pass": False, "score": 0}],
+        }
+        with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir):
+            self.assertEqual(claim_next_task(self.Session), initial_id)
+            run_review_task(self.Session, initial_id, pipeline_runner=unknown_pipeline)
+
+        with self.Session() as db:
+            system = db.query(System).one()
+            base_run_id = system.latest_run_id
+            recheck_path = self._source_file("unknown-recheck.zip")
+            recheck = create_review_task(
+                db,
+                task_type="recheck",
+                system_id=system.id,
+                base_run_id=base_run_id,
+                source_file_name="unknown-recheck.zip",
+                source_file_path=recheck_path,
+                source_file_size=3,
+            )
+            recheck_id = recheck.id
+
+        def passing_recheck(*_args, **_kwargs):
+            return {
+                "system_name": "未知系统",
+                "domain": "未知",
+                "summary": {"total": 1, "passed": 1, "failed": 0, "pass_rate": 100},
+                "check_results": [{"item_name": "材料完整性", "pass": True, "score": 100}],
+            }
+
+        with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir):
+            self.assertEqual(claim_next_task(self.Session), recheck_id)
+            run_review_task(self.Session, recheck_id, pipeline_runner=passing_recheck)
+
+        with self.Session() as db:
+            systems = db.query(System).all()
+            self.assertEqual(len(systems), 1)
+            self.assertEqual(systems[0].id, system.id)
+            self.assertEqual(systems[0].runs[-1].review_type, "recheck")
+            self.assertEqual(systems[0].runs[-1].run_no, 2)
+            self.assertTrue(systems[0].system_name.startswith("未知系统（unknown-initial）-"))
+
     def test_claim_is_fifo_and_never_claims_while_one_is_running(self):
         first_id = self._create_new_task("first.zip")
         second_id = self._create_new_task("second.zip")

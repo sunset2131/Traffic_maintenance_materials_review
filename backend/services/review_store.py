@@ -11,7 +11,13 @@ from sqlalchemy.orm import Session
 from db.models import ReviewItem, ReviewRun, System
 from pipeline.entity_extractor import sanitize_report_extracted_information
 
-from .system_service import build_system_key, normalize_system_alias, normalize_system_name
+from .system_service import (
+    build_anonymous_system_name,
+    build_system_key,
+    is_unknown_system_name,
+    normalize_system_alias,
+    normalize_system_name,
+)
 
 
 PASS_MESSAGE = "交维材料审核通过"
@@ -50,6 +56,13 @@ def stage_full_review(
 ) -> tuple[System, ReviewRun]:
     """Stage a new-system full review without committing the transaction."""
     system_name = str(report.get("system_name") or "未知系统")
+    if is_unknown_system_name(system_name):
+        # A new upload without a detectable name must never reuse the shared
+        # historical "未知系统" identity. Keep the generated name in the
+        # persisted report so the system list and its review history agree.
+        system_name = build_anonymous_system_name(source_file_name)
+        report = dict(report)
+        report["system_name"] = system_name
     domain = str(report.get("domain") or "未知")
     system = _get_or_create_system(
         db=db,
