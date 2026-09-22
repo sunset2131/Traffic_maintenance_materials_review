@@ -633,9 +633,10 @@ const {
   refreshRecent: refreshRecentReviewTasks,
 } = useReviewTasks({ onTaskTerminal: handleReviewTaskTerminal })
 
+const entityInformationEnabled = __ENTITY_INFORMATION_ENABLED__
 const workspaceTabs = [
   { label: '审核报告', value: 'report' },
-  { label: '信息提取', value: 'extracted' },
+  ...(entityInformationEnabled ? [{ label: '信息提取', value: 'extracted' }] : []),
   { label: '整改清单', value: 'rectification' },
   { label: '负责人', value: 'contacts' },
   { label: '通知记录', value: 'notifications' },
@@ -940,6 +941,7 @@ async function selectRun(runId) {
 }
 
 async function selectWorkspaceTab(tab) {
+  if (tab === 'extracted' && !entityInformationEnabled) return
   if (tab === 'handover' && selectedRun.value?.status !== 'passed') return
   if (workspaceTab.value === tab) return
   if (!await flushHandoverIfNeeded()) return
@@ -967,6 +969,9 @@ async function loadRunDetail(runId) {
   try {
     const data = await fetchReviewRun(runId)
     currentReport.value = data.report
+    if (!entityInformationEnabled && workspaceTab.value === 'extracted') {
+      setWorkspaceTab('report')
+    }
     if (workspaceTab.value === 'report' || workspaceTab.value === 'rectification') {
       setWorkspaceTab(data.run?.status === 'failed' ? 'rectification' : 'report')
     }

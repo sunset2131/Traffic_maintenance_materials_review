@@ -21,6 +21,7 @@ from config import (
     OUTPUT_DIR,
     HANDOVER_ALLOWED_ORIGINS,
     HANDOVER_ATTACHMENT_DIR,
+    ENTITY_INFORMATION_ENABLED,
 )
 from db.init_db import init_db
 from db.models import ReviewRun, System
@@ -37,6 +38,8 @@ from services.report_export import (
     report_response_headers,
 )
 from services.xlsx_report import build_review_xlsx
+from services.material_privacy import redact_material_report
+from pipeline.entity_extractor import sanitize_report_extracted_information
 from services.contact_service import (
     ContactValidationError,
     list_system_contacts,
@@ -196,7 +199,10 @@ async def review_archive(file: UploadFile = File(...)):
             detail=f"审核处理失败: {str(e)}",
         )
 
-    return report
+    return redact_material_report(
+        sanitize_report_extracted_information(report),
+        include_entity_information=ENTITY_INFORMATION_ENABLED,
+    )
 
 
 @app.get("/api/systems")
@@ -380,6 +386,10 @@ def _load_review_export(db, run_id: int) -> tuple[ReviewRun, System | None, dict
         raise HTTPException(status_code=500, detail="审核记录 JSON 解析失败")
     if not isinstance(merged_report, dict):
         raise HTTPException(status_code=500, detail="审核记录 JSON 格式异常")
+    merged_report = redact_material_report(
+        sanitize_report_extracted_information(merged_report),
+        include_entity_information=ENTITY_INFORMATION_ENABLED,
+    )
     return run, db.get(System, run.system_id), merged_report
 
 

@@ -106,6 +106,8 @@ AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求超时（秒）
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
 ENTITY_EXTRACTION_ENABLED = _bool_from_env("ENTITY_EXTRACTION_ENABLED", True)
+# Controls both entity extraction and whether the information-extraction view is exposed.
+ENTITY_INFORMATION_ENABLED = _bool_from_env("ENTITY_INFORMATION_ENABLED", False)
 # GLM-5.3 / GLM-5.3-FLASH 仅支持 max、high、low；GLM-5.3 不能关闭思考。
 AI_THINKING_TYPE = os.environ.get("AI_THINKING_TYPE", "enabled").strip() or "enabled"
 AI_REASONING_EFFORT = os.environ.get("AI_REASONING_EFFORT", "low").strip() or "low"

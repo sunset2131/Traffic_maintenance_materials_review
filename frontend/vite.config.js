@@ -13,6 +13,13 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [vue(), tailwindcss()],
+    define: {
+      __ENTITY_INFORMATION_ENABLED__: JSON.stringify(
+        ['1', 'true', 'yes', 'y', 'on'].includes(
+          String(env.ENTITY_INFORMATION_ENABLED || 'false').trim().toLowerCase(),
+        ),
+      ),
+    },
     server: {
       host: env.FRONTEND_HOST || '127.0.0.1',
       port: Number(env.FRONTEND_PORT || 5173),

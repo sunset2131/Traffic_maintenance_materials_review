@@ -8,8 +8,11 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from config import ENTITY_INFORMATION_ENABLED
 from db.models import ReviewItem, ReviewRun, System
 from pipeline.entity_extractor import sanitize_report_extracted_information
+
+from .material_privacy import redact_material_payload, redact_material_report
 
 from .system_service import (
     build_anonymous_system_name,
@@ -158,8 +161,8 @@ def save_recheck_review(
         return {
             "system": system_to_dict(system),
             "run": run_to_dict(run),
-            "report": merged_report,
-            "raw_report": raw_report,
+            "report": _report_for_display(merged_report),
+            "raw_report": _report_for_display(raw_report),
         }
     except Exception:
         db.rollback()
@@ -176,6 +179,8 @@ def stage_recheck_review(
     source_file_size: int | None = None,
 ) -> ReviewRun:
     """Stage a merged recheck result without committing."""
+    merged_report = _report_for_storage(merged_report)
+    raw_report = _report_for_storage(raw_report)
     summary = merged_report.get("summary") or {}
     status = _status_from_summary(summary)
     result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
@@ -252,6 +257,8 @@ def _stage_force_pass_review(
     merged_report: dict,
     raw_report: dict,
 ) -> ReviewRun:
+    merged_report = _report_for_storage(merged_report)
+    raw_report = _report_for_storage(raw_report)
     summary = merged_report.get("summary") or {}
     run_no = _next_run_no(db, system.id)
     run = ReviewRun(
@@ -397,11 +404,11 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
         .order_by(ReviewItem.id.asc())
     ).scalars().all()
 
-    report = sanitize_report_extracted_information(_loads_json(run.merged_report_json) or {})
+    report = _report_for_display(_loads_json(run.merged_report_json) or {})
     return {
         "run": run_to_dict(run),
         "report": report,
-        "items": [item_to_dict(item) for item in items],
+        "items": [redact_material_payload(item_to_dict(item)) for item in items],
     }
 
 
@@ -413,9 +420,17 @@ def get_review_run_raw(db: Session, run_id: int) -> dict | None:
     return {
         "run_id": run.id,
         "review_type": run.review_type,
-        "raw_report": _loads_json(run.raw_report_json) or {},
-        "merged_report": sanitize_report_extracted_information(_loads_json(run.merged_report_json) or {}),
+        "raw_report": _report_for_display(_loads_json(run.raw_report_json) or {}),
+        "merged_report": _report_for_display(_loads_json(run.merged_report_json) or {}),
     }
+
+
+def _report_for_display(report: dict) -> dict:
+    sanitized = sanitize_report_extracted_information(report)
+    return redact_material_report(
+        sanitized,
+        include_entity_information=ENTITY_INFORMATION_ENABLED,
+    )
 
 
 def item_to_dict(item: ReviewItem) -> dict:
@@ -478,6 +493,7 @@ def _stage_full_review_to_system(
     source_file_size: int | None,
     update_system_identity: bool,
 ) -> ReviewRun:
+    report = _report_for_storage(report)
     system_name = str(report.get("system_name") or system.system_name or "未知系统")
     domain = str(report.get("domain") or system.domain or "未知")
     summary = report.get("summary") or {}
@@ -530,8 +546,16 @@ def _full_review_result(system: System, run: ReviewRun, report: dict) -> dict:
     return {
         "system": system_to_dict(system),
         "run": run_to_dict(run),
-        "report": report,
+        "report": _report_for_display(report),
     }
+
+
+def _report_for_storage(report: dict) -> dict:
+    sanitized = sanitize_report_extracted_information(report or {})
+    return redact_material_report(
+        sanitized,
+        include_entity_information=ENTITY_INFORMATION_ENABLED,
+    )
 
 
 def _build_review_item(run: ReviewRun, system: System, item: dict) -> ReviewItem:

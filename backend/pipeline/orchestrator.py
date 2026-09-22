@@ -13,7 +13,12 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from config import BACKEND_DIR, ENTITY_EXTRACTION_ENABLED, REVIEW_ITEM_CONCURRENCY
+from config import (
+    BACKEND_DIR,
+    ENTITY_EXTRACTION_ENABLED,
+    ENTITY_INFORMATION_ENABLED,
+    REVIEW_ITEM_CONCURRENCY,
+)
 
 from .archive_handler import extract_and_filter
 from .domain_detector import detect_domain
@@ -115,19 +120,23 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
             len(missing_target_items),
         )
 
-    # Entity extraction is independent from scoring. Run it alongside check items
-    # so the bypass AI call does not block the review loop.
-    entity_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="review-entity")
-    entity_future = entity_executor.submit(
-        extract_entity_information,
-        extract_dir,
-        ENTITY_EXTRACTION_ENABLED,
-    )
+    # Entity extraction is independent from scoring. When enabled, run it
+    # alongside check items so its AI call does not block the review loop.
+    entity_executor = None
+    entity_future = None
+    if ENTITY_INFORMATION_ENABLED:
+        entity_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="review-entity")
+        entity_future = entity_executor.submit(
+            extract_entity_information,
+            extract_dir,
+            ENTITY_EXTRACTION_ENABLED,
+        )
     try:
         decisions, all_docs, coverage_docs = _run_check_items(items, synonyms)
-        entity_information = entity_future.result()
+        entity_information = entity_future.result() if entity_future else None
     finally:
-        entity_executor.shutdown(wait=True)
+        if entity_executor is not None:
+            entity_executor.shutdown(wait=True)
 
     # 5. 材料覆盖分析
     try:
@@ -160,7 +169,8 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
         target_item_names=normalized_targets,
         missing_target_items=missing_target_items,
     )
-    report["extracted_information"] = entity_information
+    if entity_information is not None:
+        report["extracted_information"] = entity_information
 
     return report
 

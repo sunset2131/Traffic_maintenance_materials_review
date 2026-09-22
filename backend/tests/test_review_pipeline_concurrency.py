@@ -60,6 +60,9 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
         }
         defaults.update(patches)
         started = []
+        entity_gate = patch.object(orchestrator, "ENTITY_INFORMATION_ENABLED", True)
+        entity_gate.start()
+        started.append(entity_gate)
         for name, value in defaults.items():
             if callable(value) and not isinstance(value, (dict, list)):
                 started.append(patch.object(orchestrator, name, side_effect=value).start())
@@ -92,7 +95,10 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
                 "suggestions": [],
             }
 
+        entity_gate = patch.object(orchestrator, "ENTITY_INFORMATION_ENABLED", True)
+        entity_gate.start()
         started = [
+            entity_gate,
             patch.object(orchestrator, "extract_and_filter", return_value="/tmp/extract").start(),
             patch.object(
                 orchestrator,
