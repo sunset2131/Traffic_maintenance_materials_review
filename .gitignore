@@ -7,6 +7,12 @@ uploads/
 outputs/
 data/
 test_*.zip
+extracted/
+
+# 临时文档抽取脚本
+extract_all.py
+extract_files.py
+analyze_hits.py
 
 # Python 缓存、环境与构建产物
 __pycache__/
@@ -62,3 +68,5 @@ desktop.ini
 # 临时文件
 *.tmp
 *.temp
+
+skills-lock.json
