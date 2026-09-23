@@ -209,7 +209,7 @@
                   :disabled="reviewSubmitting || forcePassSubmitting || Boolean(activeTaskForSystem(selectedSystem.id))"
                   @click="beginForcePass"
                 >
-                  强制确认通过
+                  人工确认通过
                 </button>
                 <button
                   v-if="selectedSystem.latest_status === 'failed'"
@@ -235,7 +235,7 @@
               v-if="forcePassConfirming"
               class="mt-4 border border-amber-200 bg-amber-50 px-4 py-3"
             >
-              <p class="text-sm font-semibold text-amber-950">确认将该系统强制列为通过？</p>
+              <p class="text-sm font-semibold text-amber-950">确认将该系统人工确认为通过？</p>
               <p class="mt-1 text-sm leading-6 text-amber-900">
                 系统状态将变为通过，检查项分数仍保留上一轮结果，并向已启用通知的负责人发送审核邮件。
               </p>
@@ -389,7 +389,7 @@
                 v-if="selectedRun?.review_type === 'force_pass'"
                 class="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900 sm:px-5"
               >
-                本轮为人工强制确认通过。系统已列为通过，检查项分数仍来自上一轮审核。
+                本轮为人工确认通过。系统已列为通过，检查项分数仍来自上一轮审核。
               </p>
               <ReviewResult
                 :result="currentReport"
@@ -805,7 +805,7 @@ async function confirmForcePass() {
       errorMessage.value = ''
     }
   } catch (error) {
-    forcePassError.value = readError(error, '强制确认通过失败，请稍后重试。')
+    forcePassError.value = readError(error, '人工确认通过失败，请稍后重试。')
   } finally {
     forcePassSubmitting.value = false
   }
@@ -1201,7 +1201,7 @@ function statusClass(status) {
 
 function reviewTypeText(type) {
   if (type === 'recheck') return '复审'
-  if (type === 'force_pass') return '强制确认通过'
+  if (type === 'force_pass') return '人工确认通过'
   return '完整审核'
 }
 

@@ -30,13 +30,13 @@ def force_pass_system(db: Session, system_id: int) -> dict:
         raise ForcePassError(exc.status_code, exc.message) from exc
 
     if system.latest_run_id is None:
-        raise ForcePassError(400, "该系统暂无审核记录，无法强制确认通过")
+        raise ForcePassError(400, "该系统暂无审核记录，无法人工确认通过")
 
     base_run = db.get(ReviewRun, system.latest_run_id)
     if base_run is None or base_run.system_id != system.id:
         raise ForcePassError(400, "最新审核记录不存在")
     if base_run.status == "passed":
-        raise ForcePassError(400, "该系统最新审核已通过，无需强制确认")
+        raise ForcePassError(400, "该系统最新审核已通过，无需人工确认通过")
 
     merged_report = _load_report(base_run.merged_report_json)
     raw_report = _load_report(base_run.raw_report_json) or copy.deepcopy(merged_report)
@@ -62,7 +62,7 @@ def force_pass_system(db: Session, system_id: int) -> dict:
             "result_message": run.result_message,
         },
         "report": merged_report,
-        "message": "已强制确认通过，将向已启用通知的负责人发送结果邮件。",
+        "message": "已人工确认通过，将向已启用通知的负责人发送结果邮件。",
     }
 
 

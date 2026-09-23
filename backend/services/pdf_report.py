@@ -500,7 +500,7 @@ def _review_type_text(value) -> str:
     if value == "recheck":
         return "复审"
     if value == "force_pass":
-        return "强制确认通过"
+        return "人工确认通过"
     return "完整审核"
 
 

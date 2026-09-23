@@ -31,7 +31,7 @@
 
     <details v-if="terminalTasks.length" class="mt-3">
       <summary class="cursor-pointer text-xs font-semibold text-slate-600">最近完成 {{ terminalTasks.length }} 条</summary>
-      <div class="mt-2 divide-y divide-slate-100 border border-slate-200">
+      <div class="mt-2 max-h-[220px] divide-y divide-slate-100 overflow-y-auto border border-slate-200">
         <div v-for="task in terminalTasks" :key="task.id" class="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">

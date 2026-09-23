@@ -239,8 +239,8 @@ async def force_pass_system_review(system_id: int, request: Request):
     except ForcePassError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
     except Exception as e:
-        logger.exception("强制确认通过失败: system_id=%s", system_id)
-        raise HTTPException(status_code=500, detail=f"强制确认通过失败: {str(e)}")
+        logger.exception("人工确认通过失败: system_id=%s", system_id)
+        raise HTTPException(status_code=500, detail=f"人工确认通过失败: {str(e)}")
 
     run_id = result["run"]["id"]
     dispatcher = getattr(request.app.state, "notification_dispatcher", None)
@@ -252,9 +252,9 @@ async def force_pass_system_review(system_id: int, request: Request):
                 send_review_run_notification(db, run_id)
         result["notification"] = {"status": "scheduled", "run_id": run_id}
     except Exception:
-        logger.exception("强制确认通过后通知调度失败: run_id=%s", run_id)
+        logger.exception("人工确认通过后通知调度失败: run_id=%s", run_id)
         result["notification"] = {"status": "schedule_failed", "run_id": run_id}
-        result["message"] = "已强制确认通过，但负责人通知未能发出，请稍后在通知记录中重试。"
+        result["message"] = "已人工确认通过，但负责人通知未能发出，请稍后在通知记录中重试。"
     return result
 
 

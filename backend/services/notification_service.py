@@ -187,7 +187,7 @@ def _load_merged_report(run: ReviewRun) -> dict:
 
 def _build_subject(run: ReviewRun) -> str:
     if run.review_type == "force_pass":
-        return f"交维材料审核通过（强制确认）：{run.system_name}"
+        return f"交维材料审核通过（人工确认）：{run.system_name}"
     status_text = _status_text(run.status)
     return f"交维材料审核{status_text}：{run.system_name}"
 
@@ -316,7 +316,7 @@ def _pass_text(value: Any) -> str:
 def _notification_intro(run: ReviewRun) -> str:
     if run.review_type == "force_pass":
         return (
-            "<p>本轮为人工强制确认通过。系统已列为通过，"
+            "<p>本轮为人工确认通过。系统已列为通过，"
             "检查项结果仍保留上一轮审核内容。PDF 报告见附件。</p>"
         )
     return "<p>本次审核已完成，PDF 报告见附件。</p>"
@@ -326,7 +326,7 @@ def _review_type_text(value: Any) -> str:
     if value == "recheck":
         return "复审"
     if value == "force_pass":
-        return "强制确认通过"
+        return "人工确认通过"
     return "完整审核"
 
 

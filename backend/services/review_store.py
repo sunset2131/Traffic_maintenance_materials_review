@@ -25,7 +25,7 @@ from .system_service import (
 
 PASS_MESSAGE = "交维材料审核通过"
 FAIL_MESSAGE = "交维材料审核未通过，请复审"
-FORCE_PASS_MESSAGE = "人工强制确认通过"
+FORCE_PASS_MESSAGE = "人工确认通过"
 
 
 def save_full_review(

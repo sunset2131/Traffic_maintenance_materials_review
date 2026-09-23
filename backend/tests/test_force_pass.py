@@ -90,7 +90,7 @@ class ForcePassServiceTest(unittest.TestCase):
             self.assertEqual(summary["status"], "sent")
             send_email.assert_called_once()
             subject = send_email.call_args.kwargs["subject"]
-            self.assertIn("强制确认", subject)
+            self.assertIn("人工确认", subject)
 
     def _system_with_failed_run(self, db, status="failed") -> int:
         system = System(
