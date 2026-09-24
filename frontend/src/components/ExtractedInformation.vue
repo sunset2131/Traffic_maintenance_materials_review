@@ -41,6 +41,7 @@
 
 <script setup>
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, Teleport, watch } from 'vue'
+import { ChevronDown } from 'lucide-vue-next'
 
 const props = defineProps({
   result: { type: Object, default: null },
@@ -101,27 +102,21 @@ const hostColumns = [
   { key: 'ips', label: 'IP' },
   { key: 'hostnames', label: '主机名' },
   { key: 'system', label: '系统' },
-  { key: 'extraction_method_labels', label: '识别方式' },
-  { key: 'sources', label: '来源' },
-  { key: 'evidence', label: '证据' },
+  { key: 'details', label: '详情' },
 ]
 const interfaceColumns = [
   { key: 'url', label: 'URL' },
   { key: 'method', label: '方法' },
   { key: 'name', label: '名称' },
   { key: 'host_label', label: '关联主机' },
-  { key: 'association_method', label: '关联方式' },
-  { key: 'sources', label: '来源' },
-  { key: 'evidence', label: '证据' },
+  { key: 'details', label: '详情' },
 ]
 const accountColumns = [
   { key: 'username', label: '用户名' },
   { key: 'system', label: '系统' },
   { key: 'host', label: '主机' },
   { key: 'host_label', label: '关联主机' },
-  { key: 'association_method', label: '关联方式' },
-  { key: 'sources', label: '来源' },
-  { key: 'evidence', label: '证据' },
+  { key: 'details', label: '详情' },
 ]
 
 const TruncatedPopoverText = defineComponent({
@@ -319,29 +314,96 @@ const EntityTable = defineComponent({
     rows: { type: Array, default: () => [] },
   },
   setup(tableProps) {
+    const expandedRows = ref(new Set())
     const display = (value) => {
       if (Array.isArray(value)) return value.join('、') || '未提供'
       return String(value || '').trim() || '未提供'
     }
+    const detailFields = (row) => {
+      if (tableProps.title === '主机') return [
+        ['操作系统', row.os], ['环境', row.environment], ['端口', row.ports],
+        ['服务', row.services], ['识别方式', row.extraction_method_labels],
+      ]
+      if (tableProps.title === '接口&URL') return [
+        ['参数', row.parameters], ['用途', row.purpose], ['提供方', row.provider],
+        ['调用方', row.consumer], ['关联方式', row.association_method],
+      ]
+      return [
+        ['角色', row.role], ['权限', row.permissions], ['用途', row.purpose],
+        ['关联方式', row.association_method],
+      ]
+    }
+    const renderDetails = (row) => {
+      const fields = detailFields(row).filter(([, value]) => hasValue(value))
+      const sourceEvidence = Array.isArray(row.source_evidence) ? row.source_evidence : []
+      const sources = sourceEvidence.length
+        ? sourceEvidence.map((entry, index) => h('div', {
+            class: 'border-t border-slate-100 py-2 first:border-0',
+            key: `${entry.source_file}-${index}`,
+          }, [
+            h('p', { class: 'text-xs font-semibold text-slate-700' }, [
+              entry.source_file || '未知来源',
+              entry.location && Object.keys(entry.location).length
+                ? ` · ${Object.entries(entry.location).map(([key, value]) => `${locationLabel(key)} ${value}`).join(' · ')}`
+                : '',
+            ].join('')),
+            entry.evidence ? h('p', { class: 'mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-600' }, entry.evidence) : null,
+            h('p', { class: 'mt-1 text-[11px] text-slate-500' }, `${methodLabel(entry.extraction_method)} · 置信度${confidenceLabel(entry.confidence)}`),
+          ]))
+        : [
+            ...(row.sources || []).map((source, index) => h('p', { class: 'text-xs text-slate-600', key: `source-${index}` }, `来源：${source}`)),
+            ...(row.evidence || []).map((evidence, index) => h('p', { class: 'whitespace-pre-wrap break-words text-xs leading-5 text-slate-600', key: `evidence-${index}` }, `证据：${evidence}`)),
+          ]
+      const conflicts = Array.isArray(row.conflicts) ? row.conflicts : []
+      return h('div', { class: 'space-y-3 border-t border-slate-200 py-3' }, [
+        fields.length ? h('dl', { class: 'grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3' }, fields.map(([label, value]) => h('div', { key: label }, [
+            h('dt', { class: 'text-[11px] font-medium text-slate-500' }, label),
+            h('dd', { class: 'mt-0.5 break-words text-xs text-slate-800' }, display(value)),
+        ]))) : null,
+        h('div', { class: 'border-t border-slate-200 pt-2' }, [
+            h('p', { class: 'mb-1 text-xs font-semibold text-slate-700' }, '来源与证据'),
+            ...sources,
+        ]),
+        conflicts.length ? h('div', { class: 'border-t border-amber-200 pt-2' }, [
+            h('p', { class: 'text-xs font-semibold text-amber-800' }, '属性冲突'),
+            ...conflicts.map((conflict, index) => h('p', { class: 'mt-1 text-xs leading-5 text-amber-900', key: `${conflict.field}-${index}` }, `${attributeLabel(conflict.field)}：${display(conflict.values)}（${display(conflict.sources)}）`)),
+        ]) : null,
+      ])
+    }
     const renderCell = (row, column) => {
-      const isPopoverColumn = column.key === 'sources' || column.key === 'evidence'
       return h(
         'td',
         { class: 'max-w-[340px] break-words px-3 py-2.5 text-slate-700', key: column.key },
-        isPopoverColumn
-          ? h(TruncatedPopoverText, {
-              value: row[column.key],
-              type: column.key === 'sources' ? 'source' : 'evidence',
-            })
+        column.key === 'details'
+          ? h('button', {
+              type: 'button',
+              class: 'inline-flex h-8 items-center gap-1 border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50',
+              title: expandedRows.value.has(row.id) ? '收起详情' : '查看提取详情',
+              'aria-expanded': expandedRows.value.has(row.id),
+              onClick: () => {
+                const next = new Set(expandedRows.value)
+                if (next.has(row.id)) next.delete(row.id)
+                else next.add(row.id)
+                expandedRows.value = next
+              },
+            }, [h(ChevronDown, { class: ['h-3.5 w-3.5 transition-transform', expandedRows.value.has(row.id) && 'rotate-180'] }), '详情'])
           : display(row[column.key]),
       )
     }
-    const renderRow = (row) => h(
-      'tr',
-      { class: 'border-b border-slate-100 align-top last:border-0', key: row.id },
-      tableProps.columns.map((column) => renderCell(row, column)),
-    )
-    const renderTable = () => h('table', { class: 'min-w-[760px] w-full border-collapse text-left text-sm' }, [
+    const renderRow = (row) => {
+      const rows = [h(
+        'tr',
+        { class: 'border-b border-slate-100 align-top last:border-0', key: row.id },
+        tableProps.columns.map((column) => renderCell(row, column)),
+      )]
+      if (expandedRows.value.has(row.id)) {
+        rows.push(h('tr', { class: 'border-b border-slate-200 bg-slate-50', key: `${row.id}-details` }, [
+          h('td', { class: 'px-3 py-1', colspan: tableProps.columns.length }, renderDetails(row)),
+        ]))
+      }
+      return rows
+    }
+    const renderTable = () => h('table', { class: 'min-w-[680px] w-full border-collapse text-left text-sm' }, [
       h('thead', { class: 'bg-slate-50 text-xs font-semibold text-slate-500' }, [
         h('tr', {}, tableProps.columns.map((column) => h(
           'th',
@@ -349,7 +411,7 @@ const EntityTable = defineComponent({
           column.label,
         ))),
       ]),
-      h('tbody', {}, tableProps.rows.map(renderRow)),
+      h('tbody', {}, tableProps.rows.flatMap(renderRow)),
     ])
     return () => h('section', { class: 'border-t border-slate-200 pt-4' }, [
       h('div', { class: 'mb-2 flex items-center justify-between gap-3' }, [
@@ -369,6 +431,29 @@ function statusText(status) {
   if (status === 'failed') return '提取失败'
   if (status === 'empty') return '无可读文本'
   return '未知状态'
+}
+
+function hasValue(value) {
+  return Array.isArray(value) ? value.length > 0 : String(value ?? '').trim() !== ''
+}
+
+function locationLabel(key) {
+  return { sheet: '工作表', page: '页', row: '行', column: '列', line: '行', paragraph: '段落', table: '表格', section: '节', part: '位置' }[key] || key
+}
+
+function methodLabel(value) {
+  return extractionMethodLabels[value] || value || '规则扫描'
+}
+
+function confidenceLabel(value) {
+  return { high: '高', medium: '中', low: '低' }[value] || '中'
+}
+
+function attributeLabel(value) {
+  return {
+    system: '系统', os: '操作系统', environment: '环境', name: '名称',
+    purpose: '用途', provider: '提供方', consumer: '调用方', role: '角色',
+  }[value] || value || '属性'
 }
 
 function statusClass(status) {

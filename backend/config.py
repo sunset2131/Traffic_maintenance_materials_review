@@ -98,6 +98,10 @@ REVIEW_MAX_QUEUED_TASKS = _int_from_env("REVIEW_MAX_QUEUED_TASKS", 20)
 DEBUG_REVIEW_ENDPOINTS_ENABLED = _bool_from_env("DEBUG_REVIEW_ENDPOINTS_ENABLED", False)
 # 一次审核内检查项并行上限。任务队列仍是全库单 Worker；1 表示检查项串行。
 REVIEW_ITEM_CONCURRENCY = max(1, min(_int_from_env("REVIEW_ITEM_CONCURRENCY", 3), 8))
+# Entity extraction runs a bounded number of independent material chunks in parallel.
+ENTITY_EXTRACTION_CONCURRENCY = max(1, min(_int_from_env("ENTITY_EXTRACTION_CONCURRENCY", 4), 8))
+ENTITY_EXTRACTION_CHUNK_SIZE = max(500, min(_int_from_env("ENTITY_EXTRACTION_CHUNK_SIZE", 6000), 20000))
+ENTITY_EXTRACTION_MAX_CHUNKS = max(1, min(_int_from_env("ENTITY_EXTRACTION_MAX_CHUNKS", 200), 1000))
 
 # --- AI 服务配置（OpenAI 兼容接口）---
 AI_API_KEY = os.environ.get("AI_API_KEY", "")

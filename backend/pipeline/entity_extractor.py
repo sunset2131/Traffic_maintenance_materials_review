@@ -1,8 +1,4 @@
-"""Small, isolated entity extraction branch for review reports.
-
-The branch is deliberately conservative: regular expressions scan every parsed
-file, while a single optional AI request only fills non-critical attributes.
-"""
+"""Isolated entity extraction branch with full-text rules and chunked AI enrichment."""
 from __future__ import annotations
 
 import hashlib
@@ -11,18 +7,24 @@ import json
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 
-from config import AI_API_KEY
+from config import (
+    AI_API_KEY,
+    AI_MAX_RETRIES,
+    ENTITY_EXTRACTION_CHUNK_SIZE,
+    ENTITY_EXTRACTION_CONCURRENCY,
+    ENTITY_EXTRACTION_MAX_CHUNKS,
+)
 from services.handover_security import scrub_secret
 
 from .ai_client import create_chat_completion
-from .doc_parser import parse_directory
+from .doc_parser import parse_directory, parse_structured_directory
 
 logger = logging.getLogger(__name__)
 
-ENTITY_INPUT_LIMIT = 8000
 SUPPORTED_SUFFIXES = {".docx", ".doc", ".xlsx", ".xls", ".pdf", ".txt"}
 METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
 METHOD_RE = re.compile(r"\b(" + "|".join(METHODS) + r")\b", re.IGNORECASE)
@@ -49,7 +51,28 @@ ACCOUNT_RE = re.compile(
     r"(?:用户名|账号|账户|user(?:name)?)\s*[:：=]\s*([A-Za-z0-9_.@-]{2,64})",
     re.IGNORECASE,
 )
+PERSONNEL_CONTEXT_RE = re.compile(
+    r"(?:维护人员|维护工程师|维护人|联系人|负责人|开发人员|开发工程师|使用人|经办人|责任人|值班人员|所属厂商|厂商人员)",
+    re.IGNORECASE,
+)
+PORT_RE = re.compile(r"(?:端口|port|listen|监听)\s*[:：=]?\s*(\d{1,5})", re.IGNORECASE)
+ATTRIBUTE_LABELS = (
+    "操作系统", "permissions", "permission", "environment", "consumer", "provider",
+    "parameters", "parameter", "services", "service", "purpose", "角色", "权限",
+    "环境", "系统", "服务", "用途", "参数", "提供方", "调用方", "role", "system", "os",
+)
+ATTRIBUTE_LABEL_PATTERN = "|".join(re.escape(label) for label in ATTRIBUTE_LABELS)
+FIELD_RE = re.compile(
+    rf"(?P<label>{ATTRIBUTE_LABEL_PATTERN})\s*[:：=]\s*(?P<value>.*?)(?=(?:\s+[\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9_ /-]{{0,15}}\s*[:：=])|[,，;；\t]|$)",
+    re.IGNORECASE,
+)
 PLACEHOLDER_VALUES = {"", "-", "--", "n/a", "na", "null", "none", "未知", "无", "待填写", "tbd", "xxx"}
+ENTITY_SECRET_PATTERNS = (
+    re.compile(r"(?i)\bidentified\s+by\s+(?:password\s*)?['\"]?[^\s,;)'\"]{4,}['\"]?"),
+    re.compile(r"(?i)\b(?:password|passwd|pwd)\s+(?:is|为|是)\s*['\"]?[^\s,;)'\"]{4,}['\"]?"),
+    re.compile(r"密码\s*(?:是|为)\s*[:：]?\s*[^\s,;；，。)'\"]{4,}"),
+    re.compile(r"(?is)<(?:password|passwd|pwd|token|secret|sign|apikey|accesskey)\b[^>]*>.*?</(?:password|passwd|pwd|token|secret|sign|apikey|accesskey)\s*>"),
+)
 ARTIFACT_SUFFIXES = (
     ".conf", ".out", ".log", ".sh", ".service", ".jar", ".war",
     ".class", ".gz", ".tar", ".txt", ".xml", ".properties", ".yml",
@@ -64,39 +87,87 @@ def extract_entity_information(root_dir: str, enabled: bool = True) -> dict:
     partial = False
     try:
         docs = parse_directory(root_dir)
+        blocks = parse_structured_directory(root_dir)
         candidate_files = _candidate_files(root_dir)
         if not candidate_files:
             result["status"] = "empty"
             return result
-        if not docs:
-            result["status"] = "failed"
-            result["warnings"].append("所有可读取文件均解析失败。")
+        parse_errors = [block for block in blocks if block.get("parse_error")]
+        if parse_errors:
+            partial = True
+            result["warnings"].extend(
+                f"文件 {block.get('path') or block.get('file_name')} 结构化解析失败。"
+                for block in parse_errors
+            )
+
+        usable_blocks = [block for block in blocks if block.get("content")]
+        parsed_paths = {
+            str(doc.get("path") or doc.get("file_name") or "").replace("\\", "/")
+            for doc in docs
+        }
+        structured_paths = {
+            str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
+            for block in blocks
+        }
+        failed_paths = sorted(candidate_files - parsed_paths - structured_paths)
+        if failed_paths:
+            result["warnings"].extend(f"文件 {path} 未能提取可读文本。" for path in failed_paths)
+            partial = True
+        if not docs and not usable_blocks:
+            result["status"] = "failed" if parse_errors else "empty"
+            if not result["warnings"]:
+                result["warnings"].append("没有可读取的材料文本。")
             return result
 
-        parsed_paths = {str(doc.get("path") or doc.get("file_name") or "") for doc in docs}
-        if len(parsed_paths) < len(candidate_files):
-            result["warnings"].append("部分文件解析失败，实体结果可能不完整。")
-            partial = True
-
         accumulator = _Accumulator()
+        location_blocks = _source_blocks(usable_blocks)
+        docs_by_path = {
+            str(doc.get("path") or doc.get("file_name") or "").replace("\\", "/"): doc
+            for doc in docs
+        }
         for doc in sorted(docs, key=lambda item: str(item.get("path") or item.get("file_name") or "")):
-            accumulator.scan_document(doc)
+            accumulator.scan_document(doc, location_blocks)
+        structured_only_paths = sorted({
+            str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
+            for block in usable_blocks
+            if str(block.get("path") or block.get("file_name") or "").replace("\\", "/") not in docs_by_path
+        })
+        for path in structured_only_paths:
+            content = "\n".join(
+                str(block.get("content") or "")
+                for block in usable_blocks
+                if str(block.get("path") or block.get("file_name") or "").replace("\\", "/") == path
+            )
+            accumulator.scan_document({"path": path, "file_name": os.path.basename(path), "content": content}, location_blocks)
+        for block in usable_blocks:
+            path = str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
+            if path not in docs_by_path or block.get("source_location", {}).get("part") not in {"header", "footer", "text_box"}:
+                continue
+            flat_content = str(docs_by_path[path].get("content") or "")
+            block_content = str(block.get("content") or "")
+            if block_content and not _text_contains(flat_content, block_content):
+                accumulator.scan_document({"path": path, "file_name": os.path.basename(path), "content": block_content}, location_blocks)
 
-        ai_input, was_truncated, input_warnings = _build_ai_input(docs)
+        ai_chunks, input_warnings, chunks_truncated = _build_ai_chunks(usable_blocks)
         result["warnings"].extend(input_warnings)
-        if was_truncated:
-            result["warnings"].append("AI 输入超过 8000 个字符，非核心字段可能漏提。")
+        if chunks_truncated:
             partial = True
 
-        if enabled and ai_input and AI_API_KEY:
+        if enabled and ai_chunks and AI_API_KEY:
             result["ai_called"] = True
-            try:
-                ai_payload = _call_ai(ai_input)
-                accumulator.merge_ai(ai_payload, _known_sources(docs))
-            except Exception as exc:  # the branch must never break scoring
-                logger.warning("实体提取 AI 调用失败: %s", exc)
-                result["warnings"].append("实体提取 AI 调用失败，已保留程序扫描结果。")
-                partial = True
+            ai_results = _extract_ai_chunks(ai_chunks)
+            for chunk, payload, error in ai_results:
+                if error:
+                    block_refs = [
+                        f"{block.get('path') or block.get('file_name')}#{block.get('block_id') or index + 1}"
+                        for index, block in enumerate(chunk.get("blocks", []))
+                    ]
+                    block_label = "、".join(block_refs[:3]) or f"分块 {chunk['chunk_id']}"
+                    logger.warning("实体提取 AI 分块失败 %s: %s", block_label, error)
+                    result["warnings"].append(f"AI 材料块 {block_label} 提取失败，已保留其他结果。")
+                    partial = True
+                    continue
+                accumulator.merge_ai(payload, _source_blocks(chunk["blocks"]))
         elif enabled and not AI_API_KEY:
             result["warnings"].append("未配置 AI 凭据，仅使用程序扫描结果。")
         elif not enabled:
@@ -107,6 +178,7 @@ def extract_entity_information(root_dir: str, enabled: bool = True) -> dict:
         result.update(payload)
         if result["status"] != "failed":
             result["status"] = "partial" if partial else "complete"
+        result["warnings"] = _unique(result["warnings"])
         return result
     except Exception:
         logger.exception("实体提取支路异常")
@@ -136,36 +208,153 @@ def _candidate_files(root_dir: str) -> set[str]:
     return result
 
 
-def _known_sources(docs: list[dict]) -> dict[str, str]:
-    known = {}
-    for doc in docs:
-        path = str(doc.get("path") or doc.get("file_name") or "").replace("\\", "/")
-        name = str(doc.get("file_name") or os.path.basename(path))
+def _source_blocks(blocks: list[dict]) -> dict[str, list[dict]]:
+    result: dict[str, list[dict]] = {}
+    for block in blocks:
+        path = str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
         if path:
-            known[path] = path
-            known.setdefault(name, path)
-    return known
+            for key in {path, os.path.basename(path)}:
+                bucket = result.setdefault(key, [])
+                if block not in bucket:
+                    bucket.append(block)
+    return result
 
 
-def _build_ai_input(docs: list[dict]) -> tuple[str, bool, list[str]]:
-    chunks = []
+def _find_source_location(line: str, source: str, source_blocks: dict[str, list[dict]], candidate: str = "") -> dict:
+    candidates = source_blocks.get(source) or source_blocks.get(os.path.basename(source)) or []
+    for block in candidates:
+        if _text_contains(str(block.get("content") or ""), line):
+            location = block.get("source_location")
+            normalized = _normalize_location(location) if isinstance(location, dict) else {}
+            matched_columns = [
+                cell.get("column") for cell in block.get("source_columns", [])
+                if candidate and _text_contains(str(cell.get("value") or ""), candidate)
+            ]
+            if len(matched_columns) == 1:
+                normalized["column"] = matched_columns[0]
+            return normalized
+    return {}
+
+
+def _location_sort_key(location: dict | None) -> tuple:
+    location = location if isinstance(location, dict) else {}
+    return (
+        str(location.get("sheet") or ""),
+        location.get("page") or 0,
+        location.get("row") or 0,
+        location.get("line") or 0,
+        location.get("paragraph") or 0,
+        location.get("table") or 0,
+    )
+
+
+def _build_ai_chunks(blocks: list[dict]) -> tuple[list[dict], list[str], bool]:
+    chunks: list[dict] = []
     warnings = []
-    for doc in sorted(docs, key=lambda item: str(item.get("path") or item.get("file_name") or "")):
-        path = str(doc.get("path") or doc.get("file_name") or "").replace("\\", "/")
-        content, findings = scrub_secret(str(doc.get("content") or ""))
+    current: list[dict] = []
+    current_size = 0
+    current_path = ""
+
+    def flush() -> None:
+        nonlocal current, current_size, current_path
+        if not current:
+            return
+        chunks.append({
+            "chunk_id": len(chunks) + 1,
+            "blocks": current,
+            "text": "\n\n".join(_format_block(block) for block in current),
+        })
+        current = []
+        current_size = 0
+        current_path = ""
+
+    for block in sorted(blocks, key=lambda item: (
+        str(item.get("path") or item.get("file_name") or ""),
+        _location_sort_key(item.get("source_location")),
+        str(item.get("block_id") or ""),
+    )):
+        path = str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
+        content, findings = _scrub_entity_secrets(str(block.get("content") or ""))
+        content = _sanitize_urls_in_text(content)
         if findings:
             warnings.append(f"已清洗文件 {path} 中的疑似敏感凭据。")
-        if content.strip():
-            chunks.append(f"--- {path} ---\n{content}")
-    joined = "\n\n".join(chunks)
-    return joined[:ENTITY_INPUT_LIMIT], len(joined) > ENTITY_INPUT_LIMIT, warnings
+        if not content.strip():
+            continue
+        safe_block = dict(block)
+        safe_block["content"] = content
+        formatted = _format_block(safe_block)
+        if current and path != current_path:
+            flush()
+        if current and current_size + len(formatted) + 2 > ENTITY_EXTRACTION_CHUNK_SIZE:
+            flush()
+        if len(formatted) > ENTITY_EXTRACTION_CHUNK_SIZE:
+            content_limit = max(1, ENTITY_EXTRACTION_CHUNK_SIZE - len(formatted) + len(content))
+            for offset in range(0, len(content), content_limit):
+                part = dict(safe_block)
+                part["content"] = content[offset : offset + content_limit]
+                part["block_id"] = f"{block.get('block_id', 'block')}-part-{offset // content_limit + 1}"
+                if current:
+                    flush()
+                current = [part]
+                current_size = len(_format_block(part))
+                flush()
+            continue
+        current.append(safe_block)
+        current_size += len(formatted) + 2
+        current_path = path
+    flush()
+
+    truncated = len(chunks) > ENTITY_EXTRACTION_MAX_CHUNKS
+    if truncated:
+        warnings.append(
+            f"材料分块数超过上限 {ENTITY_EXTRACTION_MAX_CHUNKS}，仅处理前 {ENTITY_EXTRACTION_MAX_CHUNKS} 块；规则扫描仍已处理全部材料。"
+        )
+        chunks = chunks[:ENTITY_EXTRACTION_MAX_CHUNKS]
+    return chunks, warnings, truncated
+
+
+def _format_block(block: dict) -> str:
+    path = str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
+    location = block.get("source_location") if isinstance(block.get("source_location"), dict) else {}
+    location_text = ", ".join(
+        f"{key}={value}" for key, value in location.items() if value not in (None, "")
+    )
+    suffix = f" [{location_text}]" if location_text else ""
+    block_id = str(block.get("block_id") or "")
+    block_suffix = f" block_id={block_id}" if block_id else ""
+    return f"--- {path}{suffix}{block_suffix} ---\n{block.get('content', '')}"
+
+
+def _extract_ai_chunks(chunks: list[dict]) -> list[tuple[dict, dict, Exception | None]]:
+    workers = max(1, min(ENTITY_EXTRACTION_CONCURRENCY, len(chunks)))
+    results: list[tuple[dict, dict, Exception | None] | None] = [None] * len(chunks)
+
+    def run_one(index: int, chunk: dict):
+        last_error: Exception | None = None
+        for _attempt in range(max(1, AI_MAX_RETRIES)):
+            try:
+                return index, _call_ai(chunk["text"]), None
+            except Exception as exc:
+                last_error = exc
+        return index, {}, last_error
+
+    if workers == 1:
+        completed = [run_one(index, chunk) for index, chunk in enumerate(chunks)]
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="entity-extract") as pool:
+            futures = [pool.submit(run_one, index, chunk) for index, chunk in enumerate(chunks)]
+            completed = [future.result() for future in as_completed(futures)]
+    for index, payload, error in completed:
+        results[index] = (chunks[index], payload, error)
+    return [item for item in results if item is not None]
 
 
 def _call_ai(text: str) -> dict:
     prompt = """你是交维材料实体提取器。只根据给定材料返回 JSON，不要解释。
-只提取 hosts、interfaces、accounts 三个数组。每条记录必须包含 source_file 和 evidence，且 evidence 必须是材料原文片段。
-不要创建材料没有出现的实体，不要输出密码、Token、Cookie、私钥或访问密钥。
-格式：{"hosts":[{"hostname":"","ip":"","system":"","source_file":"","evidence":""}],"interfaces":[{"url":"","method":"","name":"","source_file":"","evidence":""}],"accounts":[{"username":"","system":"","host":"","source_file":"","evidence":""}]}"""
+只提取 hosts、interfaces、accounts 三个数组。每条记录必须包含 source_file、source_block_id、source_column、evidence 和 confidence；source_block_id 必须逐字采用来源标题中的 block_id，source_column 是材料标题中 1 起始的列号，没有明确列时为 null，evidence 必须是对应块中的原文片段。
+一个材料块或表格行代表一个局部上下文，不得把不同的行、段落或无关实体拼成一条记录。表格字段只能取自对应表头的单元格；账号只能从明确的账号/用户名字段提取；接口方法只能来自该行明确的请求方法字段或紧邻接口的文字。多个主机名或多个 IP 出现在同一块但没有明确对应关系时，分别输出，不要按顺序配对，不要把多个值合并成一台主机。属性只能关联到材料明确指向的唯一实体；无法确认时留空。字段没有证据时使用空字符串或空数组。不要创建材料没有出现的实体或关系，不要输出密码、Token、Cookie、私钥或访问密钥。
+confidence 只能是 high、medium、low。
+格式：{"hosts":[{"hostname":"","ips":[],"ports":[],"system":"","os":"","environment":"","services":[],"source_file":"","source_block_id":"","source_column":null,"evidence":"","confidence":"medium"}],"interfaces":[{"url":"","method":"","name":"","parameters":[],"purpose":"","provider":"","consumer":"","source_file":"","source_block_id":"","source_column":null,"evidence":"","confidence":"medium"}],"accounts":[{"username":"","system":"","host":"","role":"","permissions":[],"purpose":"","source_file":"","source_block_id":"","source_column":null,"evidence":"","confidence":"medium"}]}"""
     response = create_chat_completion(
         messages=[
             {"role": "system", "content": prompt},
@@ -191,101 +380,250 @@ class _Accumulator:
         self._host_lookup: dict[str, dict] = {}
         self.warnings: list[str] = []
 
-    def scan_document(self, doc: dict) -> None:
+    def scan_document(self, doc: dict, location_blocks: dict[str, list[dict]] | None = None) -> None:
         source = str(doc.get("path") or doc.get("file_name") or "").replace("\\", "/")
-        content, findings = scrub_secret(str(doc.get("content") or ""))
+        content, findings = _scrub_entity_secrets(str(doc.get("content") or ""))
+        source_blocks = (location_blocks or {}).get(source) or (location_blocks or {}).get(os.path.basename(source)) or []
+        blocks_by_line: dict[str, list[dict]] = {}
+        structured_lines = set()
+        for block in source_blocks:
+            block_content = str(block.get("content") or "")
+            for block_line in block_content.splitlines():
+                key = _line_key(block_line)
+                if key:
+                    blocks_by_line.setdefault(key, []).append(block)
+            if block.get("source_columns") and self._scan_structured_block(block):
+                structured_lines.update(_line_key(block_line) for block_line in block_content.splitlines() if _line_key(block_line))
         lines = content.splitlines() or ([content] if content else [])
-        hostname_columns: set[int] = set()
-        for line in lines:
+
+        def find_location(line: str, candidate: str = "") -> dict:
+            matches = blocks_by_line.get(_line_key(line), [])
+            if matches:
+                block = matches[0]
+                location = _normalize_location(block.get("source_location") or {})
+                matched_columns = [
+                    cell.get("column") for cell in block.get("source_columns", [])
+                    if candidate and _text_contains(str(cell.get("value") or ""), candidate)
+                ]
+                if len(matched_columns) == 1:
+                    location["column"] = matched_columns[0]
+                return location
+            return _find_source_location(line, source, location_blocks or {}, candidate)
+
+        for line_number, line in enumerate(lines, start=1):
             if not line.strip() or line.strip().startswith("==="):
-                hostname_columns = set()
+                continue
+            if _line_key(line) in structured_lines:
                 continue
             evidence = _clean_evidence(line)
             if not evidence:
                 continue
+            location = find_location(line)
+            if not location:
+                location = {"line": line_number}
             ips = _extract_ips(line)
             urls = _extract_urls(line)
             hostname_candidates = _extract_hostname_candidates(line, urls, ips)
             cells = line.split("\t")
-            detected_columns = _hostname_header_columns(cells)
-            if detected_columns:
-                hostname_columns = detected_columns
-            elif hostname_columns:
-                for column in hostname_columns:
-                    if column >= len(cells):
-                        continue
-                    hostname = _normalize_hostname(cells[column])
-                    if hostname and not _is_artifact_name(hostname):
-                        hostname_candidates.append((hostname, "table_column"))
+            attributes = _extract_attributes(line, [], [])
+            entities = [(value, "ip") for value in ips]
+            entities.extend(hostname_candidates)
             for ip in ips:
                 host = self._get_host(ip, "ip")
-                _add_host_evidence(host, source, evidence)
+                item_location = find_location(line, ip) or location
+                if len(entities) == 1:
+                    self._apply_host_attributes(host, attributes, source, evidence, item_location, "rule", "high")
+                else:
+                    self._add_record_evidence(host, source, evidence, item_location, "rule", "high")
             for hostname, method in hostname_candidates:
                 host = self._get_host(hostname, method)
-                _add_host_evidence(host, source, evidence)
-            if ips:
+                item_location = find_location(line, hostname) or location
+                if len(entities) == 1:
+                    self._apply_host_attributes(host, attributes, source, evidence, item_location, "rule", "high")
+                else:
+                    self._add_record_evidence(host, source, evidence, item_location, "rule", "high")
+            if len(ips) == 1 and len(hostname_candidates) == 1 and hostname_candidates[0][1] == "explicit_label":
                 ip_host = self._get_host(ips[0], "ip")
-                for hostname, method in hostname_candidates:
-                    if method in {"explicit_label", "ip_context", "table_column"}:
-                        self._merge_hosts(ip_host, self._get_host(hostname, method))
+                hostname_host = self._get_host(hostname_candidates[0][0], hostname_candidates[0][1])
+                self._merge_hosts(ip_host, hostname_host)
+                self._apply_host_attributes(ip_host, attributes, source, evidence, location, "rule", "high")
             for url in urls:
                 method_match = METHOD_RE.search(line)
                 method = method_match.group(1).upper() if method_match else ""
-                self._add_interface(url, method, source, evidence)
+                item_location = find_location(line, url) or location
+                url_attributes = attributes if len(urls) == 1 and len(entities) <= 1 else {}
+                self._add_interface(url, method, source, evidence, location=item_location, extraction_method="rule", confidence="high", attributes=url_attributes)
             account_match = ACCOUNT_RE.search(line)
             if account_match:
                 username = _safe_value(account_match.group(1))
                 if username:
-                    host = ips[0] if ips else (hostname_candidates[0][0] if hostname_candidates else "")
+                    host = ips[0] if len(ips) == 1 and not hostname_candidates else (hostname_candidates[0][0] if len(hostname_candidates) == 1 and not ips else "")
                     system = _extract_label(line, ("系统", "system"))
-                    self._add_account(username, system, host, source, evidence)
+                    item_location = find_location(line, username) or location
+                    account_attributes = attributes if len(entities) <= 1 else {}
+                    self._add_account(username, system, host, source, evidence, location=item_location, extraction_method="rule", confidence="high", attributes=account_attributes)
         if findings:
             # The caller adds a general warning; keeping redacted evidence is safe.
             pass
 
-    def merge_ai(self, payload: dict, known_sources: dict[str, str]) -> None:
-        for item in _list_items(payload.get("hosts")):
-            source, evidence = _ai_source(item, known_sources)
-            if not source or not evidence:
+    def _scan_structured_block(self, block: dict) -> bool:
+        """Extract one table row using explicit column semantics."""
+        columns = [cell for cell in block.get("source_columns", []) if isinstance(cell, dict)]
+        groups: dict[str, list[dict]] = {}
+        for cell in columns:
+            kind = _structured_field_kind(cell.get("header"))
+            if kind:
+                groups.setdefault(kind, []).append(cell)
+        if not groups:
+            return False
+        headers = [str(value or "").strip() for value in block.get("source_headers", [])]
+        values = [str(cell.get("value") or "").strip() for cell in columns]
+        if headers and values and values == [value for value in headers if value]:
+            return True
+        source = str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
+        evidence = _clean_evidence(block.get("content"))
+        if not evidence:
+            return True
+        location = _normalize_location(block.get("source_location") or {})
+        confidence = "high"
+        host_cells = [*groups.get("host", []), *groups.get("host_ip", [])]
+        ip_cells = [*groups.get("ip", []), *groups.get("host_ip", [])]
+        ip_values = list(dict.fromkeys(value for cell in ip_cells for value in _extract_ips(str(cell.get("value") or ""))))
+        urls = list(dict.fromkeys(value for cell in groups.get("url", []) for value in _extract_urls(str(cell.get("value") or ""))))
+        host_entities = []
+        for cell in host_cells:
+            for raw_value in _split_cell_values(cell.get("value")):
+                value = _normalize_hostname(raw_value)
+                if value and not _is_artifact_name(value) and value not in host_entities:
+                    host_entities.append(value)
+        target_hosts = [self._get_host(value, "table_column") for value in host_entities]
+        target_ips = [self._get_host(value, "table_column") for value in ip_values]
+        all_targets = [host for host in [*target_hosts, *target_ips] if host]
+        if len(host_entities) == 1 and len(ip_values) == 1:
+            target = self._merge_hosts(target_hosts[0], target_ips[0])
+        elif len(all_targets) == 1:
+            target = all_targets[0]
+        else:
+            target = None
+        attributes = _structured_attributes(groups)
+        if target:
+            self._apply_host_attributes(target, attributes, source, evidence, location, "rule", confidence)
+        else:
+            for candidate in all_targets:
+                self._add_record_evidence(candidate, source, evidence, location, "rule", confidence)
+
+        method_values = [_safe_value(cell.get("value")).upper() for cell in groups.get("method", [])]
+        method = next((value for value in method_values if value in METHODS), "")
+        for url in urls:
+            self._add_interface(url, method, source, evidence, location=location, extraction_method="rule", confidence=confidence, attributes=_structured_interface_attributes(groups))
+
+        for cell in groups.get("account", []):
+            username = _safe_value(cell.get("value"))
+            if (
+                not username
+                or _is_artifact_name(username)
+                or _looks_like_person_name(username)
+                or PERSONNEL_CONTEXT_RE.search(str(cell.get("header") or ""))
+            ):
                 continue
+            system_values = _structured_values(groups, "system")
+            account_host = host_entities[0] if len(host_entities) == 1 and len(ip_values) == 0 else (ip_values[0] if len(ip_values) == 1 and len(host_entities) == 0 else "")
+            account_system = system_values[0] if len(system_values) == 1 else ""
+            account_location = {**location, "column": cell.get("column")} if cell.get("column") else location
+            self._add_account(username, account_system, account_host, source, evidence, location=account_location, extraction_method="rule", confidence=confidence, attributes=_structured_account_attributes(groups))
+        return True
+
+    def merge_ai(self, payload: dict, source_blocks: dict[str, list[dict]]) -> None:
+        for item in _list_items(payload.get("hosts")):
+            source_block, evidence = _ai_source(item, source_blocks)
+            if not source_block:
+                continue
+            source = str(source_block.get("path") or source_block.get("file_name") or "")
+            location = source_block.get("source_location") or {}
+            attributes = {key: item.get(key) for key in ("system", "os", "environment", "services", "ports")}
             hostname = _safe_value(item.get("hostname") or item.get("host"))
             if hostname and _is_artifact_name(hostname):
                 hostname = ""
             ip_values = item.get("ips") or item.get("ip") or []
             if isinstance(ip_values, str):
                 ip_values = [ip_values]
-            ips = [_normalize_ip(value) for value in ip_values]
+            ips = list(dict.fromkeys(_normalize_ip(value) for value in ip_values))
             ips = [value for value in ips if value]
-            host = self._get_host(hostname or (ips[0] if ips else ""), "ai")
-            if host is None:
-                continue
-            for ip in ips:
-                self._merge_hosts(host, self._get_host(ip, "ai"))
+            if hostname and not _ai_value_supported(source_block, "host", hostname, evidence):
+                hostname = ""
+            ips = [value for value in ips if _ai_value_supported(source_block, "ip", value, evidence)]
+            attributes = _ai_evidenced_attributes(attributes, source_block, evidence)
+            entities = []
             if hostname:
-                host = self._get_host(hostname, "ai")
-            _add_field(host, "hostnames", hostname)
-            self._merge_attribute(host, "system", item.get("system"), "主机系统属性冲突")
-            _add_host_evidence(host, source, evidence)
+                entities.append((hostname, "host"))
+            entities.extend((value, "ip") for value in ips)
+            if not entities:
+                continue
+            explicitly_paired = (
+                len(entities) == 2
+                and bool(hostname)
+                and len(ips) == 1
+                and _explicit_host_ip_relation(source_block, hostname, ips[0], evidence)
+            )
+            if explicitly_paired:
+                host = self._merge_hosts(self._get_host(hostname, "ai"), self._get_host(ips[0], "ai"))
+                if host is not None:
+                    self._apply_host_attributes(host, attributes, source, evidence, location, "ai", _confidence(item.get("confidence")))
+            else:
+                for identifier, kind in entities:
+                    host = self._get_host(identifier, "ai")
+                    if host is None:
+                        logger.debug("跳过无法规范化的 AI 主机标识: %r", identifier)
+                        continue
+                    if len(entities) == 1:
+                        self._apply_host_attributes(host, attributes, source, evidence, location, "ai", _confidence(item.get("confidence")))
+                    else:
+                        self._add_record_evidence(host, source, evidence, location, "ai", _confidence(item.get("confidence")))
 
         for item in _list_items(payload.get("interfaces")):
-            source, evidence = _ai_source(item, known_sources)
+            source_block, evidence = _ai_source(item, source_blocks)
             url = _normalize_url(item.get("url"))
-            if not source or not evidence or not url:
+            if not source_block or not url:
                 continue
+            source = str(source_block.get("path") or source_block.get("file_name") or "")
             method = _safe_value(item.get("method")).upper()
-            self._add_interface(url, method, source, evidence, _safe_value(item.get("name")))
+            attrs = {key: item.get(key) for key in ("parameters", "purpose", "provider", "consumer")}
+            if not _ai_value_supported(source_block, "url", url, evidence):
+                continue
+            if method and not _ai_value_supported(source_block, "method", method, evidence):
+                method = ""
+            attrs = _ai_evidenced_attributes(attrs, source_block, evidence)
+            name = _safe_value(item.get("name"))
+            if name and not _ai_value_supported(source_block, "url_name", name, evidence):
+                name = ""
+            self._add_interface(url, method, source, evidence, name, source_block.get("source_location") or {}, "ai", _confidence(item.get("confidence")), attrs)
 
         for item in _list_items(payload.get("accounts")):
-            source, evidence = _ai_source(item, known_sources)
+            source_block, evidence = _ai_source(item, source_blocks)
             username = _safe_value(item.get("username") or item.get("user"))
-            if not source or not evidence or not username:
+            if not source_block or not username:
                 continue
+            source = str(source_block.get("path") or source_block.get("file_name") or "")
+            attrs = {key: item.get(key) for key in ("role", "permissions", "purpose")}
+            if not _ai_account_supported(source_block, username, evidence, item.get("source_column")):
+                continue
+            system = _safe_value(item.get("system"))
+            host_value = _safe_value(item.get("host") or item.get("ip"))
+            if system and not _ai_value_supported(source_block, "system", system, evidence):
+                system = ""
+            if host_value and not _ai_value_supported(source_block, "host", host_value, evidence):
+                host_value = ""
+            attrs = _ai_evidenced_attributes(attrs, source_block, evidence)
             self._add_account(
                 username,
-                _safe_value(item.get("system")),
-                _safe_value(item.get("host") or item.get("ip")),
+                system,
+                host_value,
                 source,
                 evidence,
+                location=source_block.get("source_location") or {},
+                extraction_method="ai",
+                confidence=_confidence(item.get("confidence")),
+                attributes=attrs,
             )
 
     def _get_host(self, identifier: str, method: str = "") -> dict | None:
@@ -300,8 +638,14 @@ class _Accumulator:
             "ips": [],
             "hostnames": [],
             "system": "",
+            "ports": [],
+            "os": "",
+            "environment": "",
+            "services": [],
             "sources": [],
             "evidence": [],
+            "source_evidence": [],
+            "conflicts": [],
             "extraction_methods": [],
         }
         if _normalize_ip(identifier):
@@ -324,40 +668,79 @@ class _Accumulator:
         for value in right.get("hostnames", []):
             _add_field(left, "hostnames", value)
             self._host_lookup[value] = left
-        self._merge_attribute(left, "system", right.get("system", ""), "主机系统属性冲突")
-        for key in ("sources", "evidence", "extraction_methods"):
+        for key in ("system", "os", "environment"):
+            self._merge_attribute(left, key, right.get(key, ""), key, right.get("sources", []))
+        for key in ("ports", "services", "sources", "evidence", "source_evidence", "conflicts", "extraction_methods"):
             for value in right.get(key, []):
                 _add_field(left, key, value)
         if right in self.hosts:
             self.hosts.remove(right)
         return left
 
-    def _add_interface(self, url: str, method: str, source: str, evidence: str, name: str = "") -> None:
+    def _add_interface(self, url: str, method: str, source: str, evidence: str, name: str = "", location: dict | None = None, extraction_method: str = "rule", confidence: str = "high", attributes: dict | None = None) -> None:
         key = (url, method)
         record = self.interfaces.setdefault(
             key,
-            {"url": url, "method": method, "name": "", "sources": [], "evidence": []},
+            {"url": url, "method": method, "name": "", "parameters": [], "purpose": "", "provider": "", "consumer": "", "sources": [], "evidence": [], "source_evidence": [], "conflicts": []},
         )
-        self._merge_attribute(record, "name", name, "接口名称属性冲突")
-        _add_field(record, "sources", source)
-        _add_field(record, "evidence", evidence)
+        self._merge_attribute(record, "name", name, "name", [source])
+        for attr, value in (attributes or {}).items():
+            self._merge_attribute(record, attr, value, attr, [source])
+        self._add_record_evidence(record, source, evidence, location or {}, extraction_method, confidence)
 
-    def _merge_attribute(self, record: dict, key: str, value, warning: str) -> None:
-        value = _safe_value(value)
-        if not value:
+    def _merge_attribute(self, record: dict, key: str, value, field_name: str, sources: list[str]) -> None:
+        values = _safe_values(value)
+        if key == "ports":
+            values = _extract_port_values(values)
+        if not values:
             return
         current = record.get(key)
-        if not current:
-            record[key] = value
-        elif isinstance(current, list):
-            if value not in current:
-                current.append(value)
-                self.warnings.append(warning)
-        elif current != value:
-            record[key] = [current, value]
-            self.warnings.append(warning)
+        is_collection = key in {"ports", "services", "parameters", "permissions"}
+        if is_collection:
+            merged = list(current) if isinstance(current, list) else ([current] if current else [])
+            for value in values:
+                if value not in merged:
+                    merged.append(value)
+            record[key] = merged
+            return
+        merged_values = list(current) if isinstance(current, list) else ([current] if current else [])
+        for value in values:
+            if value not in merged_values:
+                merged_values.append(value)
+        if len(merged_values) == 1:
+            record[key] = merged_values[0]
+        elif merged_values:
+            record[key] = merged_values
+            conflicts = record.setdefault("conflicts", [])
+            conflict = next((item for item in conflicts if item.get("field") == field_name), None)
+            if conflict is None:
+                conflict = {"field": field_name, "values": [], "sources": []}
+                conflicts.append(conflict)
+            conflict["values"] = merged_values
+            conflict["sources"] = _unique([*conflict.get("sources", []), *record.get("sources", []), *sources])
+            self.warnings.append(f"实体属性冲突：{field_name}")
 
-    def _add_account(self, username: str, system: str, host: str, source: str, evidence: str) -> None:
+    def _apply_host_attributes(self, host: dict | None, attributes: dict, source: str, evidence: str, location: dict, extraction_method: str, confidence: str) -> None:
+        if host is None:
+            return
+        for field in ("system", "os", "environment", "ports", "services"):
+            self._merge_attribute(host, field, attributes.get(field), field, [source])
+        self._add_record_evidence(host, source, evidence, location, extraction_method, confidence)
+
+    def _add_record_evidence(self, record: dict, source: str, evidence: str, location: dict, extraction_method: str, confidence: str) -> None:
+        _add_field(record, "sources", source)
+        _add_field(record, "evidence", evidence)
+        entry = {
+            "source_file": source,
+            "location": _normalize_location(location),
+            "evidence": evidence,
+            "extraction_method": extraction_method,
+            "confidence": _confidence(confidence),
+        }
+        if entry not in record.setdefault("source_evidence", []):
+            record["source_evidence"].append(entry)
+
+    def _add_account(self, username: str, system: str, host: str, source: str, evidence: str, location: dict | None = None, extraction_method: str = "rule", confidence: str = "high", attributes: dict | None = None) -> None:
         host_ip = _normalize_ip(host)
         host_name = _normalize_hostname(host)
         host = host_ip or ("" if _is_artifact_name(host_name) else host_name) or ""
@@ -365,12 +748,31 @@ class _Accumulator:
         key = (_normalize_text(system), _normalize_text(host), _normalize_text(username))
         if not system and not host:
             key = ("source:" + source, "", _normalize_text(username))
-        record = self.accounts.setdefault(
-            key,
-            {"username": username, "system": system, "host": host, "sources": [], "evidence": []},
-        )
-        _add_field(record, "sources", source)
-        _add_field(record, "evidence", evidence)
+        record = self.accounts.get(key)
+        if record is None and (system or host):
+            compatible = [
+                candidate for candidate in self.accounts.values()
+                if _normalize_text(candidate.get("username")) == _normalize_text(username)
+                and (not candidate.get("system") or not system or _normalize_text(candidate["system"]) == _normalize_text(system))
+                and (not candidate.get("host") or not host or _normalize_text(candidate["host"]) == _normalize_text(host))
+                and (
+                    (candidate.get("system") and system and _normalize_text(candidate["system"]) == _normalize_text(system))
+                    or (candidate.get("host") and host and _normalize_text(candidate["host"]) == _normalize_text(host))
+                    or (not candidate.get("system") and not candidate.get("host") and source in candidate.get("sources", []))
+                )
+            ]
+            if len(compatible) == 1:
+                record = compatible[0]
+                if not record.get("system"):
+                    record["system"] = system
+                if not record.get("host"):
+                    record["host"] = host
+        if record is None:
+            record = {"username": username, "system": system, "host": host, "role": "", "permissions": [], "purpose": "", "sources": [], "evidence": [], "source_evidence": [], "conflicts": []}
+            self.accounts[key] = record
+        for attr, value in (attributes or {}).items():
+            self._merge_attribute(record, attr, value, attr, [source])
+        self._add_record_evidence(record, source, evidence, location or {}, extraction_method, confidence)
 
     def finalize(self) -> dict:
         hosts = []
@@ -380,6 +782,8 @@ class _Accumulator:
             host["hostnames"] = sorted(set(host.get("hostnames", [])))
             host["sources"] = sorted(set(host.get("sources", [])))
             host["evidence"] = _unique(host.get("evidence", []))
+            host["source_evidence"] = _unique_dicts(host.get("source_evidence", []))
+            host["confidence"] = _aggregate_confidence(host["source_evidence"])
             host["extraction_methods"] = sorted(set(host.get("extraction_methods", [])))
             if not host["ips"] and not host["hostnames"]:
                 continue
@@ -395,6 +799,8 @@ class _Accumulator:
             item = dict(record)
             item["sources"] = sorted(set(item.get("sources", [])))
             item["evidence"] = _unique(item.get("evidence", []))
+            item["source_evidence"] = _unique_dicts(item.get("source_evidence", []))
+            item["confidence"] = _aggregate_confidence(item["source_evidence"])
             host_values = _url_host_values(item["url"])
             target = next((host_lookup.get(value) for value in host_values if host_lookup.get(value)), None)
             if target:
@@ -408,6 +814,8 @@ class _Accumulator:
             item = dict(record)
             item["sources"] = sorted(set(item.get("sources", [])))
             item["evidence"] = _unique(item.get("evidence", []))
+            item["source_evidence"] = _unique_dicts(item.get("source_evidence", []))
+            item["confidence"] = _aggregate_confidence(item["source_evidence"])
             host_value = _normalize_ip(item.get("host")) or _normalize_hostname(item.get("host"))
             if host_value and host_lookup.get(host_value):
                 item["host_id"] = host_lookup[host_value]
@@ -440,6 +848,83 @@ def _extract_ips(text: str) -> list[str]:
         if normalized and normalized not in values:
             values.append(normalized)
     return values
+
+
+def _extract_attributes(line: str, cells: list[str], headers: list[str]) -> dict:
+    attributes: dict = {}
+    ports = _extract_port_values(PORT_RE.findall(line))
+    if ports:
+        attributes["ports"] = ports
+    for match in FIELD_RE.finditer(line):
+        label = match.group("label").strip().lower()
+        value = _safe_value(match.group("value"))
+        if not value:
+            continue
+        if any(token in label for token in ("服务", "service")):
+            attributes.setdefault("services", []).append(value)
+        elif any(token in label for token in ("操作系统", "os")):
+            attributes["os"] = value
+        elif any(token in label for token in ("环境", "environment")):
+            attributes["environment"] = value
+        elif any(token in label for token in ("角色", "role")):
+            attributes["role"] = value
+        elif any(token in label for token in ("权限", "permission")):
+            attributes["permissions"] = [value]
+        elif any(token in label for token in ("用途", "purpose")):
+            attributes["purpose"] = value
+        elif any(token in label for token in ("参数", "parameter")):
+            attributes["parameters"] = [value]
+        elif any(token in label for token in ("提供方", "provider")):
+            attributes["provider"] = value
+        elif any(token in label for token in ("调用方", "consumer")):
+            attributes["consumer"] = value
+        elif any(token in label for token in ("系统", "system")):
+            attributes["system"] = value
+    for index, header in enumerate(headers or []):
+        if index >= len(cells):
+            continue
+        value = _safe_value(cells[index])
+        normalized = _normalize_text(header)
+        if not value or not normalized:
+            continue
+        if any(token in normalized for token in ("端口", "port")):
+            attributes.setdefault("ports", []).extend(_extract_port_values(value))
+        elif any(token in normalized for token in ("操作系统", "os")):
+            attributes["os"] = value
+        elif any(token in normalized for token in ("环境", "environment")):
+            attributes["environment"] = value
+        elif any(token in normalized for token in ("服务", "service")):
+            attributes.setdefault("services", []).append(value)
+        elif any(token in normalized for token in ("系统", "system")):
+            attributes["system"] = value
+        elif any(token in normalized for token in ("角色", "role")):
+            attributes["role"] = value
+        elif any(token in normalized for token in ("权限", "permission")):
+            attributes["permissions"] = [value]
+        elif any(token in normalized for token in ("用途", "purpose")):
+            attributes["purpose"] = value
+        elif any(token in normalized for token in ("参数", "parameter")):
+            attributes["parameters"] = [value]
+        elif any(token in normalized for token in ("提供方", "provider")):
+            attributes["provider"] = value
+        elif any(token in normalized for token in ("调用方", "consumer")):
+            attributes["consumer"] = value
+    return attributes
+
+
+def _extract_port_values(value) -> list[int]:
+    raw_values = value if isinstance(value, list) else [value]
+    ports: list[int] = []
+    for raw in raw_values:
+        matches = PORT_RE.findall(str(raw)) or re.findall(r"(?<!\d)(\d{1,5})(?!\d)", str(raw))
+        for match in matches:
+            try:
+                port = int(match)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= port <= 65535 and port not in ports:
+                ports.append(port)
+    return ports
 
 
 def _is_probable_section_number(text: str, start: int, end: int, token: str) -> bool:
@@ -514,6 +999,114 @@ def _hostname_header_columns(cells: list[str]) -> set[int]:
     return result
 
 
+def _structured_field_kind(header) -> str:
+    value = re.sub(r"[\s:：()（）_\-]", "", str(header or "").strip().lower())
+    if not value:
+        return ""
+    account_headers = {"用户名", "用户账号", "账号", "账户", "账号名称", "账户名称", "登录名", "登录账号", "操作账号", "系统账号", "应用账号", "username", "useraccount", "loginname", "user"}
+    if value in account_headers or (value.endswith(("用户名", "账号", "账户")) and not any(token in value for token in ("密码", "角色", "类型", "说明", "用途", "权限", "用户组"))):
+        return "account"
+    if any(token in value for token in ("请求方法", "请求方式", "method", "调用方式")):
+        return "method"
+    if any(token in value for token in ("接口地址", "接口url", "url", "endpoint", "访问地址", "请求地址", "控制台地址")):
+        return "url"
+    if value in {"主机/ip", "主机ip", "host/ip", "hostip", "服务器ip", "ip/域名", "ip域名", "ip/主机名", "ip主机名", "主机地址"}:
+        return "host_ip"
+    if value == "ip" or "ip地址" in value or value in {"ipv4", "ipv6", "ipaddress", "addressip"}:
+        return "ip"
+    if any(token in value for token in ("主机名", "主机名称", "服务器名", "服务器名称", "节点名", "hostname", "host name", "servername", "nodename")):
+        return "host"
+    if value in {"主机", "服务器", "节点", "host", "server", "node", "主机ip/域名", "涉及主机", "主机ip/域名"}:
+        return "host"
+    if any(token in value for token in ("操作系统", "os", "系统版本")):
+        return "os"
+    if any(token in value for token in ("所属系统", "系统名称", "应用系统", "system", "系统")):
+        return "system"
+    if any(token in value for token in ("运行环境", "部署环境", "environment", "环境")):
+        return "environment"
+    if any(token in value for token in ("端口", "port")):
+        return "ports"
+    if any(token in value for token in ("服务名称", "services", "service", "服务")):
+        return "services"
+    if any(token in value for token in ("角色", "role")):
+        return "role"
+    if any(token in value for token in ("权限", "permission")):
+        return "permissions"
+    if any(token in value for token in ("用途", "purpose")):
+        return "purpose"
+    if any(token in value for token in ("参数", "parameter")):
+        return "parameters"
+    if any(token in value for token in ("提供方", "provider")):
+        return "provider"
+    if any(token in value for token in ("调用方", "consumer")):
+        return "consumer"
+    return ""
+
+
+def _structured_values(groups: dict[str, list[dict]], kind: str) -> list[str]:
+    result = []
+    for cell in groups.get(kind, []):
+        for raw_value in _split_cell_values(cell.get("value")):
+            value = _safe_value(raw_value)
+            if value and value not in result:
+                result.append(value)
+    return result
+
+
+def _split_cell_values(value) -> list[str]:
+    return [item.strip() for item in re.split(r"[\r\n]+", str(value or "")) if item.strip()]
+
+
+def _structured_attributes(groups: dict[str, list[dict]]) -> dict:
+    attributes = {}
+    for kind, field in (("system", "system"), ("os", "os"), ("environment", "environment")):
+        values = _structured_values(groups, kind)
+        if len(values) == 1:
+            attributes[field] = values[0]
+    ports = _extract_port_values(_structured_values(groups, "ports"))
+    services = _structured_values(groups, "services")
+    if ports:
+        attributes["ports"] = ports
+    if services:
+        attributes["services"] = services
+    return attributes
+
+
+def _structured_interface_attributes(groups: dict[str, list[dict]]) -> dict:
+    result = {}
+    for kind in ("parameters", "purpose", "provider", "consumer"):
+        values = _structured_values(groups, kind)
+        if kind == "parameters" and values:
+            result[kind] = values
+        elif len(values) == 1:
+            result[kind] = values[0]
+    return result
+
+
+def _structured_account_attributes(groups: dict[str, list[dict]]) -> dict:
+    result = {}
+    for kind in ("role", "permissions", "purpose"):
+        values = _structured_values(groups, kind)
+        if kind == "permissions" and values:
+            result[kind] = values
+        elif len(values) == 1:
+            result[kind] = values[0]
+    return result
+
+
+def _looks_like_attribute_header(cells: list[str]) -> bool:
+    normalized = [re.sub(r"[\s:：()（）]", "", str(cell or "").strip().lower()) for cell in cells]
+    accepted = {
+        "主机", "主机名", "主机名称", "服务器", "服务器名", "服务器名称", "hostname", "host",
+        "ip", "ip地址", "url", "url地址", "地址", "端口", "port", "method", "方法", "请求方法",
+        "system", "系统", "操作系统", "os", "环境", "运行环境", "服务", "服务名称", "username",
+        "用户名", "账号", "账户", "role", "角色", "权限", "permissions", "参数", "parameters",
+        "用途", "purpose", "provider", "提供方", "consumer", "调用方",
+    }
+    matches = {cell for cell in normalized if cell in accepted}
+    return len(matches) >= 2 and bool(matches & {"主机", "主机名", "服务器", "hostname", "host", "ip", "ip地址", "url", "url地址", "username", "用户名", "账号", "账户"})
+
+
 def _is_artifact_name(value: str) -> bool:
     normalized = str(value or "").strip().strip(".").lower()
     if not normalized:
@@ -553,6 +1146,7 @@ def sanitize_extracted_information(value: dict | None) -> dict:
         ]
         removed_count += len(original_hostnames) - len(hostnames)
         host["hostnames"] = hostnames
+        _sanitize_record_evidence(host)
         ips = host.get("ips") if isinstance(host.get("ips"), list) else []
         if not ips and not hostnames:
             if old_id:
@@ -569,15 +1163,22 @@ def sanitize_extracted_information(value: dict | None) -> dict:
         collection = result.get(collection_name)
         if not isinstance(collection, list):
             continue
+        cleaned_records = []
         for item in collection:
             if not isinstance(item, dict):
                 continue
+            _sanitize_record_evidence(item)
+            if collection_name == "interfaces":
+                raw_url = str(item.get("url") or "")
+                item["url"] = _normalize_url(raw_url) or _scrub_entity_secrets(raw_url)[0]
             host_id = item.get("host_id")
             if host_id in removed_host_ids:
                 item.pop("host_id", None)
                 item.pop("association_method", None)
             elif host_id in host_id_map:
                 item["host_id"] = host_id_map[host_id]
+            cleaned_records.append(item)
+        result[collection_name] = cleaned_records
 
     if removed_count:
         warnings = result.setdefault("warnings", [])
@@ -585,6 +1186,23 @@ def sanitize_extracted_information(value: dict | None) -> dict:
         if warning not in warnings:
             warnings.append(warning)
     return result
+
+
+def _sanitize_record_evidence(record: dict) -> None:
+    raw_evidence = record.get("evidence")
+    if isinstance(raw_evidence, list):
+        record["evidence"] = _unique([_clean_evidence(value) for value in raw_evidence if value])
+    raw_sources = record.get("source_evidence")
+    if isinstance(raw_sources, list):
+        cleaned = []
+        for entry in raw_sources:
+            if not isinstance(entry, dict):
+                continue
+            item = dict(entry)
+            item["evidence"] = _clean_evidence(item.get("evidence"))
+            if item["evidence"]:
+                cleaned.append(item)
+        record["source_evidence"] = _unique_dicts(cleaned)
 
 
 def sanitize_report_extracted_information(report: dict | None) -> dict:
@@ -622,13 +1240,17 @@ def _normalize_hostname(value) -> str:
 
 
 def _normalize_url(value) -> str:
-    raw = str(value or "").strip().rstrip(".,;:)]}，。；：）】")
+    raw = str(value or "").strip().rstrip(".,;:)]}，。；：）】、")
     if not raw.lower().startswith(("http://", "https://")):
+        return ""
+    if "ip+port" in raw.lower():
         return ""
     try:
         parsed = urlsplit(raw)
         hostname = (parsed.hostname or "").lower()
-        if not hostname:
+        if parsed.username or parsed.password or not hostname or not (_normalize_ip(hostname) or _normalize_hostname(hostname)):
+            return ""
+        if "[敏感凭据已移除]" in parsed.netloc or "[敏感凭据已移除]" in parsed.path:
             return ""
         port = parsed.port
         netloc = hostname
@@ -636,9 +1258,25 @@ def _normalize_url(value) -> str:
             netloc = f"[{hostname}]"
         if port and not ((parsed.scheme.lower() == "http" and port == 80) or (parsed.scheme.lower() == "https" and port == 443)):
             netloc += f":{port}"
-        return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", parsed.query, ""))
+        safe_query = []
+        for key, query_value in parse_qsl(parsed.query, keep_blank_values=True):
+            if re.search(r"(?:password|passwd|pwd|token|secret|cookie|credential|api[_-]?key|access[_-]?key|private[_-]?key|authorization)", key, re.I):
+                continue
+            if "[敏感凭据已移除]" in query_value:
+                continue
+            if _scrub_entity_secrets(unquote_plus(query_value))[1]:
+                continue
+            safe_query.append((key, query_value))
+        return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", urlencode(safe_query), ""))
     except ValueError:
         return ""
+
+
+def _placeholder_url_host(hostname: str) -> bool:
+    normalized = str(hostname or "").lower().strip(".")
+    if normalized in {"ip", "ip+port", "host", "hostname", "server", "example", "example.com"}:
+        return True
+    return bool(re.fullmatch(r"(?:x{2,}|\*+)(?:\.(?:x{2,}|\*+)){1,}", normalized))
 
 
 def _normalize_text(value) -> str:
@@ -647,15 +1285,47 @@ def _normalize_text(value) -> str:
 
 def _safe_value(value) -> str:
     value = str(value or "").strip()
-    value, _findings = scrub_secret(value)
+    value, _findings = _scrub_entity_secrets(value)
     if "[敏感凭据已移除]" in value:
         return ""
     return "" if value.lower() in PLACEHOLDER_VALUES else value
 
 
 def _clean_evidence(value: str) -> str:
-    value, _findings = scrub_secret(value)
-    return value.strip()[:500]
+    return _redact_entity_text(value).strip()[:500]
+
+
+def _redact_entity_text(value: str | None) -> str:
+    redacted, _findings = _scrub_entity_secrets(value)
+    return _sanitize_urls_in_text(redacted)
+
+
+def _scrub_entity_secrets(value: str | None) -> tuple[str, list[dict]]:
+    result, findings = scrub_secret(value)
+    extra_findings = []
+    for pattern in ENTITY_SECRET_PATTERNS:
+        matches = list(pattern.finditer(result))
+        if matches:
+            extra_findings.extend({"rule": "entity_secret_phrase"} for _ in matches)
+            result = pattern.sub("[敏感凭据已移除]", result)
+    return result, [*findings, *extra_findings]
+
+
+def _sanitize_urls_in_text(value: str) -> str:
+    def replace(match):
+        raw = match.group(0).rstrip(".,;:)]}，。；：）】、")
+        safe = _normalize_url(raw)
+        if safe:
+            return safe + match.group(0)[len(raw):]
+        try:
+            parsed = urlsplit(raw)
+            decoded_query = unquote_plus(parsed.query)
+            if parsed.username or parsed.password or _scrub_entity_secrets(decoded_query)[1]:
+                return "[含敏感凭据的链接已移除]"
+        except ValueError:
+            pass
+        return match.group(0)
+    return URL_RE.sub(replace, str(value or ""))
 
 
 def _extract_label(line: str, labels: tuple[str, ...]) -> str:
@@ -664,13 +1334,6 @@ def _extract_label(line: str, labels: tuple[str, ...]) -> str:
         if match:
             return _safe_value(match.group(1))
     return ""
-
-
-def _add_host_evidence(host: dict | None, source: str, evidence: str) -> None:
-    if host is None:
-        return
-    _add_field(host, "sources", source)
-    _add_field(host, "evidence", evidence)
 
 
 def _add_field(record: dict, key: str, value) -> None:
@@ -687,11 +1350,190 @@ def _list_items(value) -> list[dict]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def _ai_source(item: dict, known_sources: dict[str, str]) -> tuple[str, str]:
+def _ai_source(item: dict, source_blocks: dict[str, list[dict]]) -> tuple[dict | None, str]:
     raw_source = str(item.get("source_file") or item.get("source") or "").replace("\\", "/")
-    source = known_sources.get(raw_source) or known_sources.get(os.path.basename(raw_source), "")
     evidence = _clean_evidence(item.get("evidence"))
-    return source, evidence
+    if not raw_source or not evidence:
+        return None, ""
+    candidates = source_blocks.get(raw_source) or source_blocks.get(os.path.basename(raw_source)) or []
+    block_id = str(item.get("source_block_id") or "")
+    if block_id:
+        candidates = [block for block in candidates if str(block.get("block_id") or "") == block_id]
+    matches = []
+    for block in candidates:
+        content = _redact_entity_text(str(block.get("content") or ""))
+        if _text_contains(content, evidence):
+            matches.append(block)
+    if len(matches) == 1:
+        block = matches[0]
+        raw_column = item.get("source_column")
+        try:
+            column = int(raw_column) if raw_column is not None else None
+        except (TypeError, ValueError):
+            column = None
+        valid_columns = {cell.get("column") for cell in block.get("source_columns", []) if isinstance(cell, dict)}
+        if column in valid_columns:
+            block = dict(block)
+            block["source_location"] = {**(block.get("source_location") or {}), "column": column}
+        return block, evidence
+    return None, ""
+
+
+def _text_contains(content: str, needle: str) -> bool:
+    normalize = lambda value: re.sub(r"\s+", " ", str(value or "").strip())
+    return bool(needle and normalize(needle) in normalize(content))
+
+
+def _line_key(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip())
+
+
+def _safe_values(value) -> list[str | int]:
+    if isinstance(value, (list, tuple, set)):
+        values = value
+    else:
+        values = [value]
+    result = []
+    for item in values:
+        if isinstance(item, bool) or item is None:
+            continue
+        if isinstance(item, (int, float)):
+            text = str(int(item)) if float(item).is_integer() else str(item)
+        else:
+            text = _safe_value(item)
+        if text:
+            result.append(text)
+    return result
+
+
+def _value_supported_by_evidence(value, evidence: str) -> bool:
+    if value in (None, ""):
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return re.search(rf"(?<!\d){int(value)}(?!\d)", evidence or "") is not None
+    return _text_contains(evidence, str(value))
+
+
+def _evidenced_attributes(attributes: dict, evidence: str) -> dict:
+    result = {}
+    for key, value in attributes.items():
+        values = _safe_values(value)
+        matched = [item for item in values if _value_supported_by_evidence(item, evidence)]
+        if not matched:
+            continue
+        result[key] = matched if isinstance(value, (list, tuple, set)) else matched[0]
+    return result
+
+
+def _ai_evidenced_attributes(attributes: dict, source_block: dict, evidence: str) -> dict:
+    result = {}
+    for key, value in attributes.items():
+        values = _safe_values(value)
+        matched = [item for item in values if _ai_value_supported(source_block, key, item, evidence)]
+        if matched:
+            result[key] = matched if isinstance(value, (list, tuple, set)) else matched[0]
+    return result
+
+
+def _ai_value_supported(source_block: dict, field: str, value, evidence: str) -> bool:
+    if not _value_supported_by_evidence(value, evidence):
+        return False
+    columns = [cell for cell in source_block.get("source_columns", []) if isinstance(cell, dict)]
+    if not columns:
+        return True
+    expected = {
+        "host": {"host", "host_ip", "ip"}, "ip": {"ip", "host_ip"},
+        "url": {"url"}, "method": {"method"}, "account": {"account"},
+        "system": {"system"}, "os": {"os"}, "environment": {"environment"},
+        "ports": {"ports"}, "services": {"services"}, "role": {"role"},
+        "permissions": {"permissions"}, "purpose": {"purpose"},
+        "parameters": {"parameters"}, "provider": {"provider"}, "consumer": {"consumer"},
+        "url_name": {"url", "purpose", "services"},
+    }.get(field)
+    if not expected:
+        return True
+    return any(
+        _structured_field_kind(cell.get("header")) in expected
+        and _text_contains(str(cell.get("value") or ""), str(value))
+        for cell in columns
+    )
+
+
+def _ai_account_supported(source_block: dict, username: str, evidence: str, source_column=None) -> bool:
+    """Require an explicit account field before accepting an AI account."""
+    columns = [cell for cell in source_block.get("source_columns", []) if isinstance(cell, dict)]
+    if columns:
+        if _looks_like_person_name(username):
+            return False
+        matching = [
+            cell for cell in columns
+            if _text_contains(str(cell.get("value") or ""), username)
+            and (source_column is None or str(cell.get("column")) == str(source_column))
+        ]
+        if len(matching) != 1:
+            return False
+        header = str(matching[0].get("header") or "")
+        if PERSONNEL_CONTEXT_RE.search(header) or _structured_field_kind(header) != "account":
+            return False
+        return _ai_value_supported(source_block, "account", username, evidence)
+    if not _value_supported_by_evidence(username, evidence):
+        return False
+    explicit = ACCOUNT_RE.search(evidence)
+    if explicit and _normalize_text(explicit.group(1)) == _normalize_text(username):
+        return True
+    if PERSONNEL_CONTEXT_RE.search(evidence):
+        return False
+    return False
+
+
+def _looks_like_person_name(value: str) -> bool:
+    normalized = str(value or "").strip()
+    return bool(re.fullmatch(r"[\u4e00-\u9fff]{2,4}", normalized))
+
+
+def _explicit_host_ip_relation(source_block: dict, hostname: str, ip: str, evidence: str) -> bool:
+    columns = [cell for cell in source_block.get("source_columns", []) if isinstance(cell, dict)]
+    if columns:
+        hosts = [cell for cell in columns if _structured_field_kind(cell.get("header")) in {"host", "host_ip"} and _text_contains(str(cell.get("value") or ""), hostname)]
+        ips = [cell for cell in columns if _structured_field_kind(cell.get("header")) in {"ip", "host_ip"} and _text_contains(str(cell.get("value") or ""), ip)]
+        return len(hosts) == 1 and len(ips) == 1
+    return bool(re.search(rf"(?:{re.escape(hostname)}[^\n,，;；]*{re.escape(ip)}|{re.escape(ip)}[^\n,，;；]*{re.escape(hostname)})", evidence, re.I))
+
+
+def _normalize_location(location: dict | None) -> dict:
+    if not isinstance(location, dict):
+        return {}
+    allowed = ("sheet", "page", "row", "column", "line", "paragraph", "table", "section", "part")
+    return {key: location.get(key) for key in allowed if location.get(key) not in (None, "")}
+
+
+def _unique_dicts(values: list[dict]) -> list[dict]:
+    result = []
+    seen = set()
+    for value in values:
+        if not isinstance(value, dict):
+            continue
+        marker = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        if marker not in seen:
+            seen.add(marker)
+            result.append(value)
+    return result
+
+
+def _confidence(value) -> str:
+    normalized = str(value or "").strip().lower()
+    return normalized if normalized in {"high", "medium", "low"} else "medium"
+
+
+def _aggregate_confidence(source_evidence: list[dict]) -> str:
+    values = [_confidence(item.get("confidence")) for item in source_evidence if isinstance(item, dict)]
+    if not values:
+        return "medium"
+    if "low" in values:
+        return "low"
+    if "medium" in values:
+        return "medium"
+    return "high"
 
 
 def _unique(values: list) -> list:

@@ -11,8 +11,12 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import tempfile
+import zipfile
 from functools import lru_cache
 from datetime import datetime
+from pathlib import Path
 
 import chardet
 
@@ -362,6 +366,395 @@ def parse_directory(dir_path: str) -> list[dict]:
     # 按 path 排序，保证输出稳定可复现（同目录多次解析结果一致）
     results.sort(key=lambda d: d["path"])
     return results
+
+
+def parse_structured_directory(dir_path: str) -> list[dict]:
+    """Parse supported files into entity-extraction blocks with source locations.
+
+    This opt-in path deliberately leaves :func:`parse_directory` unchanged so
+    the scoring pipeline keeps its existing flat-text contract.
+    """
+    if not os.path.isdir(dir_path):
+        logger.warning("目录不存在或非目录: %s", dir_path)
+        return []
+
+    blocks: list[dict] = []
+    for root, _dirs, files in os.walk(dir_path):
+        for name in files:
+            if name.startswith("~$"):
+                continue
+            path = os.path.join(root, name)
+            if os.path.splitext(name)[1].lower() not in SUPPORTED_EXTS:
+                continue
+            relative = os.path.relpath(path, dir_path).replace("\\", "/")
+            try:
+                blocks.extend(_parse_structured_file(path, relative))
+            except Exception as exc:
+                logger.warning("结构化解析失败: %s — %s", path, exc)
+                blocks.append({
+                    "file_name": name,
+                    "path": relative,
+                    "content": "",
+                    "source_location": {},
+                    "parse_error": str(exc),
+                })
+
+    return [
+        block for block in sorted(
+            blocks,
+            key=lambda item: (
+                str(item.get("path", "")),
+                _location_sort_key(item.get("source_location")),
+                str(item.get("block_id", "")),
+            ),
+        )
+        if block.get("content") or block.get("parse_error")
+    ]
+
+
+def _parse_structured_file(file_path: str, relative_path: str) -> list[dict]:
+    ext = os.path.splitext(file_path)[1].lower()
+    try:
+        if ext == ".xlsx":
+            blocks = _structured_xlsx(file_path, relative_path)
+        elif ext == ".xls":
+            blocks = _structured_xls(file_path, relative_path)
+        elif ext == ".docx":
+            blocks = _structured_docx(file_path, relative_path)
+        elif ext == ".pdf":
+            return _structured_pdf(file_path, relative_path)
+        elif ext == ".txt":
+            return _structured_txt(file_path, relative_path)
+        else:
+            content = clean_text(_parse_doc(file_path))
+            blocks = _line_blocks(relative_path, content, "doc")
+    except Exception as exc:
+        if ext not in {".doc", ".docx", ".xls", ".xlsx"}:
+            raise
+        blocks = []
+        parser_error = str(exc)
+    else:
+        parser_error = ""
+
+    if any(block.get("content") for block in blocks):
+        return blocks
+    if ext == ".docx" and _is_incomplete_docx_package(file_path):
+        raise RuntimeError("DOCX 包缺少 word/document.xml 正文部件")
+    if ext != ".docx":
+        return blocks
+    fallback_text, fallback_error = _convert_office_to_text(file_path)
+    if fallback_text:
+        return _line_blocks(relative_path, clean_text(fallback_text), "libreoffice")
+    if ext in {".doc", ".docx", ".xls", ".xlsx"}:
+        detail = parser_error or "原格式解析器没有提取到文本"
+        if fallback_error:
+            detail += f"；LibreOffice 回退失败：{fallback_error}"
+        raise RuntimeError(detail)
+    return blocks
+
+
+def _is_incomplete_docx_package(file_path: str) -> bool:
+    try:
+        with zipfile.ZipFile(file_path) as archive:
+            names = set(archive.namelist())
+            return "[Content_Types].xml" in names and "word/document.xml" not in names
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def _convert_office_to_text(file_path: str) -> tuple[str, str]:
+    executable = os.environ.get("LIBREOFFICE_PATH") or shutil.which("soffice") or shutil.which("libreoffice")
+    if not executable:
+        return "", "未配置 LIBREOFFICE_PATH，且 PATH 中未找到 soffice/libreoffice"
+    try:
+        with tempfile.TemporaryDirectory(prefix="review-office-text-") as output_dir:
+            profile_dir = os.path.join(output_dir, "profile")
+            result = subprocess.run(
+                [
+                    executable,
+                    "--headless",
+                    "--nologo",
+                    "--nodefault",
+                    "--nolockcheck",
+                    f"-env:UserInstallation={Path(profile_dir).as_uri()}",
+                    "--convert-to",
+                    "txt:Text",
+                    "--outdir",
+                    output_dir,
+                    file_path,
+                ],
+                capture_output=True,
+                timeout=12,
+                check=False,
+            )
+            output_path = os.path.join(output_dir, os.path.splitext(os.path.basename(file_path))[0] + ".txt")
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout).decode("utf-8", "replace").strip()[:300]
+                return "", detail or f"soffice 返回码 {result.returncode}"
+            if not os.path.isfile(output_path):
+                detail = result.stderr.decode("utf-8", "replace").strip()[:300]
+                return "", detail or "soffice 未生成文本文件"
+            with open(output_path, "rb") as handle:
+                text = handle.read().decode("utf-8-sig", "replace")
+            return (text, "") if text.strip() else ("", "soffice 导出的文本为空")
+    except subprocess.TimeoutExpired:
+        return "", "soffice 转换超时"
+    except Exception as exc:
+        return "", str(exc)[:300]
+
+
+def _structured_txt(file_path: str, relative_path: str) -> list[dict]:
+    content = clean_text(_parse_txt(file_path))
+    blocks = []
+    header = None
+    for line_number, raw_line in enumerate((content or "").splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            header = None
+            continue
+        cells = line.split("\t")
+        if len(cells) > 1 and _looks_like_structured_header(cells):
+            header = cells
+        elif len(cells) < 2:
+            header = None
+        location = {"line": line_number, "page": None, "sheet": None, "row": None}
+        blocks.append(_structured_block(
+            relative_path,
+            line,
+            location,
+            f"line-{line_number}",
+            _column_metadata(cells, header) if header and len(cells) > 1 else [],
+            header if header and len(cells) > 1 else [],
+        ))
+    return blocks
+
+
+def _looks_like_structured_header(cells: list[str]) -> bool:
+    accepted = {
+        "host", "hostname", "主机", "主机名", "主机名称", "服务器", "服务器名", "节点名",
+        "ip", "ip地址", "ipv4", "ipv6", "url", "接口地址", "用户名", "账号", "账户", "涉及主机",
+        "system", "系统", "系统名称", "os", "操作系统", "environment", "环境", "运行环境",
+        "method", "请求方法", "端口", "port", "服务", "服务名称", "角色", "权限", "用途", "访问控制台地址",
+    }
+    normalized = {re.sub(r"[\s:：()（）_\-]", "", str(cell or "").strip().lower()) for cell in cells}
+    return len(normalized & accepted) >= 2
+
+
+def _structured_docx(file_path: str, relative_path: str) -> list[dict]:
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    doc = Document(file_path)
+    blocks: list[dict] = []
+    for index, paragraph in enumerate(doc.paragraphs, start=1):
+        text = clean_text(paragraph.text or "")
+        if text:
+            blocks.append(_structured_block(relative_path, text, {
+                "paragraph": index,
+                "page": None,
+                "sheet": None,
+                "row": None,
+                "line": None,
+            }, f"paragraph-{index}"))
+
+    for table_index, table in enumerate(doc.tables, start=1):
+        table_header = None
+        for row_index, row in enumerate(table.rows, start=1):
+            cells = [clean_text(cell.text or "") for cell in row.cells]
+            if not any(cells):
+                continue
+            is_header = table_header is None and _looks_like_structured_header(cells)
+            if is_header:
+                table_header = cells
+            text = "\t".join(cells)
+            if table_header and not is_header:
+                text = "表头：" + "\t".join(table_header) + "\n" + text
+            blocks.append(_structured_block(relative_path, text, {
+                "paragraph": None,
+                "table": table_index,
+                "row": row_index,
+                "page": None,
+                "sheet": None,
+                "line": None,
+            }, f"table-{table_index}-row-{row_index}", _column_metadata(cells, table_header) if table_header and not is_header else [], table_header if table_header and not is_header else []))
+
+    # Headers, footers, and text-box text are not exposed consistently by the
+    # high-level API, so collect their XML text only when it is not duplicated.
+    seen = {str(block["content"]) for block in blocks}
+    for section_index, section in enumerate(doc.sections, start=1):
+        for kind, container in (("header", section.header), ("footer", section.footer)):
+            parts = [p.text or "" for p in container.paragraphs]
+            parts.extend("\t".join(cell.text.strip() for cell in row.cells) for table in container.tables for row in table.rows)
+            text_box_parts = [
+                node.text for node in container._element.iter(qn("w:t"))
+                if node.text and node.getparent() is not None
+                and any(parent.tag == qn("w:txbxContent") for parent in node.iterancestors())
+            ]
+            parts.extend(text_box_parts)
+            text = clean_text("\n".join(parts))
+            if text and text not in seen:
+                blocks.append(_structured_block(relative_path, text, {
+                    "section": section_index,
+                    "part": kind,
+                    "page": None,
+                    "sheet": None,
+                    "row": None,
+                    "line": None,
+                }, f"{kind}-{section_index}"))
+                seen.add(text)
+
+    text_box_text = clean_text(" ".join(
+        node.text for node in doc.part.element.iter(qn("w:t"))
+        if node.text and node.getparent() is not None
+        and any(parent.tag == qn("w:txbxContent") for parent in node.iterancestors())
+    ))
+    if text_box_text and text_box_text not in seen:
+        blocks.append(_structured_block(relative_path, text_box_text, {
+            "part": "text_box",
+            "page": None,
+            "sheet": None,
+            "row": None,
+            "line": None,
+        }, "text-box"))
+    return blocks
+
+
+def _structured_xlsx(file_path: str, relative_path: str) -> list[dict]:
+    from openpyxl import load_workbook
+
+    blocks: list[dict] = []
+    wb = load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        for sheet in wb.worksheets:
+            header = None
+            for row_number, row in enumerate(sheet.iter_rows(values_only=True), start=1):
+                cells = ["" if value is None else str(value).strip() for value in row]
+                if not any(cells):
+                    continue
+                is_header = header is None and _looks_like_structured_header(cells)
+                if is_header:
+                    header = (row_number, cells)
+                text = "\t".join(cells)
+                if header and not is_header:
+                    text = "表头：" + "\t".join(header[1]) + "\n" + text
+                blocks.append(_structured_block(relative_path, text, {
+                    "sheet": sheet.title,
+                    "row": row_number,
+                    "page": None,
+                    "line": None,
+                }, f"{sheet.title}-row-{row_number}", _column_metadata(cells, header[1] if header and not is_header else []), header[1] if header and not is_header else []))
+    finally:
+        wb.close()
+    return blocks
+
+
+def _structured_xls(file_path: str, relative_path: str) -> list[dict]:
+    import xlrd
+
+    blocks: list[dict] = []
+    book = xlrd.open_workbook(file_path)
+    for sheet in book.sheets():
+        header = None
+        for row_index in range(sheet.nrows):
+            row_number = row_index + 1
+            row = sheet.row_values(row_index)
+            cells = ["" if value is None else str(value).strip() for value in row]
+            if not any(cells):
+                continue
+            is_header = header is None and _looks_like_structured_header(cells)
+            if is_header:
+                header = (row_number, cells)
+            text = "\t".join(cells)
+            if header and not is_header:
+                text = "表头：" + "\t".join(header[1]) + "\n" + text
+            blocks.append(_structured_block(relative_path, text, {
+                "sheet": sheet.name,
+                "row": row_number,
+                "page": None,
+                "line": None,
+            }, f"{sheet.name}-row-{row_number}", _column_metadata(cells, header[1] if header and not is_header else []), header[1] if header and not is_header else []))
+    return blocks
+
+
+def _structured_pdf(file_path: str, relative_path: str) -> list[dict]:
+    import pdfplumber
+
+    blocks: list[dict] = []
+    with pdfplumber.open(file_path) as pdf:
+        for page_number, page in enumerate(pdf.pages, start=1):
+            text = clean_text(page.extract_text() or "")
+            if text:
+                blocks.append(_structured_block(relative_path, text, {
+                    "page": page_number,
+                    "sheet": None,
+                    "row": None,
+                    "line": None,
+                }, f"page-{page_number}"))
+            for table_index, table in enumerate(page.extract_tables() or [], start=1):
+                header = next((row for row in table if row and any(str(cell or "").strip() for cell in row)), None)
+                for row_index, row in enumerate(table, start=1):
+                    cells = [clean_text(str(cell or "")) for cell in row]
+                    if not any(cells):
+                        continue
+                    row_text = "\t".join(cells)
+                    if header and row_index != 1:
+                        row_text = "表头：" + "\t".join(clean_text(str(cell or "")) for cell in header) + "\n" + row_text
+                    blocks.append(_structured_block(relative_path, row_text, {
+                        "page": page_number,
+                        "table": table_index,
+                        "row": row_index,
+                        "sheet": None,
+                        "line": None,
+                    }, f"page-{page_number}-table-{table_index}-row-{row_index}", _column_metadata(cells, header or []), header or []))
+    return blocks
+
+
+def _line_blocks(relative_path: str, content: str, location_key: str) -> list[dict]:
+    blocks = []
+    for line_number, line in enumerate((content or "").splitlines(), start=1):
+        line = line.strip()
+        if line:
+            location = {"line": line_number, "page": None, "sheet": None, "row": None}
+            blocks.append(_structured_block(
+                relative_path,
+                line,
+                location,
+                f"{location_key}-{line_number}",
+            ))
+    return blocks
+
+
+def _structured_block(path: str, content: str, location: dict, block_id: str, source_columns: list[dict] | None = None, source_headers: list[str] | None = None) -> dict:
+    return {
+        "file_name": os.path.basename(path),
+        "path": path,
+        "content": clean_text(content),
+        "source_location": location,
+        "source_columns": source_columns or [],
+        "source_headers": source_headers or [],
+        "block_id": block_id,
+    }
+
+
+def _column_metadata(cells: list[str], headers: list[str] | None = None) -> list[dict]:
+    headers = headers or []
+    return [
+        {"column": index, "header": headers[index - 1] if index <= len(headers) else "", "value": value}
+        for index, value in enumerate(cells, start=1)
+        if value
+    ]
+
+
+def _location_sort_key(location: dict | None) -> tuple:
+    location = location if isinstance(location, dict) else {}
+    return (
+        str(location.get("sheet") or ""),
+        location.get("page") or 0,
+        location.get("row") or 0,
+        location.get("line") or 0,
+        location.get("paragraph") or 0,
+        location.get("table") or 0,
+    )
 
 
 def _file_time_entry(file_path: str) -> dict:

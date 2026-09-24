@@ -1,5 +1,6 @@
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -50,7 +51,7 @@ class EntityExtractionTests(unittest.TestCase):
         self.assertEqual(account["association_method"], "explicit")
 
     def test_ai_is_called_once_and_untrusted_hosts_are_rejected(self):
-        self.write_material("材料.txt", "主机名：app.example.com\n")
+        self.write_material("材料.txt", "系统：订单系统 主机名：app.example.com\n")
         calls = []
 
         def fake_call(text):
@@ -60,7 +61,7 @@ class EntityExtractionTests(unittest.TestCase):
                     {
                         "hostname": "app.example.com",
                         "source_file": "材料.txt",
-                        "evidence": "主机名：app.example.com",
+                        "evidence": "系统：订单系统 主机名：app.example.com",
                         "system": "订单系统",
                     },
                     {
@@ -71,7 +72,7 @@ class EntityExtractionTests(unittest.TestCase):
                     {
                         "hostname": "redis.conf",
                         "source_file": "材料.txt",
-                        "evidence": "主机名：app.example.com",
+                        "evidence": "系统：订单系统 主机名：app.example.com",
                     },
                 ],
                 "interfaces": [],
@@ -95,6 +96,112 @@ class EntityExtractionTests(unittest.TestCase):
         hostnames = {name for host in result["hosts"] for name in host.get("hostnames", [])}
         self.assertNotIn("fake.example.com", hostnames)
         self.assertNotIn("redis.conf", hostnames)
+
+    def test_long_material_is_split_and_tail_files_reach_ai(self):
+        self.write_material("01-first.txt", "A" * 350)
+        self.write_material("99-last.txt", "tail-marker https://api.example.com/final")
+        calls = []
+        lock = threading.Lock()
+        barrier = threading.Barrier(2)
+        active = 0
+        peak_active = 0
+
+        def fake_call(text):
+            nonlocal active, peak_active
+            calls.append(text)
+            with lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            barrier.wait(timeout=3)
+            with lock:
+                active -= 1
+            return {"hosts": [], "interfaces": [], "accounts": []}
+
+        with patch.object(entity_extractor, "AI_API_KEY", "test-key"), patch.object(
+            entity_extractor, "ENTITY_EXTRACTION_CHUNK_SIZE", 120
+        ), patch.object(entity_extractor, "ENTITY_EXTRACTION_CONCURRENCY", 3), patch.object(
+            entity_extractor, "_call_ai", fake_call
+        ):
+            result = entity_extractor.extract_entity_information(str(self.root), enabled=True)
+
+        self.assertGreater(len(calls), 1)
+        self.assertGreaterEqual(peak_active, 2)
+        self.assertTrue(any("tail-marker" in call for call in calls))
+        self.assertTrue(result["ai_called"])
+        self.assertTrue(any("https://api.example.com/final" == item["url"] for item in result["interfaces"]))
+
+    def test_ai_enrichment_requires_matching_source_evidence_and_tracks_conflicts(self):
+        self.write_material("hosts.txt", "host: app.example.com os: Linux\nhost: app.example.com os: Windows")
+
+        def fake_call(text):
+            os_name = "Linux" if "Linux" in text else "Windows"
+            evidence = next(line for line in text.splitlines() if "os:" in line)
+            return {
+                "hosts": [{
+                    "hostname": "app.example.com",
+                    "os": os_name,
+                    "environment": "",
+                    "ports": [],
+                    "services": [],
+                    "source_file": "hosts.txt",
+                    "evidence": evidence,
+                    "confidence": "high",
+                }, {
+                    "hostname": "invented.example.com",
+                    "os": "Unknown OS",
+                    "source_file": "hosts.txt",
+                    "evidence": "not present in source",
+                }],
+                "interfaces": [],
+                "accounts": [],
+            }
+
+        with patch.object(entity_extractor, "AI_API_KEY", "test-key"), patch.object(
+            entity_extractor, "ENTITY_EXTRACTION_CHUNK_SIZE", 80
+        ), patch.object(entity_extractor, "_call_ai", fake_call):
+            result = entity_extractor.extract_entity_information(str(self.root), enabled=True)
+
+        host = next(item for item in result["hosts"] if "app.example.com" in item["hostnames"])
+        self.assertEqual(host["os"], ["Linux", "Windows"])
+        self.assertEqual(host["conflicts"][0]["field"], "os")
+        self.assertTrue(host["source_evidence"])
+        self.assertEqual(host["source_evidence"][0]["location"]["line"], 1)
+        self.assertNotIn("invented.example.com", {name for item in result["hosts"] for name in item["hostnames"]})
+
+    def test_rule_extraction_keeps_new_fields_empty_without_evidence(self):
+        self.write_material("account.txt", "用户名：operator")
+        result = entity_extractor.extract_entity_information(str(self.root), enabled=False)
+        account = result["accounts"][0]
+        self.assertEqual(account["role"], "")
+        self.assertEqual(account["permissions"], [])
+        self.assertEqual(account["purpose"], "")
+
+    def test_account_identity_is_enriched_without_duplicate_for_same_source(self):
+        accumulator = entity_extractor._Accumulator()
+        accumulator._add_account("operator", "", "", "account.txt", "用户名：operator")
+        accumulator._add_account("operator", "Order System", "", "account.txt", "用户名：operator 系统：Order System")
+
+        accounts = accumulator.finalize()["accounts"]
+        self.assertEqual(len(accounts), 1)
+        self.assertEqual(accounts[0]["system"], "Order System")
+
+    def test_failed_ai_chunk_keeps_other_results_and_marks_partial(self):
+        self.write_material("01-failure.txt", "chunk-fails")
+        self.write_material("02-valid.txt", "https://api.example.com/healthy")
+
+        def fake_call(text):
+            if "chunk-fails" in text:
+                raise RuntimeError("temporary model failure")
+            return {"hosts": [], "interfaces": [], "accounts": []}
+
+        with patch.object(entity_extractor, "AI_API_KEY", "test-key"), patch.object(
+            entity_extractor, "AI_MAX_RETRIES", 1
+        ), patch.object(entity_extractor, "_call_ai", fake_call):
+            result = entity_extractor.extract_entity_information(str(self.root), enabled=True)
+
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(any(item["url"] == "https://api.example.com/healthy" for item in result["interfaces"]))
+        self.assertTrue(any("01-failure.txt" in warning for warning in result["warnings"]))
 
     def test_file_names_and_code_identifiers_are_not_hostnames(self):
         self.write_material(
@@ -188,6 +295,149 @@ class EntityExtractionTests(unittest.TestCase):
             ips,
             {"2.2.1.1", "2.2.1.2", "2.2.1.3", "2.2.1.4", "2.2.1.5", "2001:db8::1"},
         )
+
+    def test_structured_rows_keep_host_attributes_local_and_do_not_pair_multiple_values(self):
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["Hostname", "IP", "OS", "System"])
+        sheet.append(["app-a.example.com", "10.0.0.1", "Linux", "Order"])
+        sheet.append(["app-b.example.com", "10.0.0.2", "Windows", "Billing"])
+        workbook.save(self.root / "hosts.xlsx")
+
+        result = entity_extractor.extract_entity_information(str(self.root), enabled=False)
+        hosts = {host["hostnames"][0]: host for host in result["hosts"]}
+
+        self.assertEqual(hosts["app-a.example.com"]["ips"], ["10.0.0.1"])
+        self.assertEqual(hosts["app-a.example.com"]["os"], "Linux")
+        self.assertEqual(hosts["app-a.example.com"]["system"], "Order")
+        self.assertEqual(hosts["app-b.example.com"]["ips"], ["10.0.0.2"])
+        self.assertEqual(hosts["app-b.example.com"]["os"], "Windows")
+        self.assertEqual(hosts["app-b.example.com"]["system"], "Billing")
+
+    def test_ai_attributes_must_come_from_the_matching_table_column(self):
+        accumulator = entity_extractor._Accumulator()
+        block = {
+            "path": "hosts.xlsx",
+            "block_id": "Sheet1-row-2",
+            "content": "Hostname\tEnvironment\napp.example.com\tproduction",
+            "source_location": {"sheet": "Sheet1", "row": 2},
+            "source_columns": [
+                {"column": 1, "header": "Hostname", "value": "app.example.com"},
+                {"column": 2, "header": "Environment", "value": "production"},
+            ],
+            "source_headers": ["Hostname", "Environment"],
+        }
+        accumulator.merge_ai({"hosts": [{
+            "hostname": "app.example.com",
+            "os": "production",
+            "source_file": "hosts.xlsx",
+            "source_block_id": "Sheet1-row-2",
+            "evidence": block["content"],
+        }]}, {"hosts.xlsx": [block]})
+
+        hosts = accumulator.finalize()["hosts"]
+        self.assertEqual(len(hosts), 1)
+        self.assertEqual(hosts[0]["hostnames"], ["app.example.com"])
+        self.assertEqual(hosts[0]["os"], "")
+
+    def test_ai_invalid_host_identifier_is_skipped_without_aborting_merge(self):
+        accumulator = entity_extractor._Accumulator()
+        block = {
+            "path": "hosts.txt",
+            "block_id": "line-1",
+            "content": "host value: https://app.example.com/path; fallback host: valid.example.com",
+            "source_location": {"line": 1},
+            "source_columns": [],
+        }
+
+        accumulator.merge_ai({"hosts": [
+            {
+                "hostname": "https://app.example.com/path",
+                "source_file": "hosts.txt",
+                "source_block_id": "line-1",
+                "evidence": block["content"],
+            },
+            {
+                "hostname": "valid.example.com",
+                "source_file": "hosts.txt",
+                "source_block_id": "line-1",
+                "evidence": "valid.example.com",
+            },
+        ]}, {"hosts.txt": [block]})
+
+        hosts = accumulator.finalize()["hosts"]
+        self.assertEqual(len(hosts), 1)
+        self.assertEqual(hosts[0]["hostnames"], ["valid.example.com"])
+
+    def test_personnel_evidence_is_not_accepted_as_ai_account(self):
+        accumulator = entity_extractor._Accumulator()
+        block = {
+            "path": "contacts.xlsx",
+            "block_id": "Sheet1-row-2",
+            "content": "维护人员\t陈立衡",
+            "source_location": {"sheet": "Sheet1", "row": 2},
+            "source_columns": [
+                {"column": 1, "header": "维护人员", "value": "陈立衡"},
+            ],
+        }
+
+        accumulator.merge_ai({"accounts": [{
+            "username": "陈立衡",
+            "source_file": "contacts.xlsx",
+            "source_block_id": "Sheet1-row-2",
+            "evidence": block["content"],
+        }]}, {"contacts.xlsx": [block]})
+
+        self.assertEqual(accumulator.finalize()["accounts"], [])
+
+    def test_account_column_survives_when_same_row_has_personnel_column(self):
+        accumulator = entity_extractor._Accumulator()
+        block = {
+            "path": "accounts.xlsx",
+            "block_id": "Sheet1-row-2",
+            "content": "账号\t维护人员\nsvc_openapi\t陈立衡",
+            "source_location": {"sheet": "Sheet1", "row": 2},
+            "source_columns": [
+                {"column": 1, "header": "账号", "value": "svc_openapi"},
+                {"column": 2, "header": "维护人员", "value": "陈立衡"},
+            ],
+        }
+
+        accumulator.merge_ai({"accounts": [{
+            "username": "svc_openapi",
+            "source_file": "accounts.xlsx",
+            "source_block_id": "Sheet1-row-2",
+            "source_column": 1,
+            "evidence": block["content"],
+        }]}, {"accounts.xlsx": [block]})
+
+        accounts = accumulator.finalize()["accounts"]
+        self.assertEqual([item["username"] for item in accounts], ["svc_openapi"])
+
+    def test_explicit_account_field_is_kept_but_personnel_phrase_is_rejected(self):
+        self.write_material(
+            "accounts.txt",
+            "用户名：svc_openapi\n维护人员：陈立衡\n联系人：李明",
+        )
+        result = entity_extractor.extract_entity_information(str(self.root), enabled=False)
+        usernames = {item["username"] for item in result["accounts"]}
+
+        self.assertEqual(usernames, {"svc_openapi"})
+
+    def test_sensitive_values_are_removed_from_entity_evidence_and_encoded_urls(self):
+        evidence = entity_extractor._clean_evidence(
+            "CREATE USER demo IDENTIFIED BY SecretValue123; 密码为 AnotherSecret456"
+        )
+        url = entity_extractor._normalize_url(
+            "https://api.example.com/run?params=%3CUser%3E%3CPassword%3ESecretValue123%3C%2FPassword%3E%3C%2FUser%3E"
+        )
+
+        self.assertNotIn("SecretValue123", evidence)
+        self.assertNotIn("AnotherSecret456", evidence)
+        self.assertIn("[敏感凭据已移除]", evidence)
+        self.assertEqual(url, "https://api.example.com/run")
 
     def test_placeholder_hostname_in_url_is_filtered_but_url_is_kept(self):
         self.write_material(
