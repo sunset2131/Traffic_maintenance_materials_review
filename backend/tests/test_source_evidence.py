@@ -7,7 +7,10 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-import fitz
+try:
+    import pymupdf as fitz
+except ModuleNotFoundError:  # pragma: no cover - compatibility with older PyMuPDF releases
+    import fitz
 from docx import Document
 from openpyxl import Workbook
 from sqlalchemy import create_engine

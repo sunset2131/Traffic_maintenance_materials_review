@@ -84,6 +84,16 @@ python -m pip install --upgrade pip
 pip install -r backend/requirements.txt
 ```
 
+如果启动时报 `No module named 'fitz'`，不要安装名为 `fitz` 的同名第三方包。项目使用的是 `PyMuPDF`，它的当前导入名是 `pymupdf`。请使用启动服务的同一个 Python 解释器安装并验证：
+
+```bash
+python -m pip uninstall -y fitz
+python -m pip install --upgrade PyMuPDF
+python -c "import pymupdf; print(pymupdf.__file__)"
+```
+
+如果服务器使用虚拟环境，请将上面的 `python` 替换为该环境的完整路径，例如 `.venv/bin/python` 或 `.venv\\Scripts\\python.exe`。不要单独使用 `pip`，以免依赖安装到了另一个 Python 环境。
+
 如果材料中包含旧版 `.doc` 文件，请安装 `antiword` 并确保它在 `PATH` 中，或在 `.env` 中设置 `ANTIWORD_PATH`。
 
 ### 5. 安装前端依赖

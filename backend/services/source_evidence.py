@@ -11,7 +11,11 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-import fitz
+try:
+    # PyMuPDF's current import name avoids the unrelated package published as ``fitz``.
+    import pymupdf as fitz
+except ModuleNotFoundError:  # pragma: no cover - compatibility with older PyMuPDF releases
+    import fitz
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
