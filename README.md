@@ -96,6 +96,30 @@ python -c "import pymupdf; print(pymupdf.__file__)"
 
 如果材料中包含旧版 `.doc` 文件，请安装 `antiword` 并确保它在 `PATH` 中，或在 `.env` 中设置 `ANTIWORD_PATH`。
 
+### 4.1 便携离线包的依赖更新
+
+如果通过根目录的 `project.bat` 启动，且项目目录包含 `localinstall\runtime\python\python.exe`，启动器会优先使用这个便携 Python。它是 Python embeddable runtime，默认不包含 `pip`，因此下面的命令会失败，这是正常现象：
+
+```bat
+localinstall\runtime\python\python.exe -m pip install ...
+```
+
+便携包需要在一台可以访问 Python 官方源的 Windows x64 机器上重新生成。请在项目根目录执行：
+
+```bat
+localinstall\export-dependencies.bat
+```
+
+该脚本会根据当前 `backend\requirements.txt` 重新下载并安装所有 Python wheel，包括 `PyMuPDF`，同时更新 `localinstall\manifests\requirements.txt`。生成完成后，将整个 `localinstall` 目录复制到服务器，再执行 `localinstall\install-offline.bat`。不要只复制 `backend` 源码，也不要在服务器上安装名为 `fitz` 的包。
+
+可以用下面的命令确认便携运行时已经包含正确的库：
+
+```bat
+localinstall\runtime\python\python.exe -c "import pymupdf; print(pymupdf.__file__)"
+```
+
+如果服务器无法访问外网，应在可联网机器完成 `export-dependencies.bat` 后再把完整离线包复制过去；服务器上的 embeddable Python 不需要也不应该单独安装 pip。
+
 ### 5. 安装前端依赖
 
 ```powershell

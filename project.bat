@@ -83,6 +83,16 @@ if "!BACKEND_RUNNING!"=="0" (
         echo [ERROR] Python was not found in PATH.
         set "START_FAILED=1"
     )
+    if "!START_FAILED!"=="0" (
+        "%PROJECT_PYTHON%" -c "import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai" >nul 2>nul
+        if errorlevel 1 (
+            echo [ERROR] Portable Python dependencies are incomplete, especially PyMuPDF.
+            echo [ERROR] Do not run -m pip in localinstall\runtime\python; it is an embeddable runtime without pip.
+            echo [ERROR] Run localinstall\export-dependencies.bat on an internet-connected Windows x64 machine,
+            echo [ERROR] then copy the regenerated localinstall directory to this machine.
+            set "START_FAILED=1"
+        )
+    )
     if not exist "%PROJECT_ROOT%backend\main.py" (
         echo [ERROR] backend\main.py was not found.
         set "START_FAILED=1"
