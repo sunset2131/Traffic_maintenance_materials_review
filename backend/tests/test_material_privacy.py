@@ -37,6 +37,18 @@ class MaterialPrivacyTests(unittest.TestCase):
         )
         self.assertNotIn("extracted_information", result)
 
+    def test_can_disable_material_redaction(self):
+        report = {
+            "reason": "contact zhangsan@example.com at 13812345678 from 192.168.1.10",
+            "extracted_information": {
+                "hosts": [{"hostname": "prod-host", "ip": "192.168.1.10"}],
+            },
+        }
+
+        result = redact_material_report(report, redact_sensitive_values=False)
+
+        self.assertEqual(result, report)
+
     def test_masks_nested_contact_field_values(self):
         report = {
             "check_results": [{

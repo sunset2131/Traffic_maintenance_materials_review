@@ -11,6 +11,7 @@ from fastapi import FastAPI, File, UploadFile, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from config import (
     BACKEND_HOST,
@@ -22,6 +23,7 @@ from config import (
     HANDOVER_ALLOWED_ORIGINS,
     HANDOVER_ATTACHMENT_DIR,
     ENTITY_INFORMATION_ENABLED,
+    MATERIAL_PRIVACY_REDACTION_ENABLED,
 )
 from db.init_db import init_db
 from db.models import ReviewRun, System
@@ -53,6 +55,12 @@ from services.review_store import (
     get_system_runs,
     list_systems,
     update_system_alias,
+)
+from services.source_evidence import (
+    EvidencePreviewError,
+    build_evidence_preview,
+    list_item_evidence,
+    office_converter_available,
 )
 from services.system_service import SystemAliasValidationError
 from services.handover_errors import HandoverError
@@ -114,7 +122,7 @@ app.add_middleware(
     allow_credentials=bool(handover_origins),
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "X-Evidence-Matches", "X-Evidence-Preview-Status"],
 )
 
 
@@ -145,6 +153,7 @@ async def health_check():
         "review_task_manager": "ready" if manager is not None and manager.ready else "unavailable",
         "review_task_running": running_count,
         "review_task_queued": queued_count,
+        "source_preview_converter": "ready" if office_converter_available() else "unavailable",
     }
 
 
@@ -202,6 +211,7 @@ async def review_archive(file: UploadFile = File(...)):
     return redact_material_report(
         sanitize_report_extracted_information(report),
         include_entity_information=ENTITY_INFORMATION_ENABLED,
+        redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
     )
 
 
@@ -319,6 +329,40 @@ async def get_review_run_raw_report(run_id: int):
     return result
 
 
+@app.get("/api/review-runs/{run_id}/items/{item_id}/evidence")
+async def get_review_item_evidence(run_id: int, item_id: int):
+    try:
+        return await run_in_threadpool(_list_item_evidence, run_id, item_id)
+    except EvidencePreviewError as exc:
+        raise HTTPException(status_code=exc.http_status, detail={"code": exc.status, "message": exc.message})
+
+
+@app.get("/api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/preview.pdf")
+async def get_review_item_evidence_preview(run_id: int, item_id: int, evidence_id: str):
+    try:
+        pdf_bytes, matches, preview_status = await run_in_threadpool(_build_item_evidence_preview, run_id, item_id, evidence_id)
+    except EvidencePreviewError as exc:
+        raise HTTPException(status_code=exc.http_status, detail={"code": exc.status, "message": exc.message})
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "X-Evidence-Matches": ",".join(f"{page}:{x}:{y}" for page, x, y in matches),
+            "X-Evidence-Preview-Status": preview_status,
+        },
+    )
+
+
+def _list_item_evidence(run_id: int, item_id: int) -> dict:
+    with SessionLocal() as db:
+        return list_item_evidence(db, run_id, item_id)
+
+
+def _build_item_evidence_preview(run_id: int, item_id: int, evidence_id: str):
+    with SessionLocal() as db:
+        return build_evidence_preview(db, run_id, item_id, evidence_id)
+
+
 @app.get("/api/review-runs/{run_id}/notifications")
 async def get_review_run_notifications(run_id: int):
     """获取某次审核的邮件通知发送状态。"""
@@ -389,6 +433,7 @@ def _load_review_export(db, run_id: int) -> tuple[ReviewRun, System | None, dict
     merged_report = redact_material_report(
         sanitize_report_extracted_information(merged_report),
         include_entity_information=ENTITY_INFORMATION_ENABLED,
+        redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
     )
     return run, db.get(System, run.system_id), merged_report
 

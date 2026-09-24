@@ -393,6 +393,7 @@
               </p>
               <ReviewResult
                 :result="currentReport"
+                :run-id="selectedRunId"
                 :loading="detailLoading"
                 :file-name="currentFileName"
                 embedded

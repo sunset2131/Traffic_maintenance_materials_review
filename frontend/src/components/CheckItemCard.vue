@@ -71,7 +71,13 @@
       <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-xs font-semibold text-slate-400">#{{ String(index + 1).padStart(2, '0') }}</span>
-          <h4 class="text-base font-semibold text-slate-950">{{ item.item_name || '未命名检查项' }}</h4>
+          <button
+            type="button"
+            class="text-left text-base font-semibold text-slate-950 underline decoration-slate-300 underline-offset-4 hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-teal-600"
+            :disabled="!item.review_item_id"
+            :title="item.review_item_id ? '查看检查项详情和源文件证据' : '该检查项没有可用的详情记录'"
+            @click="$emit('open-item', item, $event.currentTarget)"
+          >{{ item.item_name || '未命名检查项' }}</button>
           <span :class="['status-pill', levelClass]">{{ levelText }}</span>
           <span :class="['status-pill', passStatus.className]">
             {{ passStatus.text }}
@@ -188,6 +194,7 @@ const props = defineProps({
     default: 0,
   },
 })
+defineEmits(['open-item'])
 
 const score = computed(() => Number(props.item.score ?? 0))
 const deductions = computed(() => props.item.deductions || [])

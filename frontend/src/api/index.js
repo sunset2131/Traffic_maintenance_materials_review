@@ -93,6 +93,24 @@ export function fetchReviewRun(runId) {
   return api.get(`/review-runs/${runId}`).then((response) => response.data)
 }
 
+export function fetchItemEvidence(runId, itemId) {
+  return api.get(`/review-runs/${runId}/items/${itemId}/evidence`).then((response) => response.data)
+}
+
+export function fetchEvidencePreview(runId, itemId, evidenceId) {
+  return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/preview.pdf`, {
+    responseType: 'blob',
+  }).then((response) => ({
+    blob: response.data,
+    status: response.headers?.['x-evidence-preview-status'] || 'ready',
+    matches: (response.headers?.['x-evidence-matches'] || '')
+      .split(',')
+      .map((entry) => entry.split(':').map(Number))
+      .filter((entry) => entry.length === 3 && Number.isInteger(entry[0]) && entry[0] > 0 && entry.every(Number.isFinite))
+      .map(([page, x, y]) => ({ page, x, y })),
+  }))
+}
+
 export function fetchReviewRunRaw(runId) {
   return api.get(`/review-runs/${runId}/raw`).then((response) => response.data)
 }

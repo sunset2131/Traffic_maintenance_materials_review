@@ -108,6 +108,9 @@ AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败�
 ENTITY_EXTRACTION_ENABLED = _bool_from_env("ENTITY_EXTRACTION_ENABLED", True)
 # Controls both entity extraction and whether the information-extraction view is exposed.
 ENTITY_INFORMATION_ENABLED = _bool_from_env("ENTITY_INFORMATION_ENABLED", False)
+# Controls masking of sensitive values copied from uploaded review materials.
+# Keep this enabled by default; disable only in trusted environments.
+MATERIAL_PRIVACY_REDACTION_ENABLED = _bool_from_env("MATERIAL_PRIVACY_REDACTION_ENABLED", True)
 # GLM-5.3 / GLM-5.3-FLASH 仅支持 max、high、low；GLM-5.3 不能关闭思考。
 AI_THINKING_TYPE = os.environ.get("AI_THINKING_TYPE", "enabled").strip() or "enabled"
 AI_REASONING_EFFORT = os.environ.get("AI_REASONING_EFFORT", "low").strip() or "low"

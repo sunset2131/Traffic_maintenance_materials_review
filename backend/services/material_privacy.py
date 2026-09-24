@@ -27,23 +27,33 @@ _URL_KEYS = {"url", "uri", "endpoint", "address_url", "\u8bbf\u95ee\u5730\u5740"
 _PERSON_VALUE_KEYS = {"value", "name", "text", "content", "result", "raw", "display_value"}
 
 
-def redact_material_report(report: dict | None, *, include_entity_information: bool = True) -> dict:
-    """Return a redacted copy of a material-derived report.
+def redact_material_report(
+    report: dict | None,
+    *,
+    include_entity_information: bool = True,
+    redact_sensitive_values: bool = True,
+) -> dict:
+    """Return a copied material-derived report, optionally redacted.
 
     System names, check-item names, scores and contact records are not treated as
-    sensitive here. The caller decides whether the optional entity extraction
-    section should be exposed at all.
+    sensitive here. The caller decides whether sensitive material values are
+    masked and whether the optional entity extraction section is exposed.
     """
     if not isinstance(report, dict):
         return {}
-    result = redact_material_payload(report)
+    result = redact_material_payload(
+        report,
+        redact_sensitive_values=redact_sensitive_values,
+    )
     if not include_entity_information:
         result.pop("extracted_information", None)
     return result
 
 
-def redact_material_payload(value):
-    """Redact a material-derived dict, list or scalar without changing the input."""
+def redact_material_payload(value, *, redact_sensitive_values: bool = True):
+    """Copy a material-derived value and optionally redact sensitive strings."""
+    if not redact_sensitive_values:
+        return copy.deepcopy(value)
     return _redact_value(copy.deepcopy(value), key=None, context=None)
 
 

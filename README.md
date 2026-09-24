@@ -138,7 +138,8 @@ PowerShell 执行策略不影响 npm 时，也可以使用 `npm run dev`。
 | 思考模式 | `AI_THINKING_TYPE`、`AI_REASONING_EFFORT` | GLM 深度思考开关与推理强度；默认 `enabled` + `low` |
 | 审核限制 | `AI_TIMEOUT`、`AI_MAX_RETRIES`、`MAX_TEXT_LENGTH` | 单次模型请求和输入长度限制 |
 | 审核任务 | `REVIEW_MAX_UPLOAD_BYTES`、`REVIEW_MAX_QUEUED_TASKS`、`REVIEW_ITEM_CONCURRENCY`、`DEBUG_REVIEW_ENDPOINTS_ENABLED` | 上传大小、排队上限、一次审核内检查项并发数（默认 3，最大 8）和同步调试接口开关 |
-| 信息提取 | `ENTITY_EXTRACTION_ENABLED` | 控制非关键属性的 AI 补充；程序枚举仍保留 |
+| 信息提取 | `ENTITY_EXTRACTION_ENABLED`、`ENTITY_INFORMATION_ENABLED` | 控制非关键属性的 AI 补充，以及信息提取结果和页面是否显示 |
+| 材料脱敏 | `MATERIAL_PRIVACY_REDACTION_ENABLED` | 控制审核报告、历史记录和 PDF/XLSX 导出中的 IP、URL、邮箱、电话、主机名和联系人是否脱敏；默认 `true` |
 | 审核通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 审核结束后的负责人邮件通知 |
 | 交维发送 | `HANDOVER_DELIVERY_ENABLED`、`HANDOVER_ALLOWED_ORIGINS`、`HANDOVER_ALLOWED_CLIENT_CIDRS` | 真实发送开关和请求边界 |
 | 档案 AI | `HANDOVER_PROFILE_AI_*` | 可选的独立内部模型；未配置时使用确定性归并 |
@@ -395,6 +396,8 @@ npm.cmd run build
 
 - `AI_TIMEOUT` 只限制单次模型调用。一次审核包含多次调用，总耗时可能明显更长。
 - 正式审核任务队列仍是进程内单 Worker；一次审核内部的检查项可按 `REVIEW_ITEM_CONCURRENCY` 有限并发，信息提取旁路与检查项并行。Uvicorn 必须保持 `--workers 1`；多进程或多实例部署不在当前任务队列保证范围内。
+- 审核报告源文件预览支持 PDF、DOC、DOCX、XLS、XLSX；Office 文件需要在后端机器安装 LibreOffice，或用 `LIBREOFFICE_PATH` 指定 `soffice` 可执行文件。TXT 保留证据文本，不提供版式预览。
+- 若已保存的证据原句无法在源文件中精确命中，仍可打开源文件 PDF，界面会说明未高亮；不会用相似内容代替证据。
 - 若模型接口不支持 `response_format=json_object`，进程会在首次失败后缓存该结果，后续请求不再携带该参数，避免每次都打两枪。
 - 上传接口只等待文件落盘和任务创建，不等待完整审核；前端通过短轮询获取任务终态。
 - 同步调试审核接口默认关闭，仅可通过 `DEBUG_REVIEW_ENDPOINTS_ENABLED=true` 在本地诊断环境启用。

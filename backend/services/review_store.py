@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from config import ENTITY_INFORMATION_ENABLED
+from config import ENTITY_INFORMATION_ENABLED, MATERIAL_PRIVACY_REDACTION_ENABLED
 from db.models import ReviewItem, ReviewRun, System
 from pipeline.entity_extractor import sanitize_report_extracted_information
 
@@ -205,11 +205,21 @@ def stage_recheck_review(
         max_score=_to_optional_float(summary.get("max_score")),
         coverage_rate=_to_optional_float(summary.get("coverage_rate")),
         target_item_names_json=_json_dumps(target_item_names),
-        merged_report_json=_json_dumps(merged_report),
+        merged_report_json="{}",
         raw_report_json=_json_dumps(raw_report),
     )
     db.add(run)
     db.flush()
+
+    current_item_names = {
+        str(item.get("item_name") or "")
+        for item in raw_report.get("check_results") or []
+        if isinstance(item, dict)
+    }
+    for item in merged_report.get("check_results") or []:
+        if str(item.get("item_name") or "") in current_item_names:
+            item["evidence_run_id"] = run.id
+    run.merged_report_json = _json_dumps(merged_report)
 
     for item in merged_report.get("check_results") or []:
         db.add(_build_review_item(run=run, system=system, item=item))
@@ -405,10 +415,21 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
     ).scalars().all()
 
     report = _report_for_display(_loads_json(run.merged_report_json) or {})
+    report_items = report.get("check_results") or []
+    for report_item, stored_item in zip(report_items, items):
+        if isinstance(report_item, dict):
+            report_item["review_item_id"] = stored_item.id
+
     return {
         "run": run_to_dict(run),
         "report": report,
-        "items": [redact_material_payload(item_to_dict(item)) for item in items],
+        "items": [
+            redact_material_payload(
+                item_to_dict(item),
+                redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
+            )
+            for item in items
+        ],
     }
 
 
@@ -430,6 +451,7 @@ def _report_for_display(report: dict) -> dict:
     return redact_material_report(
         sanitized,
         include_entity_information=ENTITY_INFORMATION_ENABLED,
+        redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
     )
 
 
@@ -500,8 +522,6 @@ def _stage_full_review_to_system(
     status = _status_from_summary(summary)
     result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
     run_no = _next_run_no(db, system.id)
-    report_json = _json_dumps(report)
-
     run = ReviewRun(
         system_id=system.id,
         run_no=run_no,
@@ -521,11 +541,17 @@ def _stage_full_review_to_system(
         max_score=_to_optional_float(summary.get("max_score")),
         coverage_rate=_to_optional_float(summary.get("coverage_rate")),
         target_item_names_json=None,
-        merged_report_json=report_json,
-        raw_report_json=report_json,
+        merged_report_json="{}",
+        raw_report_json="{}",
     )
     db.add(run)
     db.flush()
+
+    for item in report.get("check_results") or []:
+        item["evidence_run_id"] = run.id
+    report_json = _json_dumps(report)
+    run.merged_report_json = report_json
+    run.raw_report_json = report_json
 
     for item in report.get("check_results") or []:
         db.add(_build_review_item(run=run, system=system, item=item))
@@ -555,6 +581,7 @@ def _report_for_storage(report: dict) -> dict:
     return redact_material_report(
         sanitized,
         include_entity_information=ENTITY_INFORMATION_ENABLED,
+        redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
     )
 
 

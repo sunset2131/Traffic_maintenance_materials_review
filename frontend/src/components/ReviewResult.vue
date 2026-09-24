@@ -71,6 +71,7 @@
               :key="`${item.item_name}-${index}`"
               :item="item"
               :index="index"
+              @open-item="openItemDetail"
             />
             <div v-if="!visibleCheckResults.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
               当前筛选条件下没有检查项。
@@ -81,12 +82,78 @@
         <CoverageTable :coverage="report.coverage" :summary="summary" />
       </div>
     </div>
+
+    <div v-if="selectedItem" class="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55 p-2 sm:p-5" @click.self="closeItemDetail" @keydown.esc="closeItemDetail">
+      <section ref="dialogRef" class="flex h-[min(92vh,900px)] w-full max-w-[1500px] flex-col overflow-hidden border border-slate-300 bg-white shadow-2xl" role="dialog" aria-modal="true" tabindex="-1" :aria-label="`${selectedItem.item_name || '检查项'}详情`" @keydown.esc="closeItemDetail">
+        <header class="flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 px-4 py-3 sm:px-6">
+          <div class="min-w-0">
+            <p class="text-xs font-semibold text-slate-500">检查项详情</p>
+            <h2 class="mt-1 break-words text-lg font-semibold text-slate-950">{{ selectedItem.item_name || '未命名检查项' }}</h2>
+          </div>
+          <button type="button" class="h-9 w-9 shrink-0 border border-slate-300 text-lg text-slate-600 hover:bg-slate-100" aria-label="关闭详情" title="关闭详情" @click="closeItemDetail">×</button>
+        </header>
+
+        <div class="grid min-h-0 flex-1 lg:grid-cols-[minmax(320px,0.8fr)_minmax(0,1.5fr)]">
+          <div class="min-h-0 overflow-y-auto border-b border-slate-200 p-4 sm:p-5 lg:border-b-0 lg:border-r">
+            <div class="flex flex-wrap items-center gap-2 text-sm">
+              <span class="status-pill" :class="itemPassed(selectedItem) ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'">{{ itemPassed(selectedItem) ? '通过' : '不通过' }}</span>
+              <span class="text-slate-500">评分 {{ selectedItem.score ?? '-' }}</span>
+            </div>
+            <p class="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{{ selectedItem.reason || '暂无审核说明。' }}</p>
+            <div v-if="selectedItem.missing_fields?.length" class="mt-4">
+              <h3 class="text-xs font-semibold text-slate-700">缺失字段</h3>
+              <div class="mt-2 flex flex-wrap gap-2"><span v-for="field in selectedItem.missing_fields" :key="field" class="border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-700">{{ field }}</span></div>
+            </div>
+            <div v-if="selectedItem.suggestions?.length" class="mt-4">
+              <h3 class="text-xs font-semibold text-slate-700">整改建议</h3>
+              <ol class="mt-2 list-inside list-decimal space-y-1 text-xs leading-5 text-slate-600"><li v-for="(suggestion, index) in selectedItem.suggestions" :key="index">{{ suggestion }}</li></ol>
+            </div>
+
+            <h3 class="mt-6 border-b border-slate-200 pb-2 text-sm font-semibold text-slate-900">字段与证据</h3>
+            <div v-if="evidenceLoading" class="py-6 text-center text-sm text-slate-500">正在读取证据…</div>
+            <p v-else-if="evidenceError" class="mt-3 border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ evidenceError }}</p>
+            <div v-else-if="!evidenceRows.length" class="mt-3 border border-slate-200 bg-slate-50 p-3 text-sm text-slate-500">该检查项没有保存字段证据。</div>
+            <div v-else class="mt-3 flex flex-col gap-3">
+              <article v-for="evidence in evidenceRows" :key="evidence.id" class="border border-slate-200 p-3">
+                <div class="flex items-start justify-between gap-2">
+                  <h4 class="break-words text-sm font-semibold text-slate-900">{{ evidence.field_name }}</h4>
+                  <span class="shrink-0 text-xs text-slate-500">{{ evidenceStatusText(evidence.status) }}</span>
+                </div>
+                <p v-if="evidence.value" class="mt-2 break-words text-xs leading-5 text-slate-600"><strong class="text-slate-700">值：</strong>{{ evidence.value }}</p>
+                <p class="mt-2 break-words text-xs leading-5 text-slate-600"><strong class="text-slate-700">来源：</strong>{{ evidence.source_file_name || '未记录来源文件' }}</p>
+                <blockquote class="mt-2 whitespace-pre-wrap break-words border-l-2 border-teal-500 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-700">{{ evidence.evidence }}</blockquote>
+                <button v-if="evidence.status === 'ready'" type="button" class="mt-3 h-8 border border-teal-700 px-3 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50" :disabled="previewLoading" @click="loadPreview(evidence)">
+                  {{ selectedEvidence?.id === evidence.id && previewLoading ? '加载中…' : '查看源文件' }}
+                </button>
+              </article>
+            </div>
+            <p v-if="previewError" class="mt-3 border border-amber-200 bg-amber-50 p-3 text-sm leading-5 text-amber-900">{{ previewError }}</p>
+          </div>
+
+          <div class="flex min-h-0 flex-col bg-slate-100">
+            <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2">
+              <p class="min-w-0 break-words text-xs font-semibold text-slate-700">{{ selectedEvidence?.source_file_name || '源文件预览' }}</p>
+              <div v-if="matches.length > 1" class="flex items-center gap-2">
+                <button type="button" class="h-8 border border-slate-300 px-2 text-xs disabled:opacity-40" :disabled="activeMatchPage <= 0" aria-label="上一个命中页" title="上一个命中页" @click="moveMatchPage(-1)">上一处</button>
+                <span class="text-xs text-slate-600">{{ activeMatchPage + 1 }}/{{ matches.length }}</span>
+                <button type="button" class="h-8 border border-slate-300 px-2 text-xs disabled:opacity-40" :disabled="activeMatchPage >= matches.length - 1" aria-label="下一个命中位置" title="下一个命中位置" @click="moveMatchPage(1)">下一处</button>
+              </div>
+            </div>
+            <iframe v-if="previewUrl" class="min-h-0 flex-1 bg-white" :src="previewFrameUrl" title="带证据高亮的源文件 PDF 预览" />
+            <div v-else class="flex min-h-64 flex-1 items-center justify-center p-6 text-center text-sm text-slate-500">
+              {{ previewLoading ? '正在生成带高亮的文件预览…' : '选择左侧可预览的证据后查看源文件。' }}
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </section>
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { animate, stagger } from 'motion'
+import { fetchItemEvidence, fetchEvidencePreview } from '../api'
 import CheckItemCard from './CheckItemCard.vue'
 import CoverageTable from './CoverageTable.vue'
 
@@ -107,6 +174,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  runId: {
+    type: [Number, String],
+    default: null,
+  },
 })
 
 const report = computed(() => props.result?.steps?.['5_pipeline']?.report || props.result)
@@ -118,6 +189,26 @@ const pipelineText = computed(() => {
 })
 const resultFilter = ref('all')
 const scoreSort = ref('default')
+const selectedItem = ref(null)
+const dialogRef = ref(null)
+let openerElement = null
+let requestVersion = 0
+const evidenceRows = ref([])
+const evidenceLoading = ref(false)
+const evidenceError = ref('')
+const selectedEvidence = ref(null)
+const previewLoading = ref(false)
+const previewError = ref('')
+const previewUrl = ref('')
+const matches = ref([])
+const activeMatchPage = ref(0)
+const previewFrameUrl = computed(() => {
+  if (!previewUrl.value) return ''
+  const match = matches.value[activeMatchPage.value]
+  return match
+    ? `${previewUrl.value}#page=${match.page}&zoom=125,${match.x},${match.y}`
+    : `${previewUrl.value}#page=1&view=FitH`
+})
 
 const filterOptions = [
   { label: '全部', value: 'all' },
@@ -183,6 +274,109 @@ function formatPercent(value) {
 function itemPass(item) {
   return item.pass ?? item.passed
 }
+
+function itemPassed(item) {
+  return itemPass(item) === true
+}
+
+async function openItemDetail(item, opener) {
+  const version = ++requestVersion
+  openerElement = opener
+  selectedItem.value = item
+  evidenceRows.value = []
+  evidenceError.value = ''
+  selectedEvidence.value = null
+  previewError.value = ''
+  clearPreview()
+  evidenceLoading.value = true
+  await nextTick()
+  dialogRef.value?.focus()
+  try {
+    const result = await fetchItemEvidence(props.runId, item.review_item_id)
+    if (version === requestVersion) evidenceRows.value = result.evidences || []
+  } catch (error) {
+    if (version === requestVersion) evidenceError.value = await apiErrorMessage(error, '读取检查项证据失败。')
+  } finally {
+    if (version === requestVersion) evidenceLoading.value = false
+  }
+}
+
+async function loadPreview(evidence) {
+  const version = ++requestVersion
+  selectedEvidence.value = evidence
+  previewError.value = ''
+  previewLoading.value = true
+  clearPreview()
+  try {
+    const result = await fetchEvidencePreview(props.runId, selectedItem.value.review_item_id, evidence.id)
+    if (version === requestVersion) {
+      previewUrl.value = URL.createObjectURL(result.blob)
+      matches.value = result.matches || []
+      activeMatchPage.value = 0
+      if (result.status === 'evidence_not_found') {
+        previewError.value = '源文件已打开；保存的证据原句未在文件中精确命中，因此未添加高亮。'
+      } else if (result.status === 'scanned_pdf_unsupported') {
+        previewError.value = '源文件已打开；PDF 没有可搜索的文本层，因此未添加高亮。'
+      }
+    }
+  } catch (error) {
+    if (version === requestVersion) previewError.value = await apiErrorMessage(error, '无法生成源文件预览。')
+  } finally {
+    if (version === requestVersion) previewLoading.value = false
+  }
+}
+
+function moveMatchPage(offset) {
+  activeMatchPage.value = Math.max(0, Math.min(matches.value.length - 1, activeMatchPage.value + offset))
+}
+
+function clearPreview() {
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+  previewUrl.value = ''
+  matches.value = []
+  activeMatchPage.value = 0
+}
+
+function closeItemDetail() {
+  ++requestVersion
+  selectedItem.value = null
+  clearPreview()
+  openerElement?.focus()
+  openerElement = null
+}
+
+async function apiErrorMessage(error, fallback) {
+  const data = error?.response?.data
+  if (data instanceof Blob) {
+    try {
+      const parsed = JSON.parse(await data.text())
+      return parsed.detail?.message || parsed.detail || fallback
+    } catch (_error) {
+      return fallback
+    }
+  }
+  const detail = data?.detail
+  return detail?.message || (typeof detail === 'string' ? detail : fallback)
+}
+
+function evidenceStatusText(status) {
+  const labels = {
+    ready: '可预览',
+    evidence_missing: '无已存证据',
+    source_missing: '来源缺失',
+    source_ambiguous: '同名来源不唯一',
+    archive_missing: '历史材料不可用',
+    unsupported_format: '仅文本证据',
+    scanned_pdf_unsupported: '扫描件不可定位',
+    conversion_failed: '转换失败',
+    evidence_not_found: '原句未命中',
+    privacy_redacted: '脱敏环境不可预览',
+  }
+  return labels[status] || '不可预览'
+}
+
+watch(() => props.runId, closeItemDetail)
+onBeforeUnmount(clearPreview)
 
 watch(
   () => props.result,
