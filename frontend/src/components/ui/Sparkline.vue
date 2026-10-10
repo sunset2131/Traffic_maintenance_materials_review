@@ -1,0 +1,93 @@
+<template>
+  <div class="relative h-full w-full">
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="absolute inset-0 h-full w-full overflow-visible" aria-hidden="true">
+      <defs>
+        <linearGradient :id="gradientId" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" :stop-color="color" stop-opacity="0.16" />
+          <stop offset="1" :stop-color="color" stop-opacity="0" />
+        </linearGradient>
+      </defs>
+      <path v-if="areaPath" :d="areaPath" :fill="`url(#${gradientId})`" />
+      <path
+        v-if="linePath"
+        :d="linePath"
+        fill="none"
+        :stroke="color"
+        stroke-width="2"
+        vector-effect="non-scaling-stroke"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="spark-line"
+      />
+    </svg>
+
+    <button
+      v-for="(point, index) in points"
+      :key="index"
+      type="button"
+      class="group absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-white transition-transform duration-150 hover:scale-125 focus:scale-125"
+      :style="{ left: point.x + '%', top: point.y + '%', borderColor: color }"
+      :aria-label="`${point.label}，${point.date ? point.date + '，' : ''}${point.display}`"
+    >
+      <span
+        class="pointer-events-none absolute bottom-full z-10 mb-2 hidden w-max max-w-[220px] rounded-md bg-[color:var(--color-ink)] px-2.5 py-1.5 text-left text-[0.68rem] leading-tight text-white shadow-lg group-hover:block group-focus-visible:block"
+        :class="tooltipClass(index)"
+      >
+        <span class="block truncate font-semibold">{{ point.label }}</span>
+        <span class="mt-0.5 block text-white/60">{{ point.date }}</span>
+        <span class="mt-0.5 block font-semibold">{{ point.display }}</span>
+      </span>
+    </button>
+  </div>
+</template>
+
+<script setup>
+import { computed } from 'vue'
+
+const props = defineProps({
+  // [{ label, value, display }]
+  points: { type: Array, default: () => [] },
+  color: { type: String, default: 'var(--color-primary)' },
+  min: { type: Number, default: null },
+  max: { type: Number, default: null },
+})
+
+const gradientId = `spark-${Math.random().toString(36).slice(2, 9)}`
+
+const points = computed(() => {
+  const rows = props.points.filter((p) => Number.isFinite(Number(p.value)))
+  if (!rows.length) return []
+  const values = rows.map((p) => Number(p.value))
+  const lo = props.min ?? Math.min(...values)
+  const hi = props.max ?? Math.max(...values)
+  const span = hi - lo || 1
+  const count = rows.length
+  return rows.map((row, index) => ({
+    label: row.label || '',
+    date: row.date || '',
+    display: row.display ?? String(row.value),
+    x: count > 1 ? (index / (count - 1)) * 100 : 50,
+    y: 8 + (1 - (Number(row.value) - lo) / span) * 84,
+  }))
+})
+
+function buildPath(list, close) {
+  if (!list.length) return ''
+  const head = `M ${list[0].x.toFixed(2)} ${list[0].y.toFixed(2)}`
+  const rest = list.slice(1).map((p) => `L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' ')
+  if (!close) return `${head} ${rest}`
+  const first = list[0]
+  const last = list[list.length - 1]
+  return `${head} ${rest} L ${last.x.toFixed(2)} 100 L ${first.x.toFixed(2)} 100 Z`
+}
+
+const linePath = computed(() => (points.value.length >= 2 ? buildPath(points.value, false) : ''))
+const areaPath = computed(() => (points.value.length >= 2 ? buildPath(points.value, true) : ''))
+
+// 首尾点的提示框向内对齐，避免超出卡片被裁切。
+function tooltipClass(index) {
+  if (index === 0) return 'left-0'
+  if (index === points.value.length - 1) return 'right-0'
+  return 'left-1/2 -translate-x-1/2'
+}
+</script>

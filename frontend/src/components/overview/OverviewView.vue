@@ -1,0 +1,165 @@
+<template>
+  <div class="flex flex-col gap-5">
+    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <StatCard
+        title="在管系统"
+        caption="累计登记台账"
+        :value="stats.systems"
+        unit="个"
+        :icon="Layers"
+        tone="primary"
+        hint="按识别出的系统维度归集"
+      />
+      <StatCard
+        title="已通过"
+        caption="最新审核通过"
+        :value="stats.passed"
+        unit="个"
+        :icon="CircleCheck"
+        tone="ok"
+        :badge="stats.passRateText"
+        badge-tone="ok"
+        :hint="`通过率 ${stats.passRateText}`"
+      />
+      <StatCard
+        title="待整改"
+        caption="最新审核未通过"
+        :value="stats.failed"
+        unit="个"
+        :icon="TriangleAlert"
+        tone="bad"
+        :badge="stats.failed ? '需复审' : '全部通过'"
+        :badge-tone="stats.failed ? 'bad' : 'ok'"
+        hint="可发起定向复审或人工确认"
+      />
+      <StatCard
+        title="平均分"
+        caption="各系统最新均分"
+        :value="stats.avgScore"
+        :icon="Gauge"
+        tone="violet"
+        hint="满分 100"
+      />
+    </div>
+
+    <AppCard v-if="barItems.length" title="各系统分数">
+      <BarChart :items="barItems" />
+    </AppCard>
+
+    <div class="grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <AppCard title="最近系统" subtitle="按最近审核时间排序" body-class="p-0">
+        <template #actions>
+          <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'systems')">查看全部</button>
+        </template>
+        <div v-if="!systems.length" class="px-5 py-10">
+          <EmptyState :icon="Layers" title="还没有系统" hint="投递第一份交维材料 ZIP，即可建立台账。" />
+        </div>
+        <ul v-else class="divide-hair">
+          <li v-for="system in recentSystems" :key="system.id">
+            <button type="button" class="row row-hover w-full text-left" @click="$emit('open-system', system)">
+              <IconChip :icon="system.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="system.latest_status === 'passed' ? 'ok' : 'bad'" size="sm" />
+              <span class="min-w-0 flex-1">
+                <span class="flex items-center gap-2">
+                  <span class="truncate text-sm font-semibold text-[color:var(--color-ink)]">{{ system.display_name || system.system_name }}</span>
+                  <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ system.domain || '—' }}</span>
+                </span>
+                <span class="mt-0.5 block truncate text-xs text-[color:var(--color-muted)]">
+                  {{ system.run_count || 0 }} 轮 · 最近 {{ formatDate(system.latest_review_at) }}
+                </span>
+              </span>
+              <span class="flex shrink-0 flex-col items-end gap-1">
+                <StatusBadge :status="system.latest_status" />
+                <span class="num text-xs font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(system.latest_score) }}</span>
+              </span>
+            </button>
+          </li>
+        </ul>
+      </AppCard>
+
+      <div class="flex flex-col gap-5">
+        <AppCard title="最新结论" :subtitle="latestSystem ? latestSystem.display_name || latestSystem.system_name : '尚未选择系统'">
+          <div v-if="!latestSystem" class="py-6">
+            <EmptyState :icon="ClipboardCheck" title="暂无审核结论" hint="上传材料完成审核后显示结论。" />
+          </div>
+          <div v-else class="flex flex-col gap-4">
+            <div class="flex items-center gap-4">
+              <IconChip :icon="latestSystem.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="latestSystem.latest_status === 'passed' ? 'ok' : 'bad'" size="lg" />
+              <div class="min-w-0">
+                <p class="text-lg font-semibold" :class="latestSystem.latest_status === 'passed' ? 'text-[color:var(--color-ok)]' : 'text-[color:var(--color-bad)]'">
+                  {{ latestSystem.latest_status === 'passed' ? '审核通过' : '审核未通过' }}
+                </p>
+                <p class="text-xs text-[color:var(--color-muted)]">{{ latestSystem.domain || '—' }} 域 · 均分 {{ formatScore(latestSystem.latest_score) }}</p>
+              </div>
+            </div>
+            <button type="button" class="btn btn-primary w-full" @click="$emit('open-system', latestSystem)">进入该轮报告</button>
+          </div>
+        </AppCard>
+
+        <AppCard title="审核任务" subtitle="排队与最近完成" body-class="p-0">
+          <TaskMiniList
+            :active-tasks="activeTasks"
+            :recent-tasks="recentTasks"
+            :error="tasksError"
+            @view-report="$emit('view-task-report', $event)"
+            @refresh="$emit('refresh-tasks')"
+          />
+        </AppCard>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed } from 'vue'
+import { CircleCheck, ClipboardCheck, Gauge, Layers, TriangleAlert } from 'lucide-vue-next'
+import AppCard from '../ui/AppCard.vue'
+import StatCard from '../ui/StatCard.vue'
+import BarChart from '../ui/BarChart.vue'
+import IconChip from '../ui/IconChip.vue'
+import StatusBadge from '../ui/StatusBadge.vue'
+import EmptyState from '../ui/EmptyState.vue'
+import TaskMiniList from '../tasks/TaskMiniList.vue'
+import { formatDate, formatPercent, formatScore } from '../../lib/format'
+
+const props = defineProps({
+  systems: { type: Array, default: () => [] },
+  recentScores: { type: Array, default: () => [] },
+  activeTasks: { type: Array, default: () => [] },
+  recentTasks: { type: Array, default: () => [] },
+  tasksError: { type: String, default: '' },
+})
+
+defineEmits(['go', 'open-system', 'view-task-report', 'refresh-tasks'])
+
+const latestSystem = computed(() => props.systems[0] || null)
+const recentSystems = computed(() => props.systems.slice(0, 6))
+
+// 各系统分数：每个系统一条柱，平均分与最新一次对比。
+const barItems = computed(() =>
+  props.recentScores.map((row) => ({
+    label: row.systemName,
+    average: Number(row.average),
+    latest: Number(row.latest),
+    averageText: formatScore(row.average),
+    latestText: formatScore(row.latest),
+  })),
+)
+
+const stats = computed(() => {
+  const systems = props.systems
+  const passed = systems.filter((item) => item.latest_status === 'passed').length
+  const failed = systems.filter((item) => item.latest_status === 'failed').length
+  const scored = systems
+    .filter((item) => Number.isFinite(Number(item.latest_score)))
+    .slice(0, 8)
+    .reverse()
+  const avg = scored.length ? scored.reduce((sum, item) => sum + Number(item.latest_score), 0) / scored.length : null
+  return {
+    systems: systems.length,
+    passed,
+    failed,
+    avgScore: formatScore(avg),
+    passRateText: systems.length ? formatPercent(passed / systems.length) : '—',
+  }
+})
+</script>

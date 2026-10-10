@@ -1,0 +1,194 @@
+// 展示层文案与格式化集中在此，避免同一映射散落在多个组件。
+
+const REVIEW_TYPES = { full: '完整审核', recheck: '复审', force_pass: '人工确认通过' }
+const TASK_TYPES = { new_full: '新系统完整审核', existing_full: '重新完整审核', recheck: '复审未通过项' }
+
+const STATUSES = {
+  passed: { text: '通过', tone: 'ok' },
+  failed: { text: '未通过', tone: 'bad' },
+  reviewing: { text: '审核中', tone: 'info' },
+  succeeded: { text: '已完成', tone: 'ok' },
+  running: { text: '审核中', tone: 'info' },
+  queued: { text: '排队中', tone: 'warn' },
+}
+
+const LEVELS = {
+  excellent: { text: '优秀', tone: 'ok' },
+  pass: { text: '通过', tone: 'info' },
+  warning: { text: '预警', tone: 'warn' },
+  fail: { text: '失败', tone: 'bad' },
+}
+
+const PRIORITIES = {
+  high: { text: '高优先级', tone: 'bad' },
+  medium: { text: '中优先级', tone: 'warn' },
+  low: { text: '低优先级', tone: 'info' },
+}
+
+const EVIDENCE_STATUS = {
+  ready: '可预览',
+  evidence_missing: '无已存证据',
+  source_missing: '来源缺失',
+  source_ambiguous: '同名来源不唯一',
+  archive_missing: '历史材料不可用',
+  unsupported_format: '仅文本证据',
+  scanned_pdf_unsupported: '扫描件不可定位',
+  conversion_failed: '转换失败',
+  evidence_not_found: '原句未命中',
+  privacy_redacted: '脱敏环境不可预览',
+}
+
+const DIMENSIONS = {
+  completeness: '完整性',
+  compliance: '合规性',
+  evidence_quality: '证据可信度',
+  defect_risk: '历史缺陷风险',
+}
+
+const METHODS = {
+  ip: 'IP 枚举',
+  url: 'URL 主机',
+  explicit_label: '明确字段',
+  table_column: '主机名列',
+  ip_context: 'IP 上下文',
+  ai: 'AI 提取',
+}
+
+// tone -> 文字/背景类名
+export const TONES = {
+  ok: 'text-[color:var(--color-ok)] bg-[color:var(--color-ok-soft)]',
+  bad: 'text-[color:var(--color-bad)] bg-[color:var(--color-bad-soft)]',
+  warn: 'text-[color:var(--color-warn)] bg-[color:var(--color-warn-soft)]',
+  info: 'text-[color:var(--color-info)] bg-[color:var(--color-info-soft)]',
+  primary: 'text-[color:var(--color-primary)] bg-[color:var(--color-primary-soft)]',
+  violet: 'text-[color:var(--color-violet)] bg-[color:var(--color-violet-soft)]',
+  neutral: 'text-[color:var(--color-muted)] bg-[#f1f3f6]',
+}
+
+export function toneClass(tone) {
+  return TONES[tone] || TONES.neutral
+}
+
+export function reviewTypeText(type) {
+  return REVIEW_TYPES[type] || '完整审核'
+}
+
+export function taskTypeText(value) {
+  return TASK_TYPES[value] || '审核任务'
+}
+
+export function statusMeta(status) {
+  return STATUSES[status] || { text: status || '未知', tone: 'neutral' }
+}
+
+export function levelMeta(level) {
+  return LEVELS[level] || { text: level || '未评级', tone: 'neutral' }
+}
+
+export function priorityMeta(priority) {
+  return PRIORITIES[priority] || { text: '未分级', tone: 'neutral' }
+}
+
+export function evidenceStatusText(status) {
+  return EVIDENCE_STATUS[status] || '不可预览'
+}
+
+export function dimensionText(value) {
+  return DIMENSIONS[value] || value || '评分维度'
+}
+
+export function extractionMethodText(value) {
+  return METHODS[value] || value || '规则扫描'
+}
+
+export function confidenceText(value) {
+  return { high: '高', medium: '中', low: '低' }[value] || '中'
+}
+
+export function locationText(key) {
+  return {
+    sheet: '工作表', page: '页', row: '行', column: '列', line: '行',
+    paragraph: '段落', table: '表格', section: '节', part: '位置',
+  }[key] || key
+}
+
+export function attributeText(value) {
+  return {
+    system: '系统', os: '操作系统', environment: '环境', name: '名称',
+    purpose: '用途', provider: '提供方', consumer: '调用方', role: '角色',
+  }[value] || value || '属性'
+}
+
+export function formatScore(value, digits = 1) {
+  if (value === undefined || value === null || Number.isNaN(Number(value))) return '—'
+  return Number(value).toFixed(digits)
+}
+
+export function formatPercent(value) {
+  if (value === undefined || value === null || Number.isNaN(Number(value))) return '—'
+  return `${Math.round(Number(value) * 100)}%`
+}
+
+export function formatDate(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+export function formatFullDate(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  })
+}
+
+export function formatBytes(value) {
+  const size = Number(value)
+  if (!Number.isFinite(size) || size <= 0) return '—'
+  if (size >= 1024 * 1024) return `${(size / 1048576).toFixed(1)} MB`
+  if (size >= 1024) return `${(size / 1024).toFixed(0)} KB`
+  return `${size} B`
+}
+
+export function ensureArray(value) {
+  if (Array.isArray(value)) return value
+  if (value === undefined || value === null) return []
+  return [value]
+}
+
+export function dedupeTextList(values) {
+  const seen = new Set()
+  const result = []
+  ensureArray(values).forEach((value) => {
+    const text = String(value || '').trim()
+    if (!text || seen.has(text)) return
+    seen.add(text)
+    result.push(text)
+  })
+  return result
+}
+
+export function readError(error, fallback) {
+  const detail = error?.response?.data?.detail
+  if (typeof detail === 'string') return detail
+  if (detail?.message) return detail.message
+  return error?.message || fallback
+}
+
+export async function readBlobError(error, fallback) {
+  const data = error?.response?.data
+  if (data instanceof Blob) {
+    try {
+      const parsed = JSON.parse(await data.text())
+      if (typeof parsed.detail === 'string') return parsed.detail
+      if (parsed.detail?.message) return parsed.detail.message
+      return fallback
+    } catch (_error) {
+      return fallback
+    }
+  }
+  return readError(error, fallback)
+}
