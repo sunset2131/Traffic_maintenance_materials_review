@@ -1,77 +1,62 @@
 <template>
-  <div class="w-full">
+  <div class="cc-wrap">
     <div class="flex gap-2">
       <!-- Y 轴刻度 -->
-      <div class="flex h-52 w-7 shrink-0 flex-col justify-between pb-px text-right text-[0.62rem] leading-none text-[color:var(--color-faint)]">
+      <div class="cc-ticks">
         <span v-for="tick in ticks" :key="tick">{{ tick }}</span>
       </div>
 
       <!-- 绘图区 -->
-      <div class="relative h-52 min-w-0 flex-1 border-b border-[color:var(--color-hair)]">
-        <!-- 背景网格 -->
-        <div
-          v-for="tick in gridTicks"
-          :key="`grid-${tick}`"
-          class="pointer-events-none absolute inset-x-0 border-t border-[#f1f3f6]"
-          :style="{ bottom: `${tick}%` }"
-        />
-
+      <div class="relative min-w-0 flex-1">
         <!-- 80 分提示线 -->
-        <div
-          class="pointer-events-none absolute inset-x-0 border-t border-dashed border-[color:var(--color-warn)]"
-          style="bottom: 80%"
-        >
-          <span class="absolute -top-3.5 right-0 rounded bg-white px-1 text-[0.62rem] font-semibold leading-none text-[color:var(--color-warn)]">
-            80 分
-          </span>
+        <div class="cc-ref" style="bottom: 80%">
+          <span class="cc-ref-label">80 分</span>
         </div>
 
-        <!-- 柱组 -->
-        <div class="relative flex h-full items-end gap-4">
-          <div
-            v-for="item in items"
-            :key="item.label"
-            class="group flex h-full min-w-0 flex-1 flex-col items-center justify-end"
-          >
-            <div class="relative flex h-full w-full items-end justify-center gap-2">
-              <!-- 平均分 -->
-              <div
-                class="w-6 rounded-t-[4px] bg-[color:var(--color-primary)] transition-[height] duration-500 sm:w-7"
-                :style="{ height: barHeight(item.average) }"
-              />
-              <!-- 最新一次 -->
-              <div
-                class="w-6 rounded-t-[4px] bg-[color:var(--color-violet)] transition-[height] duration-500 sm:w-7"
-                :style="{ height: barHeight(item.latest) }"
+        <table class="charts-css column multiple show-5-secondary-axes show-primary-axis cc-chart">
+          <caption class="cc-caption">各系统平均分与最新一次分数</caption>
+          <tbody>
+            <tr v-for="(item, index) in items" :key="item.label" class="cc-group">
+              <th scope="row">{{ item.label }}</th>
+              <td
+                v-for="bar in barsOf(item)"
+                :key="bar.key"
+                class="cc-bar"
+                :style="{ '--size': bar.size }"
               />
 
-              <!-- 悬停提示 -->
-              <div class="pointer-events-none absolute bottom-full left-1/2 z-10 mb-2 hidden -translate-x-1/2 whitespace-nowrap rounded-md bg-[color:var(--color-ink)] px-2.5 py-2 text-left text-[0.68rem] leading-tight text-white shadow-lg group-hover:block">
-                <span class="block max-w-[200px] truncate font-semibold">{{ item.label }}</span>
-                <span class="mt-1 block">平均值 <span class="num font-semibold">{{ item.averageText }}</span></span>
-                <span class="mt-0.5 block">最新值 <span class="num font-semibold">{{ item.latestText }}</span></span>
-              </div>
-            </div>
-          </div>
-        </div>
+              <!-- 悬停提示：贴在柱子旁侧，淡入淡出 -->
+              <span
+                class="cc-tip"
+                :class="index === items.length - 1 ? 'cc-tip-left' : 'cc-tip-right'"
+                :style="{ top: `calc(100% - ${maxSizeOf(item)}%)` }"
+              >
+                <span class="cc-tip-name">{{ item.label }}</span>
+                <span class="cc-tip-line">
+                  <i class="cc-dot cc-dot-avg"></i>平均分
+                  <span class="cc-tip-val">{{ item.averageText }}</span>
+                </span>
+                <span class="cc-tip-line">
+                  <i class="cc-dot cc-dot-latest"></i>最新一次
+                  <span class="cc-tip-val">{{ item.latestText }}</span>
+                </span>
+              </span>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
-    <!-- X 轴：系统名称（与绘图区左对齐） -->
-    <div class="mt-2 flex gap-4 pl-9">
-      <div
-        v-for="item in items"
-        :key="item.label"
-        class="min-w-0 flex-1 truncate text-center text-[0.68rem] text-[color:var(--color-muted)]"
-        :title="item.label"
-      >
+    <!-- X 轴：系统名称 -->
+    <div class="cc-xaxis">
+      <span v-for="item in items" :key="item.label" class="cc-xlabel" :title="item.label">
         {{ item.label }}
-      </div>
+      </span>
     </div>
 
-    <div class="mt-3 flex items-center justify-center gap-5 text-xs text-[color:var(--color-muted)]">
-      <span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-sm bg-[color:var(--color-primary)]"></span>平均值</span>
-      <span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-sm bg-[color:var(--color-violet)]"></span>最新一次</span>
+    <div class="cc-legend">
+      <span><i class="cc-dot cc-dot-avg"></i>平均分</span>
+      <span><i class="cc-dot cc-dot-latest"></i>最新一次</span>
     </div>
   </div>
 </template>
@@ -82,15 +67,208 @@ const props = defineProps({
   items: { type: Array, default: () => [] },
 })
 
-const TICKS = [100, 80, 60, 40, 20, 0]
-const ticks = TICKS
-// 网格线画在刻度之间，避免与 80 分提示线、坐标轴重叠。
-const gridTicks = [20, 40, 60]
+const ticks = [100, 80, 60, 40, 20, 0]
 
-// 满量程固定 100 分，两段各自按实际分数等比变化。
-function barHeight(value) {
+// 满量程固定 100 分，柱高按实际分数等比换算为 Charts.css 的 --size（0~1）。
+function toSize(value) {
   const score = Number(value)
-  if (!Number.isFinite(score) || score <= 0) return '0px'
-  return `${Math.min(100, score)}%`
+  if (!Number.isFinite(score) || score <= 0) return 0
+  return Math.min(100, score) / 100
+}
+
+function barsOf(item) {
+  return [
+    { key: 'average', size: toSize(item.average) },
+    { key: 'latest', size: toSize(item.latest) },
+  ]
+}
+
+function maxSizeOf(item) {
+  return Math.max(toSize(item.average), toSize(item.latest)) * 100
 }
 </script>
+
+<style>
+.cc-wrap {
+  width: 100%;
+}
+
+/* Y 轴刻度：与绘图区等高，等距分布 */
+.cc-ticks {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  flex-shrink: 0;
+  width: 1.75rem;
+  height: 15rem;
+  padding-bottom: 1px;
+  text-align: right;
+  font-size: 0.62rem;
+  line-height: 1;
+  color: var(--color-faint);
+}
+
+.cc-caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Charts.css 主题化：贴合控制台浅色基调 */
+table.charts-css.cc-chart {
+  height: 15rem;
+  --color-1: #3b82f6;
+  --color-2: #8b5cf6;
+  --chart-bg-color: transparent;
+  --secondary-axes-color: #f1f3f6;
+  --secondary-axes-width: 1px;
+  --primary-axis-color: #e2e6ec;
+  --primary-axis-width: 1px;
+}
+
+table.charts-css.cc-chart tbody {
+  aspect-ratio: auto;
+  height: 100%;
+}
+
+table.charts-css.cc-chart tbody tr {
+  justify-content: center;
+}
+
+table.charts-css.cc-chart tbody tr td {
+  max-width: 3.5rem;
+  border-radius: 5px 5px 0 0;
+  transition: filter var(--dur) var(--ease);
+}
+
+table.charts-css.cc-chart tbody tr td:hover {
+  filter: brightness(1.06);
+}
+
+/* 80 分参考线 */
+.cc-ref {
+  position: absolute;
+  inset-inline: 0;
+  border-top: 1px dashed var(--color-warn);
+  pointer-events: none;
+}
+
+.cc-ref-label {
+  position: absolute;
+  top: -0.85rem;
+  right: 0;
+  padding: 0 0.25rem;
+  border-radius: 4px;
+  background: #fff;
+  font-size: 0.62rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--color-warn);
+}
+
+/* 悬停提示：贴在柱子旁侧，淡入淡出 */
+.cc-tip {
+  position: absolute;
+  z-index: 20;
+  width: max-content;
+  max-width: 12rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 10px;
+  background: var(--color-ink);
+  color: #fff;
+  font-size: 0.7rem;
+  line-height: 1.4;
+  text-align: left;
+  box-shadow: var(--shadow-pop);
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+  pointer-events: none;
+}
+
+.cc-tip-right {
+  left: calc(50% + 3.25rem);
+}
+
+.cc-tip-left {
+  right: calc(50% + 3.25rem);
+}
+
+.cc-group:hover .cc-tip {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.cc-tip-name {
+  display: block;
+  max-width: 10rem;
+  margin-bottom: 0.25rem;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cc-tip-line {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+
+.cc-tip-val {
+  margin-left: auto;
+  padding-left: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.cc-dot {
+  display: inline-block;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 3px;
+}
+
+.cc-dot-avg {
+  background: #3b82f6;
+}
+
+.cc-dot-latest {
+  background: #8b5cf6;
+}
+
+.cc-xaxis {
+  display: flex;
+  margin-top: 0.5rem;
+  padding-left: 2.25rem;
+}
+
+.cc-xlabel {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-align: center;
+  font-size: 0.68rem;
+  color: var(--color-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cc-legend {
+  display: flex;
+  justify-content: center;
+  gap: 1.25rem;
+  margin-top: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--color-muted);
+}
+
+.cc-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+</style>

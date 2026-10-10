@@ -13,6 +13,11 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [vue(), tailwindcss()],
+    // Charts.css 使用 @property 自定义属性，lightningcss 压缩器无法解析其语法，
+    // 改用 esbuild 压缩 CSS。
+    build: {
+      cssMinify: 'esbuild',
+    },
     define: {
       __ENTITY_INFORMATION_ENABLED__: JSON.stringify(
         ['1', 'true', 'yes', 'y', 'on'].includes(

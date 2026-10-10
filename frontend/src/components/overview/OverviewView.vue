@@ -64,12 +64,14 @@
                   <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ system.domain || '—' }}</span>
                 </span>
                 <span class="mt-0.5 block truncate text-xs text-[color:var(--color-muted)]">
-                  {{ system.run_count || 0 }} 轮 · 最近 {{ formatDate(system.latest_review_at) }}
+                  已审核 {{ system.run_count || 0 }} 轮 · 最近一轮 {{ formatDate(system.latest_review_at) }}
                 </span>
               </span>
               <span class="flex shrink-0 flex-col items-end gap-1">
                 <StatusBadge :status="system.latest_status" />
-                <span class="num text-xs font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(system.latest_score) }}</span>
+                <span class="whitespace-nowrap text-[0.68rem] text-[color:var(--color-muted)]">
+                  最近一轮均分 <span class="num font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(system.latest_score) }}</span>
+                </span>
               </span>
             </button>
           </li>
@@ -91,7 +93,14 @@
                 <p class="text-xs text-[color:var(--color-muted)]">{{ latestSystem.domain || '—' }} 域 · 均分 {{ formatScore(latestSystem.latest_score) }}</p>
               </div>
             </div>
-            <button type="button" class="btn btn-primary w-full" @click="$emit('open-system', latestSystem)">进入该轮报告</button>
+            <button
+              type="button"
+              class="group flex w-full items-center justify-between rounded-[var(--radius-ctl)] border border-[color:var(--color-hair)] bg-[#f8f9fb] px-4 py-2.5 text-left transition-colors duration-150 hover:border-[color:var(--color-hair-strong)] hover:bg-[#f1f3f6]"
+              @click="$emit('open-system', latestSystem)"
+            >
+              <span class="text-sm font-semibold text-[color:var(--color-ink-soft)]">查看该轮审核报告</span>
+              <ArrowRight class="h-4 w-4 text-[color:var(--color-faint)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[color:var(--color-ink-soft)]" />
+            </button>
           </div>
         </AppCard>
 
@@ -111,7 +120,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { CircleCheck, ClipboardCheck, Gauge, Layers, TriangleAlert } from 'lucide-vue-next'
+import { ArrowRight, CircleCheck, ClipboardCheck, Gauge, Layers, TriangleAlert } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import StatCard from '../ui/StatCard.vue'
 import BarChart from '../ui/BarChart.vue'
