@@ -3,7 +3,7 @@
     <div class="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-5 lg:px-6">
       <header class="motion-enter flex flex-col gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p class="text-xs font-semibold uppercase tracking-[0.22em] text-teal-700">AI handover review</p>
+          <p class="text-xs font-semibold uppercase tracking-[0.22em] text-teal-700">AI material review</p>
           <h1 class="mt-2 text-2xl font-semibold text-slate-950 sm:text-3xl">交维材料 AI 审核工作台</h1>
           <p class="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
             按系统保存审核历史，支持复审未通过项、查看报告详情和原始 JSON。
@@ -328,7 +328,7 @@
             </div>
           </section>
 
-          <section :class="workspaceTab === 'handover' ? 'overflow-hidden' : 'work-panel overflow-hidden'">
+          <section class="work-panel overflow-hidden">
             <div class="border-b border-slate-200 bg-slate-50 px-3 sm:px-5">
               <div class="flex min-w-0 items-center justify-between gap-4">
                 <div class="min-w-0 overflow-x-auto">
@@ -339,7 +339,6 @@
                       type="button"
                       role="tab"
                       :aria-selected="workspaceTab === tab.value"
-                      :disabled="tab.value === 'handover' && selectedRun?.status !== 'passed'"
                       :class="[
                         'motion-control h-12 border-b-2 px-3 text-sm font-semibold transition sm:px-4',
                         workspaceTab === tab.value
@@ -350,7 +349,6 @@
                     >
                       {{ tab.label }}
                       <span v-if="tab.value === 'rectification'" class="ml-1 text-xs">{{ rectificationItems.length }}</span>
-                      <span v-if="tab.value === 'notifications'" class="ml-1 text-xs">{{ notificationItems.length }}</span>
                     </button>
                   </div>
                 </div>
@@ -493,35 +491,6 @@
               </template>
             </ContactEditor>
 
-            <div v-else-if="workspaceTab === 'notifications'" class="p-4 sm:p-5">
-              <div class="mb-4 flex items-center justify-between">
-                <div>
-                  <h2 class="section-title">通知记录</h2>
-                  <p class="muted mt-1">当前审核记录的邮件发送结果。</p>
-                </div>
-                <span class="status-pill bg-slate-100 text-slate-600">{{ notificationItems.length }} 条</span>
-              </div>
-              <div v-if="!selectedRunId" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">选择审核历史后查看通知状态。</div>
-              <div v-else-if="notificationsLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">正在加载通知状态...</div>
-              <div v-else-if="notificationsError" class="border border-red-200 bg-red-50 px-4 py-8 text-center text-sm text-red-700">{{ notificationsError }}</div>
-              <div v-else-if="!notificationItems.length" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">暂无通知记录。</div>
-              <div v-else class="grid gap-3 lg:grid-cols-2">
-                <article v-for="item in notificationItems" :key="`${item.email}-${item.sent_at || item.status}`" class="border border-slate-200 bg-white px-4 py-3" data-motion-item>
-                  <div class="flex items-start justify-between gap-3">
-                    <p class="min-w-0 break-words text-sm font-semibold text-slate-950">{{ notificationRecipientText(item) }}</p>
-                    <span :class="['status-pill shrink-0', item.status === 'sent' ? 'bg-emerald-50 text-emerald-700' : item.status === 'failed' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-700']">{{ notificationStatusText(item.status) }}</span>
-                  </div>
-                  <p class="mt-2 text-xs text-slate-500">{{ formatDate(item.sent_at) }}</p>
-                  <p v-if="item.status === 'failed' && item.error_message" class="mt-2 break-words text-sm text-red-700">发送失败：{{ item.error_message }}</p>
-                </article>
-              </div>
-            </div>
-
-            <div v-else-if="workspaceTab === 'handover'" class="p-4 sm:p-5">
-              <HandoverEmailWorkspace v-if="selectedRunId && selectedSystemId && selectedRun?.status === 'passed'" ref="handoverWorkspaceRef" :key="selectedRunId" :run-id="selectedRunId" :system-id="selectedSystemId" />
-              <div v-else class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">只有审核通过的轮次可以创建确认交维邮件。</div>
-            </div>
-
             <div v-else class="p-4 sm:p-5">
               <div v-if="rawLoading" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">正在加载原始 JSON...</div>
               <div v-else-if="!rawPayload" class="border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">暂无原始 JSON。</div>
@@ -551,7 +520,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { animate, stagger } from 'motion'
 import { Check, Pencil, X } from 'lucide-vue-next'
 import ContactEditor from './components/ContactEditor.vue'
@@ -566,7 +535,6 @@ import {
   downloadReviewRunXlsx,
   fetchReviewRun,
   fetchReviewRunRaw,
-  fetchRunNotifications,
   fetchSystemContacts,
   fetchSystemRuns,
   fetchSystems,
@@ -577,8 +545,6 @@ import {
   saveSystemContacts,
   uploadFullReview,
 } from './api'
-
-const HandoverEmailWorkspace = defineAsyncComponent(() => import('./components/HandoverEmailWorkspace.vue'))
 
 const systems = ref([])
 const runs = ref([])
@@ -591,17 +557,12 @@ const rawPayloadRunId = ref(null)
 const currentFileName = ref('')
 const contactEditorRef = ref(null)
 const systemContactEditorRef = ref(null)
-const handoverWorkspaceRef = ref(null)
 const uploadContacts = ref([createBlankContact()])
 const systemContacts = ref([createBlankContact()])
 const systemContactsLoading = ref(false)
 const systemContactsSaving = ref(false)
 const systemContactsMessage = ref('')
 const systemContactsEmpty = ref(false)
-const notificationItems = ref([])
-const notificationRunId = ref(null)
-const notificationsLoading = ref(false)
-const notificationsError = ref('')
 const errorMessage = ref('')
 const reviewSubmitting = ref(false)
 const forcePassConfirming = ref(false)
@@ -640,8 +601,6 @@ const workspaceTabs = [
   ...(entityInformationEnabled ? [{ label: '信息提取', value: 'extracted' }] : []),
   { label: '整改清单', value: 'rectification' },
   { label: '负责人', value: 'contacts' },
-  { label: '通知记录', value: 'notifications' },
-  { label: '确认交维邮件', value: 'handover' },
   { label: '原始 JSON', value: 'json' },
 ]
 
@@ -724,7 +683,6 @@ const formattedJson = computed(() => {
 })
 
 async function loadSystems(selectLatest = false) {
-  if (!await flushHandoverIfNeeded()) return
   systemsLoading.value = true
   errorMessage.value = ''
   try {
@@ -742,7 +700,6 @@ async function loadSystems(selectLatest = false) {
       currentReport.value = null
       rawPayload.value = null
       rawPayloadRunId.value = null
-      resetNotifications()
       resetSystemContacts()
     }
   } catch (error) {
@@ -753,7 +710,6 @@ async function loadSystems(selectLatest = false) {
 }
 
 async function selectSystem(systemId) {
-  if (!await flushHandoverIfNeeded()) return
   activeView.value = 'system'
   if (selectedSystemId.value === systemId) return
   cancelSystemAliasEdit()
@@ -766,7 +722,6 @@ async function selectSystem(systemId) {
 }
 
 async function openUploadPage() {
-  if (!await flushHandoverIfNeeded()) return
   cancelSystemAliasEdit()
   reviewActionMode.value = null
   forcePassConfirming.value = false
@@ -882,7 +837,6 @@ async function loadRuns(systemId, selectFirst = false) {
       currentReport.value = null
       rawPayload.value = null
       rawPayloadRunId.value = null
-      resetNotifications()
     }
   } catch (error) {
     errorMessage.value = readError(error, '审核历史加载失败。')
@@ -936,16 +890,13 @@ async function saveSelectedSystemContacts() {
 
 async function selectRun(runId) {
   if (selectedRunId.value === runId) return
-  if (!await flushHandoverIfNeeded()) return
   selectedRunId.value = runId
   await loadRunDetail(runId)
 }
 
 async function selectWorkspaceTab(tab) {
   if (tab === 'extracted' && !entityInformationEnabled) return
-  if (tab === 'handover' && selectedRun.value?.status !== 'passed') return
   if (workspaceTab.value === tab) return
-  if (!await flushHandoverIfNeeded()) return
   setWorkspaceTab(tab)
   if (tab === 'json') await loadRawJson()
 }
@@ -965,7 +916,6 @@ async function loadRunDetail(runId) {
   reportDownloadError.value = ''
   rawPayload.value = null
   rawPayloadRunId.value = null
-  resetNotifications()
   errorMessage.value = ''
   try {
     const data = await fetchReviewRun(runId)
@@ -977,7 +927,6 @@ async function loadRunDetail(runId) {
       setWorkspaceTab(data.run?.status === 'failed' ? 'rectification' : 'report')
     }
     if (workspaceTab.value === 'json') await loadRawJson(runId)
-    await loadRunNotifications(runId)
   } catch (error) {
     errorMessage.value = readError(error, '报告详情加载失败。')
   } finally {
@@ -1001,32 +950,6 @@ async function loadRawJson(runId = selectedRunId.value) {
     errorMessage.value = readError(error, '原始 JSON 加载失败。')
   } finally {
     rawLoading.value = false
-  }
-}
-
-async function loadRunNotifications(runId = selectedRunId.value) {
-  if (!runId) {
-    resetNotifications()
-    return
-  }
-  notificationsLoading.value = true
-  notificationsError.value = ''
-  try {
-    const data = await fetchRunNotifications(runId)
-    if (selectedRunId.value === runId) {
-      notificationItems.value = data.items || []
-      notificationRunId.value = runId
-    }
-  } catch (error) {
-    if (selectedRunId.value === runId) {
-      notificationItems.value = []
-      notificationRunId.value = null
-      notificationsError.value = readError(error, '通知状态加载失败。')
-    }
-  } finally {
-    if (selectedRunId.value === runId) {
-      notificationsLoading.value = false
-    }
   }
 }
 
@@ -1090,7 +1013,6 @@ function activeTaskForSystem(systemId) {
 
 async function viewTaskReport(task) {
   if (!task?.system_id || !task?.review_run_id) return
-  if (!await flushHandoverIfNeeded()) return
   cancelSystemAliasEdit()
   reviewActionMode.value = null
   activeView.value = 'system'
@@ -1204,23 +1126,6 @@ function reviewTypeText(type) {
   if (type === 'recheck') return '复审'
   if (type === 'force_pass') return '人工确认通过'
   return '完整审核'
-}
-
-function notificationStatusText(status) {
-  if (status === 'sent') return '已发送'
-  if (status === 'failed') return '发送失败'
-  if (status === 'skipped') return '已跳过'
-  if (status === 'pending') return '待发送'
-  return '未知'
-}
-
-function notificationRecipientText(item) {
-  const email = item?.email || ''
-  const contact = systemContacts.value.find((candidate) => {
-    return candidate.email?.toLowerCase() === email.toLowerCase()
-  })
-  const name = contact?.name?.trim()
-  return name ? `${name} ${email}` : email || '未知收件人'
 }
 
 function priorityText(priority) {
@@ -1362,18 +1267,6 @@ function resetSystemContacts() {
   systemContacts.value = [createBlankContact()]
   systemContactsMessage.value = ''
   systemContactsEmpty.value = false
-}
-
-function resetNotifications() {
-  notificationItems.value = []
-  notificationRunId.value = null
-  notificationsError.value = ''
-  notificationsLoading.value = false
-}
-
-async function flushHandoverIfNeeded() {
-  if (workspaceTab.value !== 'handover' || !handoverWorkspaceRef.value) return true
-  return handoverWorkspaceRef.value.ensureSaved()
 }
 
 onMounted(async () => {

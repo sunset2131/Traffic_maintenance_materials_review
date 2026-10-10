@@ -62,7 +62,7 @@ def force_pass_system(db: Session, system_id: int) -> dict:
             "result_message": run.result_message,
         },
         "report": merged_report,
-        "message": "已人工确认通过，将向已启用通知的负责人发送结果邮件。",
+        "message": "已人工确认通过。",
     }
 
 

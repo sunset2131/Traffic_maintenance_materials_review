@@ -8,7 +8,6 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, UploadFile, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -20,8 +19,6 @@ from config import (
     DEBUG_REVIEW_ENDPOINTS_ENABLED,
     UPLOAD_DIR,
     OUTPUT_DIR,
-    HANDOVER_ALLOWED_ORIGINS,
-    HANDOVER_ATTACHMENT_DIR,
     ENTITY_INFORMATION_ENABLED,
     MATERIAL_PRIVACY_REDACTION_ENABLED,
 )
@@ -48,7 +45,7 @@ from services.contact_service import (
     replace_system_contacts,
 )
 from services.force_pass_service import ForcePassError, force_pass_system
-from services.notification_service import list_review_run_notifications, send_review_run_notification
+from services.notification_service import send_review_run_notification
 from services.review_store import (
     get_review_run_detail,
     get_review_run_raw,
@@ -63,11 +60,8 @@ from services.source_evidence import (
     office_converter_available,
 )
 from services.system_service import SystemAliasValidationError
-from services.handover_errors import HandoverError
-from services.handover_config import delivery_config_status, profile_ai_config_status
 from services.review_task_manager import NotificationDispatcher, ReviewTaskManager
 from services.review_task_service import recover_interrupted_tasks, review_task_counts
-from handover_router import router as handover_router
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
 
 # 日志配置
@@ -83,7 +77,6 @@ async def lifespan(app: FastAPI):
     """应用生命周期：启动时确保必要目录和数据库表存在"""
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    HANDOVER_ATTACHMENT_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
     removed_uploads = cleanup_stale_review_uploads()
     interrupted_tasks = recover_interrupted_tasks(SessionLocal)
@@ -114,31 +107,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS 只允许精确配置来源；确认交维写接口还有独立 Origin/CIDR 边界。
-handover_origins = [item.strip() for item in HANDOVER_ALLOWED_ORIGINS.split(",") if item.strip()]
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=handover_origins,
-    allow_credentials=bool(handover_origins),
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["Content-Disposition", "X-Evidence-Matches", "X-Evidence-Preview-Status"],
-)
-
-
-@app.exception_handler(HandoverError)
-async def handover_error_handler(_request, exc: HandoverError):
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail()})
-
-
-app.include_router(handover_router, prefix="/api")
 app.include_router(review_task_router, prefix="/api")
 
 
 @app.get("/")
 async def health_check():
     """健康检查"""
-    ready, missing = delivery_config_status()
     manager = getattr(app.state, "review_task_manager", None)
     with SessionLocal() as db:
         running_count, queued_count = review_task_counts(db)
@@ -146,10 +120,6 @@ async def health_check():
         "status": "ok",
         "service": "交维材料 AI 审核系统",
         "review_service": "ok",
-        "handover_delivery": "ready" if ready else "misconfigured",
-        "handover_delivery_missing": missing,
-        "handover_profile_ai": profile_ai_config_status(),
-        "handover_storage": "ready" if HANDOVER_ATTACHMENT_DIR.exists() else "unavailable",
         "review_task_manager": "ready" if manager is not None and manager.ready else "unavailable",
         "review_task_running": running_count,
         "review_task_queued": queued_count,
@@ -260,11 +230,9 @@ async def force_pass_system_review(system_id: int, request: Request):
         else:
             with SessionLocal() as db:
                 send_review_run_notification(db, run_id)
-        result["notification"] = {"status": "scheduled", "run_id": run_id}
     except Exception:
         logger.exception("人工确认通过后通知调度失败: run_id=%s", run_id)
-        result["notification"] = {"status": "schedule_failed", "run_id": run_id}
-        result["message"] = "已人工确认通过，但负责人通知未能发出，请稍后在通知记录中重试。"
+    result["message"] = "已人工确认通过。"
     return result
 
 
@@ -361,16 +329,6 @@ def _list_item_evidence(run_id: int, item_id: int) -> dict:
 def _build_item_evidence_preview(run_id: int, item_id: int, evidence_id: str):
     with SessionLocal() as db:
         return build_evidence_preview(db, run_id, item_id, evidence_id)
-
-
-@app.get("/api/review-runs/{run_id}/notifications")
-async def get_review_run_notifications(run_id: int):
-    """获取某次审核的邮件通知发送状态。"""
-    with SessionLocal() as db:
-        result = list_review_run_notifications(db, run_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="审核记录不存在")
-    return result
 
 
 @app.get("/api/review-runs/{run_id}/report.pdf")
