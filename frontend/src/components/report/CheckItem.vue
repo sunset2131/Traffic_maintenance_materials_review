@@ -11,7 +11,14 @@
           <StatusBadge v-if="item.score_level" kind="level" :value="item.score_level" />
           <StatusBadge :value="passed ? 'passed' : 'failed'" />
         </div>
-        <p class="mt-1 line-clamp-2 text-sm leading-6 text-[color:var(--color-muted)]">{{ item.reason || '暂无审核说明。' }}</p>
+        <p
+          v-if="item.reason"
+          ref="reasonEl"
+          class="mt-1 line-clamp-2 cursor-help text-sm leading-6 text-[color:var(--color-muted)]"
+          @mouseenter="showReason"
+          @mouseleave="hideReason"
+        >{{ item.reason }}</p>
+        <p v-else class="mt-1 text-sm leading-6 text-[color:var(--color-muted)]">暂无审核说明。</p>
       </div>
 
       <div class="flex shrink-0 items-center gap-2">
@@ -76,6 +83,17 @@
         </div>
       </div>
     </div>
+
+    <!-- 完整解释：悬停时以浮层展示，避免被卡片裁切 -->
+    <Teleport to="body">
+      <div
+        v-if="reasonVisible"
+        class="pointer-events-none fixed z-[90] max-w-[520px] rounded-[var(--radius-card)] border border-[color:var(--color-hair)] bg-white px-3.5 py-3 text-sm leading-6 text-[color:var(--color-ink-soft)] shadow-[var(--shadow-pop)]"
+        :style="reasonStyle"
+      >
+        {{ item.reason }}
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -93,6 +111,27 @@ const props = defineProps({
 defineEmits(['open', 'open-fields'])
 
 const expanded = ref(false)
+const reasonEl = ref(null)
+const reasonVisible = ref(false)
+const reasonStyle = ref({})
+
+function showReason() {
+  const el = reasonEl.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const width = Math.min(520, window.innerWidth - 24)
+  const left = Math.min(Math.max(12, rect.left), window.innerWidth - width - 12)
+  const openUp = rect.bottom + 160 > window.innerHeight
+  reasonStyle.value = openUp
+    ? { left: `${left}px`, width: `${width}px`, bottom: `${window.innerHeight - rect.top + 8}px` }
+    : { left: `${left}px`, width: `${width}px`, top: `${rect.bottom + 8}px` }
+  reasonVisible.value = true
+}
+
+function hideReason() {
+  reasonVisible.value = false
+}
+
 const passed = computed(() => (props.item.pass ?? props.item.passed) === true)
 const score = computed(() => Number(props.item.score ?? 0))
 const scoreText = computed(() => (props.item.score === undefined || props.item.score === null ? '—' : String(props.item.score)))

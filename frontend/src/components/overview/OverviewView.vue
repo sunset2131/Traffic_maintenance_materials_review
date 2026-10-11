@@ -42,23 +42,24 @@
       />
     </div>
 
-    <!-- items-start：两列各自按内容自适应高度，避免左侧任务卡被右侧拉伸留出空白 -->
-    <div class="grid items-start gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-      <AppCard title="审核任务" subtitle="排队与最近完成" body-class="p-0">
-        <template #actions>
-          <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'tasks')">查看全部</button>
-        </template>
-        <TaskMiniList
-          :active-tasks="activeTasks"
-          :recent-tasks="recentTasks"
-          :error="tasksError"
-          @view-report="$emit('view-task-report', $event)"
-          @refresh="$emit('refresh-tasks')"
-        />
-      </AppCard>
+    <!-- 两列等高：左列「审核任务 + 最新结论」，右列「最近系统」与之等高；
+         xl 及以上固定高度，列表超出后内部滚动，避免任意一侧突出。 -->
+    <div class="grid gap-5 xl:h-[600px] xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <div class="flex min-h-0 flex-col gap-5">
+        <AppCard title="审核任务" subtitle="排队与最近完成" class="min-h-0 flex-1" body-class="min-h-0 max-h-[480px] flex-1 overflow-y-auto p-0 xl:max-h-none">
+          <template #actions>
+            <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'tasks')">查看全部</button>
+          </template>
+          <TaskMiniList
+            :active-tasks="activeTasks"
+            :recent-tasks="recentTasks"
+            :error="tasksError"
+            @view-report="$emit('view-task-report', $event)"
+            @refresh="$emit('refresh-tasks')"
+          />
+        </AppCard>
 
-      <div class="flex flex-col gap-5">
-        <AppCard title="最新结论" :subtitle="latestSystem ? latestSystem.display_name || latestSystem.system_name : '尚未选择系统'">
+        <AppCard title="最新结论" class="shrink-0" :subtitle="latestSystem ? latestSystem.display_name || latestSystem.system_name : '尚未选择系统'">
           <div v-if="!latestSystem" class="py-6">
             <EmptyState :icon="ClipboardCheck" title="暂无审核结论" hint="上传材料完成审核后显示结论。" />
           </div>
@@ -82,38 +83,38 @@
             </button>
           </div>
         </AppCard>
-
-        <AppCard title="最近系统" subtitle="按最近审核时间排序" body-class="p-0">
-          <template #actions>
-            <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'systems')">查看全部</button>
-          </template>
-          <div v-if="!systems.length" class="px-5 py-10">
-            <EmptyState :icon="Layers" title="还没有系统" hint="投递第一份交维材料 ZIP，即可建立台账。" />
-          </div>
-          <ul v-else class="divide-hair">
-            <li v-for="system in recentSystems" :key="system.id">
-              <button type="button" class="row row-hover w-full text-left" @click="$emit('open-system', system)">
-                <IconChip :icon="system.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="system.latest_status === 'passed' ? 'ok' : 'bad'" size="sm" />
-                <span class="min-w-0 flex-1">
-                  <span class="flex items-center gap-2">
-                    <span class="truncate text-sm font-semibold text-[color:var(--color-ink)]">{{ system.display_name || system.system_name }}</span>
-                    <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ system.domain || '—' }}</span>
-                  </span>
-                  <span class="mt-0.5 block truncate text-xs text-[color:var(--color-muted)]">
-                    已审核 {{ system.run_count || 0 }} 轮 · 最近一轮 {{ formatDate(system.latest_review_at) }}
-                  </span>
-                </span>
-                <span class="flex shrink-0 flex-col items-end gap-1">
-                  <StatusBadge :status="system.latest_status" />
-                  <span class="whitespace-nowrap text-[0.68rem] text-[color:var(--color-muted)]">
-                    最近一轮均分 <span class="num font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(system.latest_score) }}</span>
-                  </span>
-                </span>
-              </button>
-            </li>
-          </ul>
-        </AppCard>
       </div>
+
+      <AppCard title="最近系统" subtitle="按最近审核时间排序" class="min-h-0" body-class="min-h-0 max-h-[480px] flex-1 overflow-y-auto p-0 xl:max-h-none">
+        <template #actions>
+          <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'systems')">查看全部</button>
+        </template>
+        <div v-if="!systems.length" class="px-5 py-10">
+          <EmptyState :icon="Layers" title="还没有系统" hint="投递第一份交维材料 ZIP，即可建立台账。" />
+        </div>
+        <ul v-else class="divide-hair">
+          <li v-for="system in recentSystems" :key="system.id">
+            <button type="button" class="row row-hover w-full text-left" @click="$emit('open-system', system)">
+              <IconChip :icon="system.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="system.latest_status === 'passed' ? 'ok' : 'bad'" size="sm" />
+              <span class="min-w-0 flex-1">
+                <span class="flex items-center gap-2">
+                  <span class="truncate text-sm font-semibold text-[color:var(--color-ink)]">{{ system.display_name || system.system_name }}</span>
+                  <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ system.domain || '—' }}</span>
+                </span>
+                <span class="mt-0.5 block truncate text-xs text-[color:var(--color-muted)]">
+                  已审核 {{ system.run_count || 0 }} 轮 · 最近一轮 {{ formatDate(system.latest_review_at) }}
+                </span>
+              </span>
+              <span class="flex shrink-0 flex-col items-end gap-1">
+                <StatusBadge :status="system.latest_status" />
+                <span class="whitespace-nowrap text-[0.68rem] text-[color:var(--color-muted)]">
+                  最近一轮均分 <span class="num font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(system.latest_score) }}</span>
+                </span>
+              </span>
+            </button>
+          </li>
+        </ul>
+      </AppCard>
     </div>
 
     <AppCard v-if="barItems.length" title="各系统分数">
@@ -145,7 +146,8 @@ const props = defineProps({
 defineEmits(['go', 'open-system', 'view-task-report', 'refresh-tasks'])
 
 const latestSystem = computed(() => props.systems[0] || null)
-const recentSystems = computed(() => props.systems.slice(0, 6))
+// 列表完整交给卡片内部滚动，不再截断。
+const recentSystems = computed(() => props.systems)
 
 // 各系统分数：每个系统一条柱，平均分与最新一次对比。
 const barItems = computed(() =>

@@ -66,7 +66,7 @@
 
         <button type="button" class="btn h-9 px-3" :disabled="loading" @click="$emit('upload')">
           <Plus :size="16" />
-          <span class="hidden sm:inline">投递材料</span>
+          <span class="hidden sm:inline">新增系统纳管材料</span>
         </button>
 
         <button type="button" class="btn btn-soft h-9 w-9 p-0" aria-label="刷新" title="刷新" :disabled="loading" @click="$emit('refresh')">

@@ -25,6 +25,22 @@ const PRIORITIES = {
   low: { text: '低优先级', tone: 'info' },
 }
 
+// 里程碑时间线：任务处理状态，与审核结论（passed/failed）互相独立。
+const PROCESSING = {
+  queued: { text: '排队中', tone: 'warn' },
+  running: { text: '审核中', tone: 'info' },
+  succeeded: { text: '已提交', tone: 'ok' },
+  failed: { text: '处理失败', tone: 'bad' },
+}
+
+// 里程碑时间线：AI 进度说明的生成生命周期。
+const SUMMARY = {
+  pending: { text: '说明待生成', tone: 'neutral' },
+  generating: { text: '说明生成中', tone: 'info' },
+  ready: { text: '说明已就绪', tone: 'ok' },
+  failed: { text: '说明生成失败', tone: 'bad' },
+}
+
 const EVIDENCE_STATUS = {
   ready: '可预览',
   evidence_missing: '无已存证据',
@@ -87,6 +103,14 @@ export function levelMeta(level) {
 
 export function priorityMeta(priority) {
   return PRIORITIES[priority] || { text: '未分级', tone: 'neutral' }
+}
+
+export function processingMeta(status) {
+  return PROCESSING[status] || { text: status || '未知', tone: 'neutral' }
+}
+
+export function summaryMeta(status) {
+  return SUMMARY[status] || { text: status || '未知', tone: 'neutral' }
 }
 
 export function evidenceStatusText(status) {

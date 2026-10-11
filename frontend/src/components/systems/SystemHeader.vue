@@ -1,46 +1,83 @@
 <template>
   <div class="card overflow-hidden">
-    <div class="flex flex-col gap-5 p-5 lg:flex-row lg:items-stretch lg:justify-between">
-      <div class="min-w-0 flex-1">
-        <button type="button" class="btn btn-ghost mb-3 h-7 -ml-2 px-2 text-xs" @click="$emit('back')">
-          <ArrowLeft :size="14" />
-          返回系统登记簿
-        </button>
+    <div class="flex flex-col gap-4 p-5">
+      <button type="button" class="btn btn-ghost h-7 -ml-2 self-start px-2 text-xs" @click="$emit('back')">
+        <ArrowLeft :size="14" />
+        返回系统登记簿
+      </button>
 
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <template v-if="editing">
-            <input
-              ref="aliasInput"
-              v-model="aliasDraft"
-              type="text"
-              maxlength="255"
-              placeholder="输入展示别名，留空恢复登记名"
-              class="h-10 min-w-0 flex-1 rounded-[var(--radius-ctl)] border border-[color:var(--color-primary)] bg-white px-3 text-xl font-semibold outline-none sm:max-w-md"
-              :disabled="saving"
-              @keydown.enter.prevent="commit"
-              @keydown.esc.prevent="cancel"
-            >
-            <button type="button" class="btn btn-primary h-10 w-10 p-0" title="保存别名" @click="commit"><Check :size="16" /></button>
-            <button type="button" class="btn h-10 w-10 p-0" title="取消" @click="cancel"><X :size="16" /></button>
-          </template>
-          <template v-else>
-            <h1 class="truncate text-2xl font-bold tracking-tight text-[color:var(--color-ink)]">
-              {{ system.display_name || system.system_name }}
-            </h1>
-            <button type="button" class="btn btn-ghost h-8 w-8 p-0" title="编辑展示别名" aria-label="编辑展示别名" @click="begin">
-              <Pencil :size="15" />
-            </button>
-            <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ system.domain || '—' }} 域</span>
-          </template>
+      <!-- 标题、元信息与审核结论 -->
+      <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <template v-if="editing">
+              <input
+                ref="aliasInput"
+                v-model="aliasDraft"
+                type="text"
+                maxlength="255"
+                placeholder="输入展示别名，留空恢复登记名"
+                class="h-10 min-w-0 flex-1 rounded-[var(--radius-ctl)] border border-[color:var(--color-primary)] bg-white px-3 text-xl font-semibold outline-none sm:max-w-md"
+                :disabled="saving"
+                @keydown.enter.prevent="commit"
+                @keydown.esc.prevent="cancel"
+              >
+              <button type="button" class="btn btn-primary h-10 w-10 p-0" title="保存别名" @click="commit"><Check :size="16" /></button>
+              <button type="button" class="btn h-10 w-10 p-0" title="取消" @click="cancel"><X :size="16" /></button>
+            </template>
+            <template v-else>
+              <h1 class="truncate text-2xl font-bold tracking-tight text-[color:var(--color-ink)]">
+                {{ system.display_name || system.system_name }}
+              </h1>
+              <button type="button" class="btn btn-ghost h-8 w-8 p-0" title="编辑展示别名" aria-label="编辑展示别名" @click="begin">
+                <Pencil :size="15" />
+              </button>
+              <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ system.domain || '—' }} 域</span>
+            </template>
+          </div>
+
+          <p class="mt-2 text-sm text-[color:var(--color-muted)]">
+            <template v-if="system.system_alias">登记名 {{ system.system_name }} · </template>
+            最近审核 {{ formatDate(system.latest_review_at) }} · 累计 {{ system.run_count ?? runs.length }} 轮
+          </p>
+          <p v-if="aliasError" class="mt-1 text-sm text-[color:var(--color-bad)]">{{ aliasError }}</p>
         </div>
 
-        <p class="mt-2 text-sm text-[color:var(--color-muted)]">
-          <template v-if="system.system_alias">登记名 {{ system.system_name }} · </template>
-          最近审核 {{ formatDate(system.latest_review_at) }} · 累计 {{ system.run_count ?? runs.length }} 轮
-        </p>
-        <p v-if="aliasError" class="mt-1 text-sm text-[color:var(--color-bad)]">{{ aliasError }}</p>
+        <!-- 审核结论胶囊 -->
+        <span
+          v-if="run"
+          class="badge h-7 px-3 text-sm"
+          :class="sealStatus === 'passed'
+            ? 'bg-[color:var(--color-ok-soft)] text-[color:var(--color-ok)]'
+            : 'bg-[color:var(--color-bad-soft)] text-[color:var(--color-bad)]'"
+        >
+          <component :is="sealStatus === 'passed' ? CircleCheck : TriangleAlert" :size="14" :stroke-width="2.4" />
+          {{ sealStatus === 'passed' ? '审核通过' : '审核未通过' }}
+        </span>
+      </div>
 
-        <div class="mt-4 flex flex-wrap gap-2">
+      <!-- 本轮指标与操作按钮同一行 -->
+      <div v-if="run" class="flex flex-wrap items-center gap-x-6 gap-y-4 border-t border-[color:var(--color-hair)] pt-4">
+        <dl class="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <div>
+            <dt class="text-xs text-[color:var(--color-muted)]">本轮均分</dt>
+            <dd class="num mt-1 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ formatScore(run.average_score) }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs text-[color:var(--color-muted)]">通过 / 未通过</dt>
+            <dd class="num mt-1 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ run.passed ?? 0 }} / {{ run.failed ?? 0 }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs text-[color:var(--color-muted)]">材料覆盖</dt>
+            <dd class="num mt-1 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ formatPercent(run.coverage_rate) }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs text-[color:var(--color-muted)]">审核类型</dt>
+            <dd class="mt-1 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ reviewTypeText(run.review_type) }}</dd>
+          </div>
+        </dl>
+
+        <div class="ml-auto flex flex-wrap gap-2">
           <button v-if="needsRecheck" type="button" class="btn btn-primary" :disabled="busy || !isLatest" :title="isLatest ? '' : '仅可对最新一轮操作'" @click="$emit('recheck')">
             <RotateCcw :size="15" /> 复审未通过项
           </button>
@@ -53,39 +90,11 @@
         </div>
       </div>
 
-      <!-- 指标与结论：与左侧标题、按钮对齐的右侧信息块 -->
-      <div
-        v-if="run"
-        class="flex shrink-0 flex-col gap-4 rounded-[var(--radius-card)] border border-[color:var(--color-hair)] bg-[#fafbfc] p-4 sm:flex-row sm:items-stretch sm:gap-6 lg:w-[420px]"
-      >
-        <dl class="grid flex-1 grid-cols-2 gap-x-6 gap-y-4">
-          <div>
-            <dt class="text-xs text-[color:var(--color-muted)]">本轮均分</dt>
-            <dd class="num mt-1.5 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ formatScore(run.average_score) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[color:var(--color-muted)]">通过 / 未通过</dt>
-            <dd class="num mt-1.5 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ run.passed ?? 0 }} / {{ run.failed ?? 0 }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[color:var(--color-muted)]">材料覆盖</dt>
-            <dd class="num mt-1.5 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ formatPercent(run.coverage_rate) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[color:var(--color-muted)]">审核类型</dt>
-            <dd class="mt-1.5 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ reviewTypeText(run.review_type) }}</dd>
-          </div>
-        </dl>
-
-        <div class="flex flex-col justify-center gap-1.5 border-t border-[color:var(--color-hair)] pt-4 sm:w-32 sm:shrink-0 sm:border-l sm:border-t-0 sm:pl-6 sm:pt-0">
-          <span class="text-xs text-[color:var(--color-muted)]">审核结论</span>
-          <span
-            class="text-2xl font-bold leading-none"
-            :class="sealStatus === 'passed' ? 'text-[color:var(--color-ok)]' : 'text-[color:var(--color-bad)]'"
-          >
-            {{ sealStatus === 'passed' ? '通过' : '未通过' }}
-          </span>
-        </div>
+      <!-- 无本轮记录时仍保留操作入口 -->
+      <div v-else class="flex flex-wrap gap-2 border-t border-[color:var(--color-hair)] pt-4">
+        <button type="button" class="btn" :disabled="busy" @click="$emit('full-review')">
+          <RefreshCw :size="15" /> 重新完整审核
+        </button>
       </div>
     </div>
   </div>
@@ -93,7 +102,9 @@
 
 <script setup>
 import { computed, nextTick, ref } from 'vue'
-import { ArrowLeft, Check, Pencil, RefreshCw, RotateCcw, ShieldCheck, X } from 'lucide-vue-next'
+import {
+  ArrowLeft, Check, CircleCheck, Pencil, RefreshCw, RotateCcw, ShieldCheck, TriangleAlert, X,
+} from 'lucide-vue-next'
 import { formatDate, formatPercent, formatScore, reviewTypeText } from '../../lib/format'
 
 const props = defineProps({

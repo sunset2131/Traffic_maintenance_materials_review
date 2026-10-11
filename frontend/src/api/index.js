@@ -115,6 +115,20 @@ export function fetchReviewRunRaw(runId) {
   return api.get(`/review-runs/${runId}/raw`).then((response) => response.data)
 }
 
+// 交维进度里程碑：全局时间线、系统时间线与说明重试。
+// params 支持 limit、offset 以及 processing_status / status / summary_status 三类过滤。
+export function fetchMilestones(params = {}) {
+  return api.get('/milestones', { params }).then((response) => response.data)
+}
+
+export function fetchSystemMilestones(systemId, params = {}) {
+  return api.get(`/systems/${systemId}/milestones`, { params }).then((response) => response.data)
+}
+
+export function retryMilestoneSummary(runId) {
+  return api.post(`/review-runs/${runId}/milestone-summary/retry`).then((response) => response.data)
+}
+
 export function downloadReviewRunPdf(runId) {
   return downloadReviewRunFile(runId, 'pdf')
 }

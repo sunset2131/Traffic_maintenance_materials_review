@@ -64,6 +64,6 @@ const props = defineProps({
 defineEmits(['view-report', 'refresh'])
 
 const terminal = computed(() =>
-  props.recentTasks.filter((task) => task.status === 'succeeded' || task.status === 'failed').slice(0, 10),
+  props.recentTasks.filter((task) => task.status === 'succeeded' || task.status === 'failed'),
 )
 </script>

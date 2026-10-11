@@ -1,7 +1,6 @@
 import { computed, ref } from 'vue'
 import {
   fetchReviewRun,
-  fetchReviewRunRaw,
   fetchSystemContacts,
   fetchSystemRuns,
   fetchSystems,
@@ -15,19 +14,16 @@ export function useSystems() {
   const systems = ref([])
   const runs = ref([])
   const report = ref(null)
-  const rawPayload = ref(null)
   const systemId = ref(null)
   const runId = ref(null)
 
   const systemsLoading = ref(false)
   const runsLoading = ref(false)
   const reportLoading = ref(false)
-  const rawLoading = ref(false)
 
   const systemsError = ref('')
   const reportError = ref('')
 
-  let rawLoadedForRun = null
   let reportRequest = 0
 
   const selectedSystem = computed(() => systems.value.find((item) => item.id === systemId.value) || null)
@@ -72,7 +68,6 @@ export function useSystems() {
         await loadReport(runId.value)
       } else {
         report.value = null
-        resetRaw()
       }
     } catch (error) {
       systemsError.value = readError(error, '审核历史加载失败。')
@@ -93,7 +88,6 @@ export function useSystems() {
     reportLoading.value = true
     reportError.value = ''
     if (!keepPrevious) report.value = null
-    resetRaw()
     try {
       const data = await fetchReviewRun(id)
       if (request !== reportRequest || runId.value !== id) return null
@@ -105,24 +99,6 @@ export function useSystems() {
       return null
     } finally {
       if (request === reportRequest) reportLoading.value = false
-    }
-  }
-
-  async function loadRawJson(id = runId.value) {
-    if (!id) return
-    if (rawPayload.value && rawLoadedForRun === id) return
-    rawLoading.value = true
-    try {
-      const payload = await fetchReviewRunRaw(id)
-      if (runId.value === id) {
-        rawPayload.value = payload
-        rawLoadedForRun = id
-      }
-    } catch (error) {
-      resetRaw()
-      reportError.value = readError(error, '原始 JSON 加载失败。')
-    } finally {
-      rawLoading.value = false
     }
   }
 
@@ -184,19 +160,13 @@ export function useSystems() {
     runs.value = []
     runId.value = null
     report.value = null
-    resetRaw()
-  }
-
-  function resetRaw() {
-    rawPayload.value = null
-    rawLoadedForRun = null
   }
 
   return {
-    systems, runs, report, rawPayload, systemId, runId,
-    systemsLoading, runsLoading, reportLoading, rawLoading,
+    systems, runs, report, systemId, runId,
+    systemsLoading, runsLoading, reportLoading,
     systemsError, reportError, selectedSystem, selectedRun,
-    loadSystems, selectSystem, selectRun, loadRuns, loadReport, loadRawJson,
+    loadSystems, selectSystem, selectRun, loadRuns, loadReport,
     saveAlias, loadContacts, saveContacts, loadRecentScores, applySystemsRefresh, clearSelection,
   }
 }

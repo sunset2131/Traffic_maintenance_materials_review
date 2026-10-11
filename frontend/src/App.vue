@@ -167,7 +167,8 @@
                         @open-item="openEvidence"
                         @open-fields="openFields"
                       />
-                      <ExtractionView v-else-if="activeTab === 'extracted'" :result="report" />
+                      <TodoPlaceholder v-if="activeTab === 'extracted'" title="信息提取" :icon="ScanSearch" hint="该功能尚在建设中，敬请期待。" />
+                      <TodoPlaceholder v-else-if="activeTab === 'monitor'" title="监控命令参考" :icon="SquareTerminal" hint="该功能尚在建设中，敬请期待。" />
                       <RectificationView v-else-if="activeTab === 'rectification'" :report="report" />
                       <ContactsView
                         v-else-if="activeTab === 'contacts'"
@@ -175,7 +176,12 @@
                         :loading="contactsLoading"
                         :save-contacts="saveContactsHandler"
                       />
-                      <RawJsonView v-else :payload="rawPayload" :loading="rawLoading" />
+                      <MilestoneView
+                        v-else-if="activeTab === 'milestone'"
+                        :system-id="systemId"
+                        :system-name="selectedSystem?.display_name || selectedSystem?.system_name || ''"
+                        @open-run="openMilestoneRun"
+                      />
                     </div>
                   </Transition>
                 </div>
@@ -220,8 +226,8 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  Activity, Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
-  ListTodo, Users,
+  Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
+  ListTodo, Users, SquareTerminal, Milestone,
 } from 'lucide-vue-next'
 import SideNav from './components/layout/SideNav.vue'
 import TopBar from './components/layout/TopBar.vue'
@@ -230,10 +236,10 @@ import SystemsView from './components/systems/SystemsView.vue'
 import SystemHeader from './components/systems/SystemHeader.vue'
 import RoundStrip from './components/systems/RoundStrip.vue'
 import ReportView from './components/views/ReportView.vue'
-import ExtractionView from './components/views/ExtractionView.vue'
+import TodoPlaceholder from './components/views/TodoPlaceholder.vue'
 import RectificationView from './components/views/RectificationView.vue'
 import ContactsView from './components/views/ContactsView.vue'
-import RawJsonView from './components/views/RawJsonView.vue'
+import MilestoneView from './components/views/MilestoneView.vue'
 import TasksView from './components/views/TasksView.vue'
 import UploadModal from './components/system/UploadModal.vue'
 import ReportMenu from './components/report/ReportMenu.vue'
@@ -248,10 +254,10 @@ import {
 import { readBlobError, readError } from './lib/format'
 
 const {
-  systems, runs, report, rawPayload, systemId, runId,
-  systemsLoading, runsLoading, reportLoading, rawLoading, systemsError, reportError,
+  systems, runs, report, systemId, runId,
+  systemsLoading, runsLoading, reportLoading, systemsError, reportError,
   selectedSystem, selectedRun, loadSystems, selectSystem, selectRun, loadRuns,
-  loadRawJson, saveAlias: persistAlias, loadContacts, saveContacts, loadRecentScores, applySystemsRefresh,
+  saveAlias: persistAlias, loadContacts, saveContacts, loadRecentScores, applySystemsRefresh,
 } = useSystems()
 
 const {
@@ -260,14 +266,13 @@ const {
   refreshActive: refreshActiveReviewTasks, refreshRecent: refreshRecentReviewTasks,
 } = useReviewTasks({ onTaskTerminal: handleTaskTerminal })
 
-const entityEnabled = __ENTITY_INFORMATION_ENABLED__
-
 const tabs = [
   { key: 'report', label: '审核报告', icon: FileBarChart },
-  ...(entityEnabled ? [{ key: 'extracted', label: '信息提取', icon: ScanSearch }] : []),
+  { key: 'extracted', label: '信息提取', icon: ScanSearch },
+  { key: 'monitor', label: '监控命令参考', icon: SquareTerminal },
   { key: 'rectification', label: '整改清单', icon: ListTodo },
   { key: 'contacts', label: '负责人', icon: Users },
-  { key: 'raw', label: '原始数据', icon: Activity },
+  { key: 'milestone', label: '里程碑', icon: Milestone },
 ]
 
 const activeNav = ref('overview')
@@ -347,10 +352,23 @@ function openSystem(system) {
 }
 
 function openTab(key) {
-  if (key === 'extracted' && !entityEnabled) return
   activeTab.value = key
-  if (key === 'raw') loadRawJson()
   if (key === 'contacts') loadContactsTab()
+}
+
+// 里程碑事件 → 打开对应轮次的审核报告。
+async function openMilestoneRun(event) {
+  if (!event?.review_run_id) return
+  const targetSystemId = event.system?.id ?? systemId.value
+  if (targetSystemId && targetSystemId !== systemId.value) {
+    await selectSystem(targetSystemId)
+  }
+  if (runs.value.some((run) => run.id === event.review_run_id)) {
+    await selectRun(event.review_run_id)
+  } else {
+    await loadRuns(targetSystemId, false)
+  }
+  activeTab.value = 'report'
 }
 
 function openEvidence(item) {

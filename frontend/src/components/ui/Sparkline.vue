@@ -1,5 +1,5 @@
 <template>
-  <div class="relative h-full w-full">
+  <div ref="rootEl" class="relative h-full w-full">
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="absolute inset-0 h-full w-full overflow-visible" aria-hidden="true">
       <defs>
         <linearGradient :id="gradientId" x1="0" y1="0" x2="0" y2="1">
@@ -18,6 +18,8 @@
         stroke-linecap="round"
         stroke-linejoin="round"
         class="spark-line"
+        :class="{ 'spark-play': ready }"
+        :style="{ '--spark-len': dashLength }"
       />
     </svg>
 
@@ -42,10 +44,10 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps({
-  // [{ label, value, display }]
+  // [{ label, value, display, date }]
   points: { type: Array, default: () => [] },
   color: { type: String, default: 'var(--color-primary)' },
   min: { type: Number, default: null },
@@ -53,6 +55,37 @@ const props = defineProps({
 })
 
 const gradientId = `spark-${Math.random().toString(36).slice(2, 9)}`
+const rootEl = ref(null)
+const boxWidth = ref(0)
+const ready = ref(false)
+
+// 线长按容器实际像素宽度估算，保证 dasharray 足够覆盖整条折线，避免中途断线。
+const dashLength = computed(() => `${Math.max(240, Math.ceil(boxWidth.value * 2))}`)
+
+let observer = null
+
+function measure() {
+  const el = rootEl.value
+  if (!el) return
+  boxWidth.value = el.clientWidth || 0
+}
+
+onMounted(() => {
+  measure()
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(measure)
+    if (rootEl.value) observer.observe(rootEl.value)
+  } else {
+    window.addEventListener('resize', measure)
+  }
+  // 下一帧再播放绘制动画，确保路径已按最终尺寸渲染。
+  requestAnimationFrame(() => { ready.value = true })
+})
+
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  window.removeEventListener('resize', measure)
+})
 
 const points = computed(() => {
   const rows = props.points.filter((p) => Number.isFinite(Number(p.value)))

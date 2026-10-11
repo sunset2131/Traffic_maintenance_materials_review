@@ -70,8 +70,8 @@
             <Sparkline :points="trend" color="var(--color-primary)" :min="0" :max="100" />
           </div>
           <div class="mt-2 flex justify-between text-[0.68rem] text-[color:var(--color-faint)]">
-            <span>第 {{ trend[0]?.label }}</span>
-            <span>最新 {{ formatScore(summary.average_score) }}</span>
+            <span>{{ trend[0]?.label }}</span>
+            <span>最新 {{ trend[trend.length - 1]?.display }}</span>
           </div>
         </AppCard>
 
@@ -99,7 +99,7 @@ import { computed, ref } from 'vue'
 import AppCard from '../ui/AppCard.vue'
 import Sparkline from '../ui/Sparkline.vue'
 import CheckItem from '../report/CheckItem.vue'
-import { formatPercent, formatScore } from '../../lib/format'
+import { formatDate, formatPercent, formatScore } from '../../lib/format'
 
 const props = defineProps({
   report: { type: Object, default: null },
@@ -147,9 +147,10 @@ const trend = computed(() =>
     .filter((run) => Number.isFinite(Number(run.average_score)))
     .sort((a, b) => a.run_no - b.run_no)
     .map((run) => ({
-      label: `${run.run_no}`,
+      label: `第 ${run.run_no} 轮`,
+      date: formatDate(run.created_at),
       value: Number(run.average_score),
-      display: formatScore(run.average_score),
+      display: `分数 ${formatScore(run.average_score)}`,
     })),
 )
 
