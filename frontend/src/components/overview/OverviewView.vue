@@ -54,13 +54,18 @@
             :active-tasks="activeTasks"
             :recent-tasks="recentTasks"
             :error="tasksError"
+            :loading="tasksLoading"
             @view-report="$emit('view-task-report', $event)"
             @refresh="$emit('refresh-tasks')"
           />
         </AppCard>
 
         <AppCard title="最新结论" class="shrink-0" :subtitle="latestSystem ? latestSystem.display_name || latestSystem.system_name : '尚未选择系统'">
-          <div v-if="!latestSystem" class="py-6">
+          <div v-if="systemsLoading && !latestSystem" class="space-y-3">
+            <div class="loading-pulse h-10 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
+            <div class="loading-pulse h-10 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
+          </div>
+          <div v-else-if="!latestSystem" class="py-6">
             <EmptyState :icon="ClipboardCheck" title="暂无审核结论" hint="上传材料完成审核后显示结论。" />
           </div>
           <div v-else class="flex flex-col gap-4">
@@ -89,7 +94,8 @@
         <template #actions>
           <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'systems')">查看全部</button>
         </template>
-        <div v-if="!systems.length" class="px-5 py-10">
+        <SkeletonList v-if="systemsLoading && !systems.length" :rows="5" height="3.5rem" />
+        <div v-else-if="!systems.length" class="px-5 py-10">
           <EmptyState :icon="Layers" title="还没有系统" hint="投递第一份交维材料 ZIP，即可建立台账。" />
         </div>
         <ul v-else class="divide-hair">
@@ -132,6 +138,7 @@ import BarChart from '../ui/BarChart.vue'
 import IconChip from '../ui/IconChip.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
+import SkeletonList from '../ui/SkeletonList.vue'
 import TaskMiniList from '../tasks/TaskMiniList.vue'
 import { formatDate, formatPercent, formatScore } from '../../lib/format'
 
@@ -141,6 +148,8 @@ const props = defineProps({
   activeTasks: { type: Array, default: () => [] },
   recentTasks: { type: Array, default: () => [] },
   tasksError: { type: String, default: '' },
+  tasksLoading: { type: Boolean, default: false },
+  systemsLoading: { type: Boolean, default: false },
 })
 
 defineEmits(['go', 'open-system', 'view-task-report', 'refresh-tasks'])

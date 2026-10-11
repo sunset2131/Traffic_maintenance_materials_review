@@ -49,6 +49,8 @@
                 :active-tasks="activeReviewTasks"
                 :recent-tasks="recentReviewTasks"
                 :tasks-error="reviewTasksError"
+                :tasks-loading="reviewTasksLoading"
+                :systems-loading="systemsLoading"
                 @go="handleNav"
                 @open-system="openSystem"
                 @view-task-report="viewTaskReport"
@@ -81,6 +83,7 @@
                 :active-tasks="activeReviewTasks"
                 :recent-tasks="recentReviewTasks"
                 :error="reviewTasksError"
+                :loading="reviewTasksLoading"
                 @view-report="viewTaskReport"
                 @resubmit="resubmitTask"
               />
@@ -262,7 +265,8 @@ const {
 
 const {
   activeTasks: activeReviewTasks, recentTasks: recentReviewTasks,
-  tasksError: reviewTasksError, start: startReviewTasks, registerTask: registerReviewTask,
+  tasksError: reviewTasksError, tasksLoading: reviewTasksLoading,
+  start: startReviewTasks, registerTask: registerReviewTask,
   refreshActive: refreshActiveReviewTasks, refreshRecent: refreshRecentReviewTasks,
 } = useReviewTasks({ onTaskTerminal: handleTaskTerminal })
 

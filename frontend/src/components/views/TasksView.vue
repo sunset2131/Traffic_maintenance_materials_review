@@ -1,7 +1,8 @@
 <template>
   <div class="flex flex-col gap-4">
     <AppCard title="进行中" :subtitle="`${activeTasks.length} 个任务`" body-class="p-0">
-      <div v-if="!activeTasks.length" class="p-5">
+      <SkeletonList v-if="loading" :rows="2" height="3.5rem" />
+      <div v-else-if="!activeTasks.length" class="p-5">
         <EmptyState :icon="ListChecks" title="没有进行中的任务" hint="提交材料后会在这里看到排队与审核进度。" />
       </div>
       <ul v-else class="divide-hair">
@@ -18,7 +19,8 @@
 
     <AppCard title="最近完成" :subtitle="`${terminal.length} 条`" body-class="p-0">
       <p v-if="error" class="border-b border-[color:var(--color-hair)] bg-[color:var(--color-bad-soft)] px-5 py-2 text-sm text-[color:var(--color-bad)]">{{ error }}</p>
-      <div v-if="!terminal.length" class="p-5">
+      <SkeletonList v-if="loading" :rows="4" height="3.5rem" />
+      <div v-else-if="!terminal.length" class="p-5">
         <EmptyState :icon="History" title="暂无历史任务" hint="审核完成后这里会保留结果。" />
       </div>
       <ul v-else class="divide-hair">
@@ -46,12 +48,14 @@ import AppCard from '../ui/AppCard.vue'
 import IconChip from '../ui/IconChip.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
+import SkeletonList from '../ui/SkeletonList.vue'
 import { formatDate, taskTypeText } from '../../lib/format'
 
 const props = defineProps({
   activeTasks: { type: Array, default: () => [] },
   recentTasks: { type: Array, default: () => [] },
   error: { type: String, default: '' },
+  loading: { type: Boolean, default: false },
 })
 
 defineEmits(['view-report', 'resubmit'])

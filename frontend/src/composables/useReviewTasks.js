@@ -7,6 +7,7 @@ export function useReviewTasks({ onTaskTerminal } = {}) {
   const activeTasks = ref([])
   const recentTasks = ref([])
   const tasksError = ref('')
+  const tasksLoading = ref(false)
   const latestAnnouncement = ref('')
 
   let timerId = null
@@ -18,7 +19,13 @@ export function useReviewTasks({ onTaskTerminal } = {}) {
     if (started) return
     started = true
     window.addEventListener('focus', handleFocus)
-    await Promise.all([refreshRecent(), refreshActive(false)])
+    // 首次进入站点时拉取任务列表，期间展示骨架屏而非“暂无任务”空态。
+    tasksLoading.value = true
+    try {
+      await Promise.all([refreshRecent(), refreshActive(false)])
+    } finally {
+      tasksLoading.value = false
+    }
   }
 
   function stop() {
@@ -114,6 +121,7 @@ export function useReviewTasks({ onTaskTerminal } = {}) {
     activeTasks,
     recentTasks,
     tasksError,
+    tasksLoading,
     latestAnnouncement,
     start,
     stop,
