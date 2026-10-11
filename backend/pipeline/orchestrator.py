@@ -4,7 +4,7 @@
 
 流程：
   ZIP 上传 → 解压过滤 → 域识别 → 匹配检查项 →
-  信息提取旁路与检查项有限并发：
+  检查项有限并发：
     逐项：文档解析 → AI 提取（一阶段） → 规则预判 → AI 决策（二阶段） →
   材料覆盖分析 → 汇总报告
 """
@@ -15,8 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from config import (
     BACKEND_DIR,
-    ENTITY_EXTRACTION_ENABLED,
-    ENTITY_INFORMATION_ENABLED,
+    MATERIAL_CLASSIFICATION_ENABLED,
     REVIEW_ITEM_CONCURRENCY,
 )
 
@@ -27,7 +26,6 @@ from .ai_extractor import extract_fields
 from .rule_prescreener import prescreen
 from .ai_decision import make_decision
 from .report_builder import build_report, analyze_coverage
-from .entity_extractor import extract_entity_information, _empty_result
 from .material_index import MaterialIndex, build_material_index
 from utils.time_utils import select_check_item_time
 
@@ -96,7 +94,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     # 1. 解压 + 过滤
     extract_dir = extract_and_filter(zip_bytes)
     try:
-        material_index = build_material_index(extract_dir, classify_ai=ENTITY_EXTRACTION_ENABLED)
+        material_index = build_material_index(extract_dir, classify_ai=MATERIAL_CLASSIFICATION_ENABLED)
     except Exception:
         logger.exception("material index build failed; using legacy parsing")
         material_index = None
@@ -126,30 +124,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
             len(missing_target_items),
         )
 
-    # Entity extraction is independent from scoring. When enabled, run it
-    # alongside check items so its AI call does not block the review loop.
-    entity_executor = None
-    entity_future = None
-    if ENTITY_INFORMATION_ENABLED:
-        entity_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="review-entity")
-        entity_future = entity_executor.submit(
-            extract_entity_information,
-            extract_dir,
-            ENTITY_EXTRACTION_ENABLED,
-            material_index,
-        )
-    try:
-        decisions, all_docs, coverage_docs = _run_check_items(items, synonyms, material_index)
-        entity_information = None
-        if entity_future:
-            try:
-                entity_information = entity_future.result()
-            except Exception:
-                logger.exception("实体提取辅助任务失败，保留审核结果。")
-                entity_information = {**_empty_result(), "status": "failed", "warnings": ["实体提取辅助任务失败，审核结果不受影响。"]}
-    finally:
-        if entity_executor is not None:
-            entity_executor.shutdown(wait=True)
+    decisions, all_docs, coverage_docs = _run_check_items(items, synonyms, material_index)
 
     # 5. 材料覆盖分析
     try:
@@ -182,9 +157,6 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
         target_item_names=normalized_targets,
         missing_target_items=missing_target_items,
     )
-    if entity_information is not None:
-        report["extracted_information"] = entity_information
-
     return report
 
 

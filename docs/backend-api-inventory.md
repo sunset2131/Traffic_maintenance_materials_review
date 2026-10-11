@@ -14,7 +14,7 @@
 
 任务状态通常为 `queued`、`running`、`succeeded`、`failed`；提交成功 HTTP `202`。
 
-`GET /` 返回服务健康信息：`{"status":"ok","service":"交维材料 AI 审核系统","review_service":"ok","review_task_manager":"ready","review_task_running":0,"review_task_queued":0,"source_preview_converter":"ready"}`。任务管理器或源文件转换器未就绪时对应值为 `unavailable`；该健康接口仍返回 HTTP 200。
+`GET /` 返回服务健康信息：`{"status":"ok","service":"交维材料 AI 审核系统","review_service":"ok","review_task_manager":"ready","milestone_summary_manager":"ready","review_task_running":0,"review_task_queued":0,"source_preview_converter":"ready"}`。任务管理器、里程碑说明管理器或源文件转换器未就绪时对应值为 `unavailable`；该健康接口仍返回 HTTP 200。
 
 ## 审核与复审
 
@@ -40,7 +40,7 @@
 - 请求：`multipart/form-data`；必填 `file`。
 - 已通过：`200 {"status":"passed","message":"该系统最新审核已通过，无需复审","latest_run_id":1}`。
 - 成功：`202`，`task_type` 为 `recheck`，服务端固定当前最新审核记录作为复审基准。
-- 复审返回报告的 `extracted_information` 会合并历史实体、来源、证据和本轮新实体；属性冲突写入实体的 `conflicts` 和 `field_provenance`，不会静默覆盖。
+- 复审合并历史已通过检查项与本轮目标检查项，重新计算评分与覆盖率；不再提取或合并实体信息。
 
 ### `GET /api/review-tasks/{task_id}`
 
@@ -68,11 +68,69 @@
 
 返回 `{"system":System,"runs":[Run]}`，最近记录在前；`404` 系统不存在。Run 的完整字段见后文。
 
+## 交维进度里程碑
+
+审核提交、审核结果和 AI 进度说明在时间线上分开展示。成功的上传任务与其审核轮次合并成一条事件；人工确认通过等没有上传任务的审核轮次独立展示；尚无审核轮次的排队、处理中或失败任务按任务事件展示。审核失败与任务处理失败是不同状态。
+
+审核轮次持久化后，后台使用现有 AI 配置异步生成并保存中文进度说明，不阻塞审核队列。AI 生成失败不会影响审核结果；失败的摘要可重试。历史审核轮次会由后台幂等补生成，读取已有报告，不重新审核原始材料。
+
+### `GET /api/milestones`
+
+- 用途：查询全局交维进度时间线，供前端汇总不同系统当前进度。
+- 查询参数：`limit`（默认 50，范围 1–100）、`offset`（默认 0，非负）；可选 `processing_status=queued|running|succeeded|failed`、`status=passed|failed`（审核结论）、`summary_status=pending|generating|ready|failed`。三类状态独立过滤，不可互换。
+- 排序：`event_at` 倒序；`total` 为符合筛选条件的事件数。
+- 成功：`200`，返回 `{"items":[MilestoneEvent],"total":1,"limit":50,"offset":0}`。
+
+### `GET /api/systems/{system_id}/milestones`
+
+- 用途：查询指定系统的当前进度和审核/提交时间线。
+- 查询参数：与 `GET /api/milestones` 相同。
+- 成功：`200`，返回 `{"current":MilestoneEvent|null,"items":[MilestoneEvent],"total":1,"limit":50,"offset":0}`。`current` 为该系统时间上最新的一条事件，不受列表过滤与 offset 影响；系统没有事件时为 null。
+- `404` 系统不存在。
+
+### `POST /api/review-runs/{run_id}/milestone-summary/retry`
+
+- 用途：重试指定审核轮次的 AI 进度说明；无请求体。
+- 仅 `summary_status=failed` 时重试并返回 `202 {"review_run_id":42,"summary_status":"pending"}`。没有摘要行时会幂等创建待处理记录，也返回 `202`。
+- `404` 审核记录不存在；`409` 摘要仍在 `pending`/`generating` 或已经 `ready`；`503` 里程碑后台服务不可用。
+- 重试只影响进度说明，不会重跑审核、修改审核结论或重置任务状态。
+
+### MilestoneEvent
+
+```json
+{
+  "event_id": "run:42",
+  "system": {"id": 7, "name": "订单系统", "system_name": "订单系统", "domain": "BM"},
+  "task_id": 91,
+  "review_run_id": 42,
+  "run_no": 3,
+  "event_at": "2026-10-11T09:00:00Z",
+  "source_file_name": "材料.zip",
+  "processing_status": "succeeded",
+  "review_status": "failed",
+  "summary_status": "ready",
+  "summary_text": "本次提交材料后，系统架构检查已通过；接口清单仍未通过，缺少调用方信息，请补充后重新提交。",
+  "passed_items": [{"item_name": "系统架构", "reason": "材料完整", "missing_fields": [], "suggestions": []}],
+  "failed_items": [{"item_name": "接口清单", "reason": "关键信息缺失", "missing_fields": ["调用方"], "suggestions": ["补充接口调用方"]}],
+  "error": null
+}
+```
+
+- `event_id` 为 `run:{run_id}` 或 `task:{task_id}`。全新材料在识别系统前处理失败时，`system` 可为 null；否则包含 `id`、`name`（别名优先的展示名）、`system_name` 和 `domain`。
+- `task_id` 对人工确认轮次为 null；人工确认轮次仍有 `review_run_id` 和 `run_no`。
+- `processing_status` 是任务处理状态；无上传任务但已有审核轮次时为 `succeeded`。
+- `review_status` 是审核轮次结论；无审核轮次时为 null。人工确认通过轮次为 `passed`，AI 说明必须区分人工确认与自动审核。
+- `summary_status` 是 AI 说明状态；无审核轮次时为 null。`summary_text` 仅在 `ready` 时有值。
+- `passed_items`、`failed_items` 是审核报告中的确定性结构化事实。说明待生成或失败时仍返回，确保所有未通过项和缺失字段可见。
+- 报告前任务失败没有审核结论：`review_run_id`、`run_no`、`review_status`、`summary_status` 为 null，检查项数组为空；`error` 为 `{"code":"REVIEW_SOURCE_FILE_MISSING","message":"审核材料文件不存在或无法读取。"}` 等任务错误。
+- `error` 为摘要生成失败时的安全错误码及简短说明，或任务失败原因；成功时为 null。不会返回 AI 请求密钥、prompt 或原始材料内容。
+- AI 仅接收隐私处理后的系统/材料名称、检查项名称、结论、原因、缺失字段和整改建议，不发送证据原文、字段值或 ZIP 内容。结构化检查项为权威审核事实，AI 说明不改变结论。
+
 ### `GET /api/review-runs/{run_id}`
 
 返回 `{"run":Run,"report":Report,"items":[ReviewItem]}`；`404` 审核记录不存在。`report.check_results[].review_item_id` 与 `items[].id` 是证据接口的 `item_id`，不是数组下标。
 
-`extracted_information` 兼容旧字段 `hosts`、`interfaces`、`accounts`，新增 `programs`。程序记录包括 `name`、`version`、`install_path`、`config_path`、`ports`、`service_name`、`runtime`、`host`、`system`、`environment`、`sources`、`source_evidence`。
+信息提取功能已移除，Report 不再包含 `extracted_information`，不提供主机、接口、账号或程序列表。历史报告接口同样省略该字段，数据库中的原始历史数据保持不变。
 
 ### `GET /api/review-runs/{run_id}/raw`
 
@@ -106,11 +164,11 @@
 
 ## 内部实现说明
 
-材料分类索引是单次任务内存数据，不提供分类查询 API，也不要求前端依赖它。它只用于章节/表格块排序、实体提取范围和审核证据检索回退。分类失败时保留规则扫描并回退全文/关键词检索，不改变审核评分和通过规则。
+材料分类索引是单次任务内存数据，不提供分类查询 API，也不要求前端依赖它。它仅用于章节/表格块排序和审核证据检索回退。分类失败时保留规则标签并回退全文/关键词检索，不改变审核评分和通过规则。
 
-实体来源为 `source_evidence[].source_file`、`source_evidence[].location`（含 `block_id`）。审核字段可增加 `source_block_id`、`source_location`。普通 `www.xxx.com` 或接口 URL 的域名默认不会成为主机；只有明确主机语义才会提取为主机。
+审核字段可包含 `source_block_id`、`source_location`。主机信息、接口资料、账号权限等仍可作为审核检查项的必需字段，但不会生成独立实体列表。
 
-`ENTITY_INFORMATION_ENABLED=true` 才会提供材料实体分支；默认配置为 false，不提供该分支。`ENTITY_EXTRACTION_ENABLED` 控制实体深度 AI 和分类 AI，关闭后仍可规则分类与提取。`MATERIAL_PRIVACY_REDACTION_ENABLED` 控制材料敏感值脱敏。凭据清理不依赖展示脱敏开关。
+审核材料分类使用 `MATERIAL_CLASSIFICATION_ENABLED`、`MATERIAL_CLASSIFICATION_CONCURRENCY`、`MATERIAL_CLASSIFICATION_CHUNK_SIZE`、`MATERIAL_CLASSIFICATION_MAX_CHUNKS`，默认开启 AI 预览分类。原 `ENTITY_*` 配置已删除，不再生效。`MATERIAL_PRIVACY_REDACTION_ENABLED` 继续控制审核材料敏感值脱敏。
 
 ## 调试接口
 
@@ -150,9 +208,9 @@
 {"id":10,"run_id":1,"system_id":1,"item_name":"资产配置管理","score":72.0,"pass_threshold":80.0,"passed":false,"pass":false,"score_level":"warning","reason":"缺少部分材料","missing_fields":["账号权限"],"suggestions":["补充账号清单"],"deductions":[],"fields":{"主机信息":{"found":true,"value":"app01","source":"资产清单.xlsx","evidence":"主机名 app01","confidence":"high","time":{"value":null,"source":null,"kind":"unknown","confidence":"low","evidence":null}}},"raw_item":{},"created_at":"2026-10-11T00:00:00+08:00"}
 ```
 
-`raw_item` 是该检查项的完整报告条目（随检查项结果变化，不是固定空对象）。`time` 统一包含 `value`、`source`、`kind`、`confidence`、`evidence`；未知时间通常为 `value:null`、`kind:"unknown"`、`confidence:"low"`。字段值是字符串或 null，实体属性在冲突时可为数组。
+`raw_item` 是该检查项的完整报告条目（随检查项结果变化，不是固定空对象）。`time` 统一包含 `value`、`source`、`kind`、`confidence`、`evidence`；未知时间通常为 `value:null`、`kind:"unknown"`、`confidence:"low"`。审核字段值是字符串或 null。
 
-### Report 与新增实体结构
+### Report 结构
 
 Report 顶层：`system_name:str`、`domain:str`、`check_results:CheckResult[]`、`rectification_items:RectificationItem[]`、`coverage:dict[str,bool]`、`summary:Summary`。
 
@@ -164,31 +222,7 @@ CheckResult 包含检查项 `item_name`、`pass`、`score`、`pass_threshold`、
 
 附加字段：`review_scope=full|partial|merged`、`target_item_names:string[]`；复审另有 `recheck_scope=partial`、`raw_review_scope`、可选 `missing_target_items`。人工确认报告额外有 `force_pass`、`force_pass_base_run_id`、`force_pass_base_run_no`。历史报告允许缺少这些字段。
 
-启用实体分支后，示例：
-
-```json
-{
-  "status":"complete",
-  "source_scope":"current_upload",
-  "ai_called":false,
-  "hosts":[],
-  "interfaces":[],
-  "accounts":[],
-  "programs":[{
-    "id":"program:示例标识","name":"Nginx","version":"1.24.0","install_path":"/usr/sbin/nginx","config_path":"/etc/nginx/nginx.conf","ports":[8080],"service_name":"nginx.service","runtime":"","host":"","system":"","environment":"","attributes":{},"sources":["部署.txt"],"evidence":["程序名称：Nginx 版本：1.24.0 监听端口：8080"],"source_evidence":[{"source_file":"部署.txt","location":{"line":1,"block_id":"line-1"},"evidence":"程序名称：Nginx 版本：1.24.0 监听端口：8080","extraction_method":"rule","confidence":"high"}],"conflicts":[],"field_provenance":{},"confidence":"high"
-  }],
-  "warnings":[]
-}
-```
-
-公共实体属性：`id`、`sources`、`evidence`、`source_evidence`、`confidence=high|medium|low`、`conflicts`、可选 `field_provenance`。位置只包含解析器实际提供的页码、工作表、行、列、段落、表格、块 ID，不伪造 Word 页码。
-
-- Host：`ips:string[]`、`hostnames:string[]`、`system`、`ports:int[]`、`os`、`environment`、`services:string[]`、`extraction_methods:string[]`。
-- Interface：`url`、`method`、`name`、`parameters:string[]`、`purpose`、`provider`、`consumer`；有明确关联时另有 `host_id`、`association_method`；复审缺少方法时可标 `identity_uncertain=true`。
-- Account：`username`、`system`、`host`、`role`、`permissions:string[]`、`purpose`；有明确关联时另有 `host_id`、`association_method`。
-- Program：见示例，`attributes` 保存其他明确记载且有原文证据的属性，不保存密码、令牌等凭据。
-
-冲突：`{"field":"os","values":["Linux","Windows"],"sources":["old.txt","new.txt"],"alternatives":[{"value":"Linux","sources":["old.txt"],"source_evidence":[]},{"value":"Windows","sources":["new.txt"],"source_evidence":[]}]}`。相关实体字段也保留多值数组。前端需兼容 string / string[]。复审 `source_scope=merged`，历史未出现实体不删除，原始历史记录不修改。
+所有审核报告响应均不再包含 `extracted_information`。历史数据不删除，前端无需调用任何实体信息提取接口；审核、复审、证据、报告导出和通知发送功能保持保留。
 
 ## 通用错误与下载规则
 
@@ -223,4 +257,4 @@ curl -X POST http://localhost:8000/api/systems/1/force-pass
 curl http://localhost:8000/api/systems/1/contacts
 ```
 
-前端创建审核任务后先保存 `task.id`，轮询成功后读取 `task.review_run_id`，通过审核详情中的 `report.extracted_information.programs` 获取程序列表；不需要额外程序接口。复审报告实体有冲突时，应同时展示 `conflicts[].values` 与 `conflicts[].alternatives` 中的来源，不能只显示数组第一项。纯介绍文本仍可能成为审核证据，但不默认进入实体深度提取。
+前端创建审核任务后先保存 `task.id`，轮询成功后读取 `task.review_run_id`，通过审核详情展示检查项、评分、证据和整改建议。信息提取页面及相关列表应由前端单独移除，不再读取 `report.extracted_information`。

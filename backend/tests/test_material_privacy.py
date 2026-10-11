@@ -13,11 +13,10 @@ class MaterialPrivacyTests(unittest.TestCase):
             "system_name": "demo-system",
             "domain": "BM",
             "reason": "contact zhangsan@example.com at 13812345678 from 192.168.1.10",
-            "extracted_information": {
-                "hosts": [{"hostname": "prod-host", "ip": "192.168.1.10"}],
-                "interfaces": [{"url": "https://api.example.com/v1"}],
-                "accounts": [{"username": "zhangsan", "email": "zhangsan@example.com", "phone": "13812345678"}],
-            },
+            "check_results": [{"fields": {
+                "主机信息": {"value": "192.168.1.10"},
+                "联系信息": {"email": "zhangsan@example.com", "phone": "13812345678"},
+            }}],
         }
 
         result = redact_material_report(report)
@@ -26,23 +25,23 @@ class MaterialPrivacyTests(unittest.TestCase):
         self.assertIn("z******n@example.com", result["reason"])
         self.assertIn("138****5678", result["reason"])
         self.assertIn("192.*.*.10", result["reason"])
-        self.assertEqual(result["extracted_information"]["hosts"][0]["ip"], "192.*.*.10")
-        self.assertEqual(result["extracted_information"]["accounts"][0]["email"], "z******n@example.com")
-        self.assertEqual(result["extracted_information"]["accounts"][0]["phone"], "138****5678")
+        fields = result["check_results"][0]["fields"]
+        self.assertEqual(fields["主机信息"]["value"], "192.*.*.10")
+        self.assertEqual(fields["联系信息"]["email"], "z******n@example.com")
+        self.assertEqual(fields["联系信息"]["phone"], "138****5678")
 
-    def test_can_remove_entity_information_section(self):
-        result = redact_material_report(
-            {"system_name": "demo", "extracted_information": {"hosts": []}},
-            include_entity_information=False,
-        )
-        self.assertNotIn("extracted_information", result)
+    def test_always_omits_legacy_entity_information_without_mutating_report(self):
+        report = {"system_name": "demo", "extracted_information": {"hosts": []}}
+        for enabled in (True, False):
+            with self.subTest(redaction=enabled):
+                result = redact_material_report(report, redact_sensitive_values=enabled)
+                self.assertNotIn("extracted_information", result)
+                self.assertIn("extracted_information", report)
 
     def test_can_disable_material_redaction(self):
         report = {
             "reason": "contact zhangsan@example.com at 13812345678 from 192.168.1.10",
-            "extracted_information": {
-                "hosts": [{"hostname": "prod-host", "ip": "192.168.1.10"}],
-            },
+            "check_results": [{"fields": {"主机信息": {"value": "192.168.1.10"}}}],
         }
 
         result = redact_material_report(report, redact_sensitive_values=False)

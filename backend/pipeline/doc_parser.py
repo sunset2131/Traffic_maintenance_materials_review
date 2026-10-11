@@ -437,10 +437,10 @@ def parse_directory(dir_path: str) -> list[dict]:
 
 @office_conversion_session()
 def parse_structured_directory(dir_path: str) -> list[dict]:
-    """Parse supported files into entity-extraction blocks with source locations.
+    """Parse supported files into review evidence blocks with source locations.
 
-    This opt-in path deliberately leaves :func:`parse_directory` unchanged so
-    the scoring pipeline keeps its existing flat-text contract.
+    The flat-text contract of :func:`parse_directory` remains available for
+    scoring and full-text retrieval fallback.
     """
     if not os.path.isdir(dir_path):
         logger.warning("目录不存在或非目录: %s", dir_path)

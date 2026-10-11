@@ -30,24 +30,21 @@ _PERSON_VALUE_KEYS = {"value", "name", "text", "content", "result", "raw", "disp
 def redact_material_report(
     report: dict | None,
     *,
-    include_entity_information: bool = True,
     redact_sensitive_values: bool = True,
 ) -> dict:
     """Return a copied material-derived report, optionally redacted.
 
     System names, check-item names, scores and contact records are not treated as
-    sensitive here. The caller decides whether sensitive material values are
-    masked and whether the optional entity extraction section is exposed.
+    sensitive here. Legacy entity information is omitted without changing the
+    stored report. The caller decides whether sensitive material values are masked.
     """
     if not isinstance(report, dict):
         return {}
-    result = redact_material_payload(
-        report,
+    review_report = {key: value for key, value in report.items() if key != "extracted_information"}
+    return redact_material_payload(
+        review_report,
         redact_sensitive_values=redact_sensitive_values,
     )
-    if not include_entity_information:
-        result.pop("extracted_information", None)
-    return result
 
 
 def redact_material_payload(value, *, redact_sensitive_values: bool = True):

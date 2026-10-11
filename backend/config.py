@@ -98,10 +98,10 @@ REVIEW_MAX_QUEUED_TASKS = _int_from_env("REVIEW_MAX_QUEUED_TASKS", 20)
 DEBUG_REVIEW_ENDPOINTS_ENABLED = _bool_from_env("DEBUG_REVIEW_ENDPOINTS_ENABLED", False)
 # 一次审核内检查项并行上限。任务队列仍是全库单 Worker；1 表示检查项串行。
 REVIEW_ITEM_CONCURRENCY = max(1, min(_int_from_env("REVIEW_ITEM_CONCURRENCY", 3), 8))
-# Entity extraction runs a bounded number of independent material chunks in parallel.
-ENTITY_EXTRACTION_CONCURRENCY = max(1, min(_int_from_env("ENTITY_EXTRACTION_CONCURRENCY", 4), 8))
-ENTITY_EXTRACTION_CHUNK_SIZE = max(500, min(_int_from_env("ENTITY_EXTRACTION_CHUNK_SIZE", 6000), 20000))
-ENTITY_EXTRACTION_MAX_CHUNKS = max(1, min(_int_from_env("ENTITY_EXTRACTION_MAX_CHUNKS", 200), 1000))
+MATERIAL_CLASSIFICATION_ENABLED = _bool_from_env("MATERIAL_CLASSIFICATION_ENABLED", True)
+MATERIAL_CLASSIFICATION_CONCURRENCY = max(1, min(_int_from_env("MATERIAL_CLASSIFICATION_CONCURRENCY", 4), 8))
+MATERIAL_CLASSIFICATION_CHUNK_SIZE = max(500, min(_int_from_env("MATERIAL_CLASSIFICATION_CHUNK_SIZE", 6000), 20000))
+MATERIAL_CLASSIFICATION_MAX_CHUNKS = max(1, min(_int_from_env("MATERIAL_CLASSIFICATION_MAX_CHUNKS", 200), 1000))
 
 # --- AI 服务配置（OpenAI 兼容接口）---
 AI_API_KEY = os.environ.get("AI_API_KEY", "")
@@ -109,9 +109,6 @@ AI_BASE_URL = os.environ.get("AI_BASE_URL", "https://api.xiaomimimo.com/v1")
 AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求超时（秒）
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
-ENTITY_EXTRACTION_ENABLED = _bool_from_env("ENTITY_EXTRACTION_ENABLED", True)
-# Controls both entity extraction and whether the information-extraction view is exposed.
-ENTITY_INFORMATION_ENABLED = _bool_from_env("ENTITY_INFORMATION_ENABLED", False)
 # Controls masking of sensitive values copied from uploaded review materials.
 # Keep this enabled by default; disable only in trusted environments.
 MATERIAL_PRIVACY_REDACTION_ENABLED = _bool_from_env("MATERIAL_PRIVACY_REDACTION_ENABLED", True)

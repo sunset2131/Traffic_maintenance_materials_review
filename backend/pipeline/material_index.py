@@ -6,7 +6,7 @@ import re
 import json
 from concurrent.futures import ThreadPoolExecutor
 
-from config import AI_API_KEY, AI_MAX_RETRIES, ENTITY_EXTRACTION_CHUNK_SIZE, ENTITY_EXTRACTION_CONCURRENCY, ENTITY_EXTRACTION_MAX_CHUNKS
+from config import AI_API_KEY, AI_MAX_RETRIES, MATERIAL_CLASSIFICATION_CHUNK_SIZE, MATERIAL_CLASSIFICATION_CONCURRENCY, MATERIAL_CLASSIFICATION_MAX_CHUNKS
 from .ai_client import create_chat_completion
 from .material_security import scrub_classification_text
 
@@ -20,7 +20,7 @@ CATEGORY_TERMS = {
     "program": ("程序", "软件", "部署", "安装", "配置路径", "nginx", "keepalive", "redis", "tomcat", "版本", "program", "software"),
     "intro": ("架构", "功能介绍", "系统集成", "建设背景", "系统简介"),
 }
-ENTITY_CATEGORIES = {"asset_host", "interface", "account", "program"}
+DETAIL_CATEGORIES = {"asset_host", "interface", "account", "program"}
 DETAIL_RE = re.compile(r"(?:[:：=\t]|\d+\.\d+|/[\w.-]+|\b(?:GET|POST|PUT|DELETE|PATCH)\b)", re.I)
 
 
@@ -37,7 +37,7 @@ def classify_block(block: dict) -> dict:
     columns = block.get("source_columns") or []
     concrete = bool(columns or DETAIL_RE.search(preview))
     if not concrete:
-        categories -= ENTITY_CATEGORIES
+        categories -= DETAIL_CATEGORIES
     if "interface" in categories and not (re.search(r"https?://|\b(?:GET|POST|PUT|DELETE|SOAP|REST|RPC)\b|接口名称|请求参数", preview, re.I)):
         categories.discard("interface")
     if "program" in categories and not (columns or re.search(r"版本\s*[:：=]|安装路径|配置路径|配置文件\s*[:：=]|端口\s*[:：=]|\d+\.\d+|/[\w.-]+|systemctl|service_name", preview, re.I)):
@@ -86,9 +86,6 @@ class MaterialIndex:
                 result.append({**doc, "path": path[len(prefix) + 1:]})
         return result
 
-    def entity_blocks(self) -> list[dict]:
-        return [block for block in self.blocks if block.get("content") and set(block["categories"]) & ENTITY_CATEGORIES]
-
     def classify_with_ai(self) -> None:
         if not AI_API_KEY:
             return
@@ -110,18 +107,18 @@ class MaterialIndex:
             entry = {key: scrub_classification_text(value) if isinstance(value, str) else value for key, value in entry.items()}
             entry["headers"] = [scrub_classification_text(str(value))[:80] for value in entry["headers"][:8]]
             encoded_size = len(json.dumps(entry, ensure_ascii=False))
-            if current and size + encoded_size > ENTITY_EXTRACTION_CHUNK_SIZE:
+            if current and size + encoded_size > MATERIAL_CLASSIFICATION_CHUNK_SIZE:
                 batches.append(current)
                 current, size = [], 0
             current.append(entry)
             size += encoded_size
         if current:
             batches.append(current)
-        if len(batches) > ENTITY_EXTRACTION_MAX_CHUNKS:
-            skipped = [entry for batch in batches[ENTITY_EXTRACTION_MAX_CHUNKS:] for entry in batch]
+        if len(batches) > MATERIAL_CLASSIFICATION_MAX_CHUNKS:
+            skipped = [entry for batch in batches[MATERIAL_CLASSIFICATION_MAX_CHUNKS:] for entry in batch]
             locations = "、".join(f"{entry['file']}#{entry['id']}" for entry in skipped[:8])
             self.warnings.append(f"分类预览超过处理上限，{len(skipped)} 个未处理块保留规则分类：{locations}。")
-            batches = batches[:ENTITY_EXTRACTION_MAX_CHUNKS]
+            batches = batches[:MATERIAL_CLASSIFICATION_MAX_CHUNKS]
 
         def classify_batch(batch):
             for _attempt in range(max(1, AI_MAX_RETRIES)):
@@ -144,7 +141,7 @@ class MaterialIndex:
 
         if not batches:
             return
-        with ThreadPoolExecutor(max_workers=max(1, min(ENTITY_EXTRACTION_CONCURRENCY, len(batches)))) as pool:
+        with ThreadPoolExecutor(max_workers=max(1, min(MATERIAL_CLASSIFICATION_CONCURRENCY, len(batches)))) as pool:
             results = list(pool.map(classify_batch, batches))
         for items, error in results:
             if error:
@@ -154,7 +151,7 @@ class MaterialIndex:
                 block = self.blocks[item["id"]]
                 categories = set(block["categories"]) | set(item["categories"])
                 if not item["concrete"]:
-                    categories -= (set(item["categories"]) & ENTITY_CATEGORIES) - set(block["categories"])
+                    categories -= (set(item["categories"]) & DETAIL_CATEGORIES) - set(block["categories"])
                 block["categories"] = sorted(categories - {"other"} or {"other"})
                 self.files[str(block.get("path") or "")]["categories"].update(block["categories"])
         for entry in self.files.values():

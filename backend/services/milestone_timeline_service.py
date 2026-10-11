@@ -1,0 +1,153 @@
+"""Read-only aggregation of review tasks and review runs into milestones."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, load_only
+
+from db.models import ReviewMilestoneSummary, ReviewRun, ReviewTask, System
+from services.material_privacy import redact_material_text
+from services.milestone_summary_service import build_milestone_facts
+
+
+def list_milestones(
+    db: Session,
+    *,
+    system_id: int | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    processing_status: str | None = None,
+    review_status: str | None = None,
+    summary_status: str | None = None,
+    _include_current: bool = True,
+) -> dict | None:
+    if system_id is not None and db.get(System, system_id) is None:
+        return None
+
+    run_query = (
+        select(ReviewRun, System, ReviewMilestoneSummary, ReviewTask)
+        .options(load_only(
+            ReviewRun.id,
+            ReviewRun.system_id,
+            ReviewRun.run_no,
+            ReviewRun.review_type,
+            ReviewRun.source_file_name,
+            ReviewRun.status,
+            ReviewRun.created_at,
+        ))
+        .join(System, System.id == ReviewRun.system_id)
+        .outerjoin(ReviewMilestoneSummary, ReviewMilestoneSummary.review_run_id == ReviewRun.id)
+        .outerjoin(ReviewTask, ReviewTask.review_run_id == ReviewRun.id)
+    )
+    if system_id is not None:
+        run_query = run_query.where(ReviewRun.system_id == system_id)
+    run_rows = db.execute(run_query).all()
+
+    task_query = (
+        select(ReviewTask, System)
+        .outerjoin(System, System.id == ReviewTask.system_id)
+        .where(ReviewTask.review_run_id.is_(None))
+    )
+    if system_id is not None:
+        task_query = task_query.where(ReviewTask.system_id == system_id)
+    task_rows = db.execute(task_query).all()
+
+    events = []
+    for run, system, summary, task in run_rows:
+        summary_status_value = summary.status if summary else "pending"
+        event = {
+            "event_id": f"run:{run.id}",
+            "system": _system_resource(system),
+            "task_id": task.id if task else None,
+            "review_run_id": run.id,
+            "run_no": run.run_no,
+            "event_at": _iso(run.created_at),
+            "source_file_name": run.source_file_name or (task.source_file_name if task else None),
+            "processing_status": task.status if task else "succeeded",
+            "review_status": run.status,
+            "summary_status": summary_status_value,
+            "summary_text": summary.summary_text if summary and summary.status == "ready" else None,
+            "passed_items": None,
+            "failed_items": None,
+            "error": _error(task.error_code, task.error_message) if task and task.status == "failed" else _error(summary.error_code, summary.error_summary) if summary and summary.status == "failed" else None,
+        }
+        if _matches(event, processing_status, review_status, summary_status):
+            events.append((event, run))
+
+    for task, system in task_rows:
+        event_at = task.finished_at or task.started_at or task.created_at
+        event = {
+            "event_id": f"task:{task.id}",
+            "system": _system_resource(system),
+            "task_id": task.id,
+            "review_run_id": None,
+            "run_no": None,
+            "event_at": _iso(event_at),
+            "source_file_name": task.source_file_name,
+            "processing_status": task.status,
+            "review_status": None,
+            "summary_status": None,
+            "summary_text": None,
+            "passed_items": [],
+            "failed_items": [],
+            "error": _error(task.error_code, task.error_message) if task.status == "failed" else None,
+        }
+        if _matches(event, processing_status, review_status, summary_status):
+            events.append((event, None))
+
+    events.sort(key=lambda item: (item[0]["event_at"] or "", item[0]["event_id"]), reverse=True)
+    total = len(events)
+    page = []
+    for event, run in events[offset:offset + limit]:
+        if run is not None:
+            facts = build_milestone_facts(run)
+            event["passed_items"] = facts["passed_items"]
+            event["failed_items"] = facts["failed_items"]
+        else:
+            event["passed_items"] = []
+            event["failed_items"] = []
+        page.append(event)
+    response = {"items": page, "total": total, "limit": limit, "offset": offset}
+    if system_id is not None and _include_current:
+        response["current"] = _latest_current_event(db, system_id)
+    return response
+
+
+def _latest_current_event(db: Session, system_id: int) -> dict | None:
+    result = list_milestones(db, system_id=system_id, limit=1, _include_current=False)
+    return result["items"][0] if result and result["items"] else None
+
+
+def _matches(event, processing_status, review_status, summary_status) -> bool:
+    return (
+        (processing_status is None or event["processing_status"] == processing_status)
+        and (review_status is None or event["review_status"] == review_status)
+        and (summary_status is None or event["summary_status"] == summary_status)
+    )
+
+
+def _system_resource(system: System | None) -> dict | None:
+    if system is None:
+        return None
+    return {
+        "id": system.id,
+        "name": system.system_alias or system.system_name,
+        "system_name": system.system_name,
+        "domain": system.domain,
+    }
+
+
+def _error(code, message):
+    if not code and not message:
+        return None
+    safe_message = redact_material_text(str(message or "处理失败。"))[:500]
+    return {"code": str(code or "MILESTONE_ERROR")[:64], "message": safe_message}
+
+
+def _iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.isoformat().replace("+00:00", "Z")

@@ -1,0 +1,150 @@
+"""Independent background queue for AI-written milestone summaries."""
+from __future__ import annotations
+
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from typing import Callable
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session, load_only
+
+from db.models import ReviewMilestoneSummary, ReviewRun
+from services.milestone_summary_service import (
+    MAX_ATTEMPTS,
+    claim_next_summary,
+    ensure_milestone_summary,
+    process_milestone_summary,
+)
+
+
+logger = logging.getLogger(__name__)
+
+
+class MilestoneSummaryManager:
+    def __init__(self, session_factory: Callable[[], Session]):
+        self._session_factory = session_factory
+        self._executor: ThreadPoolExecutor | None = None
+        self._stopping = threading.Event()
+        self._wake_event = threading.Event()
+        self._lock = threading.Lock()
+        self._ready = False
+
+    @property
+    def ready(self) -> bool:
+        with self._lock:
+            return self._ready
+
+    def start(self) -> None:
+        with self._lock:
+            if self._executor is not None:
+                return
+            self._stopping.clear()
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="milestone-summary")
+            self._ready = True
+            executor = self._executor
+        executor.submit(self._consume_loop)
+
+    def wake(self) -> None:
+        if not self.ready:
+            raise RuntimeError("里程碑摘要管理器不可用")
+        self._wake_event.set()
+
+    def stop(self, wait: bool = False) -> None:
+        with self._lock:
+            self._ready = False
+            executor = self._executor
+            self._executor = None
+        self._stopping.set()
+        self._wake_event.set()
+        if executor is not None:
+            executor.shutdown(wait=wait, cancel_futures=True)
+
+    def _consume_loop(self) -> None:
+        try:
+            while not self._stopping.is_set():
+                self._wake_event.clear()
+                try:
+                    self._recover_expired_claims()
+                    self._backfill_batch()
+                    summary_id = claim_next_summary(self._session_factory)
+                except Exception:
+                    logger.exception("里程碑摘要队列轮询失败")
+                    self._wake_event.wait(timeout=1)
+                    continue
+                if summary_id is None:
+                    self._wake_event.wait(timeout=1)
+                    continue
+                try:
+                    process_milestone_summary(self._session_factory, summary_id)
+                except Exception:
+                    logger.exception("里程碑摘要处理失败: summary_id=%s", summary_id)
+        except Exception:
+            logger.critical("里程碑摘要后台消费循环异常终止", exc_info=True)
+            with self._lock:
+                self._ready = False
+
+    def _backfill_batch(self, limit: int = 100) -> None:
+        with self._session_factory() as db:
+            missing_ids = db.execute(
+                select(ReviewRun.id)
+                .outerjoin(
+                    ReviewMilestoneSummary,
+                    ReviewMilestoneSummary.review_run_id == ReviewRun.id,
+                )
+                .where(ReviewMilestoneSummary.id.is_(None))
+                .order_by(ReviewRun.id)
+                .limit(limit)
+            ).scalars().all()
+        if not missing_ids:
+            return
+        with self._session_factory() as db:
+            try:
+                db.execute(text("BEGIN IMMEDIATE"))
+                missing = db.execute(
+                    select(ReviewRun)
+                    .options(load_only(ReviewRun.id, ReviewRun.merged_report_json))
+                    .outerjoin(
+                        ReviewMilestoneSummary,
+                        ReviewMilestoneSummary.review_run_id == ReviewRun.id,
+                    )
+                    .where(
+                        ReviewRun.id.in_(missing_ids),
+                        ReviewMilestoneSummary.id.is_(None),
+                    )
+                    .order_by(ReviewRun.id)
+                    .limit(limit)
+                ).scalars().all()
+                if not missing:
+                    db.commit()
+                    return
+                for run in missing:
+                    ensure_milestone_summary(db, run)
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
+    def _recover_expired_claims(self) -> None:
+        with self._session_factory() as db:
+            now = datetime.utcnow()
+            expired = db.execute(
+                select(ReviewMilestoneSummary).where(
+                    ReviewMilestoneSummary.status == "generating",
+                    ReviewMilestoneSummary.lease_expires_at < now,
+                )
+            ).scalars().all()
+            if not expired:
+                return
+            for row in expired:
+                row.lease_expires_at = None
+                row.updated_at = now
+                if row.attempt_count >= MAX_ATTEMPTS:
+                    row.status = "failed"
+                    row.error_code = "MILESTONE_WORKER_INTERRUPTED"
+                    row.error_summary = "进度说明生成中断，请手动重试。"
+                else:
+                    row.status = "pending"
+                    row.next_attempt_at = now
+            db.commit()

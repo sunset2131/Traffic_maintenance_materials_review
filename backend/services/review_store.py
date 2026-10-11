@@ -8,11 +8,11 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from config import ENTITY_INFORMATION_ENABLED, MATERIAL_PRIVACY_REDACTION_ENABLED
+from config import MATERIAL_PRIVACY_REDACTION_ENABLED
 from db.models import ReviewItem, ReviewRun, System
-from pipeline.entity_extractor import sanitize_report_extracted_information
 
 from .material_privacy import redact_material_payload, redact_material_report
+from .milestone_summary_service import ensure_milestone_summary
 
 from .system_service import (
     build_anonymous_system_name,
@@ -220,6 +220,7 @@ def stage_recheck_review(
         if str(item.get("item_name") or "") in current_item_names:
             item["evidence_run_id"] = run.id
     run.merged_report_json = _json_dumps(merged_report)
+    ensure_milestone_summary(db, run)
 
     for item in merged_report.get("check_results") or []:
         db.add(_build_review_item(run=run, system=system, item=item))
@@ -295,6 +296,7 @@ def _stage_force_pass_review(
     )
     db.add(run)
     db.flush()
+    ensure_milestone_summary(db, run)
 
     for item in merged_report.get("check_results") or []:
         db.add(_build_review_item(run=run, system=system, item=item))
@@ -447,10 +449,8 @@ def get_review_run_raw(db: Session, run_id: int) -> dict | None:
 
 
 def _report_for_display(report: dict) -> dict:
-    sanitized = sanitize_report_extracted_information(report)
     return redact_material_report(
-        sanitized,
-        include_entity_information=ENTITY_INFORMATION_ENABLED,
+        report,
         redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
     )
 
@@ -552,6 +552,7 @@ def _stage_full_review_to_system(
     report_json = _json_dumps(report)
     run.merged_report_json = report_json
     run.raw_report_json = report_json
+    ensure_milestone_summary(db, run)
 
     for item in report.get("check_results") or []:
         db.add(_build_review_item(run=run, system=system, item=item))
@@ -577,10 +578,8 @@ def _full_review_result(system: System, run: ReviewRun, report: dict) -> dict:
 
 
 def _report_for_storage(report: dict) -> dict:
-    sanitized = sanitize_report_extracted_information(report or {})
     return redact_material_report(
-        sanitized,
-        include_entity_information=ENTITY_INFORMATION_ENABLED,
+        report,
         redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
     )
 

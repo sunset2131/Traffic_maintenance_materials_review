@@ -7,10 +7,11 @@ import os
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, File, UploadFile, HTTPException, Request
+from fastapi import FastAPI, File, UploadFile, HTTPException, Request, Query
 from fastapi.responses import Response
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
+from sqlalchemy import select
 
 from config import (
     BACKEND_HOST,
@@ -19,11 +20,10 @@ from config import (
     DEBUG_REVIEW_ENDPOINTS_ENABLED,
     UPLOAD_DIR,
     OUTPUT_DIR,
-    ENTITY_INFORMATION_ENABLED,
     MATERIAL_PRIVACY_REDACTION_ENABLED,
 )
 from db.init_db import init_db
-from db.models import ReviewRun, System
+from db.models import ReviewMilestoneSummary, ReviewRun, System
 from db.session import SessionLocal, engine
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.orchestrator import load_rules, match_check_items
@@ -38,7 +38,6 @@ from services.report_export import (
 )
 from services.xlsx_report import build_review_xlsx
 from services.material_privacy import redact_material_report
-from pipeline.entity_extractor import sanitize_report_extracted_information
 from services.contact_service import (
     ContactValidationError,
     list_system_contacts,
@@ -61,6 +60,9 @@ from services.source_evidence import (
 )
 from services.system_service import SystemAliasValidationError
 from services.review_task_manager import NotificationDispatcher, ReviewTaskManager
+from services.milestone_summary_manager import MilestoneSummaryManager
+from services.milestone_summary_service import ensure_milestone_summary, retry_milestone_summary
+from services.milestone_timeline_service import list_milestones
 from services.review_task_service import recover_interrupted_tasks, review_task_counts
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
 
@@ -81,12 +83,15 @@ async def lifespan(app: FastAPI):
     removed_uploads = cleanup_stale_review_uploads()
     interrupted_tasks = recover_interrupted_tasks(SessionLocal)
     notification_dispatcher = NotificationDispatcher(SessionLocal)
+    milestone_summary_manager = MilestoneSummaryManager(SessionLocal)
     review_task_manager = ReviewTaskManager(
         SessionLocal,
         notification_scheduler=notification_dispatcher.schedule,
     )
     app.state.notification_dispatcher = notification_dispatcher
+    app.state.milestone_summary_manager = milestone_summary_manager
     app.state.review_task_manager = review_task_manager
+    milestone_summary_manager.start()
     review_task_manager.start()
     logger.info(f"上传目录: {UPLOAD_DIR}")
     logger.info(f"输出目录: {OUTPUT_DIR}")
@@ -96,6 +101,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         review_task_manager.stop(wait=True)
+        milestone_summary_manager.stop(wait=True)
         notification_dispatcher.close(wait=True)
         engine.dispose()
 
@@ -121,6 +127,7 @@ async def health_check():
         "service": "交维材料 AI 审核系统",
         "review_service": "ok",
         "review_task_manager": "ready" if manager is not None and manager.ready else "unavailable",
+        "milestone_summary_manager": "ready" if getattr(app.state, "milestone_summary_manager", None) is not None and app.state.milestone_summary_manager.ready else "unavailable",
         "review_task_running": running_count,
         "review_task_queued": queued_count,
         "source_preview_converter": "ready" if office_converter_available() else "unavailable",
@@ -179,8 +186,7 @@ async def review_archive(file: UploadFile = File(...)):
         )
 
     return redact_material_report(
-        sanitize_report_extracted_information(report),
-        include_entity_information=ENTITY_INFORMATION_ENABLED,
+        report,
         redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
     )
 
@@ -297,6 +303,73 @@ async def get_review_run_raw_report(run_id: int):
     return result
 
 
+@app.get("/api/milestones")
+async def get_milestone_timeline(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    processing_status: str | None = Query(None, pattern="^(queued|running|succeeded|failed)$"),
+    status: str | None = Query(None, pattern="^(passed|failed)$"),
+    summary_status: str | None = Query(None, pattern="^(pending|generating|ready|failed)$"),
+):
+    with SessionLocal() as db:
+        return list_milestones(
+            db,
+            limit=limit,
+            offset=offset,
+            processing_status=processing_status,
+            review_status=status,
+            summary_status=summary_status,
+        )
+
+
+@app.get("/api/systems/{system_id}/milestones")
+async def get_system_milestone_timeline(
+    system_id: int,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    processing_status: str | None = Query(None, pattern="^(queued|running|succeeded|failed)$"),
+    status: str | None = Query(None, pattern="^(passed|failed)$"),
+    summary_status: str | None = Query(None, pattern="^(pending|generating|ready|failed)$"),
+):
+    with SessionLocal() as db:
+        result = list_milestones(
+            db,
+            system_id=system_id,
+            limit=limit,
+            offset=offset,
+            processing_status=processing_status,
+            review_status=status,
+            summary_status=summary_status,
+        )
+    if result is None:
+        raise HTTPException(status_code=404, detail="系统不存在")
+    return result
+
+
+@app.post("/api/review-runs/{run_id}/milestone-summary/retry", status_code=202)
+async def retry_review_milestone_summary(run_id: int, request: Request):
+    manager = getattr(request.app.state, "milestone_summary_manager", None)
+    if manager is None or not manager.ready:
+        raise HTTPException(status_code=503, detail="里程碑说明服务暂不可用")
+    with SessionLocal() as db:
+        if db.get(ReviewRun, run_id) is None:
+            raise HTTPException(status_code=404, detail="审核记录不存在")
+        previous = db.execute(
+            select(ReviewMilestoneSummary).where(ReviewMilestoneSummary.review_run_id == run_id)
+        ).scalar_one_or_none()
+        if previous is None:
+            run = db.get(ReviewRun, run_id)
+            row = ensure_milestone_summary(db, run)
+            db.commit()
+        elif previous.status == "failed":
+            row = retry_milestone_summary(db, run_id)
+        else:
+            raise HTTPException(status_code=409, detail=f"当前说明状态为 {previous.status}，不可重试")
+        response = {"review_run_id": run_id, "summary_status": row.status}
+    manager.wake()
+    return response
+
+
 @app.get("/api/review-runs/{run_id}/items/{item_id}/evidence")
 async def get_review_item_evidence(run_id: int, item_id: int):
     try:
@@ -389,8 +462,7 @@ def _load_review_export(db, run_id: int) -> tuple[ReviewRun, System | None, dict
     if not isinstance(merged_report, dict):
         raise HTTPException(status_code=500, detail="审核记录 JSON 格式异常")
     merged_report = redact_material_report(
-        sanitize_report_extracted_information(merged_report),
-        include_entity_information=ENTITY_INFORMATION_ENABLED,
+        merged_report,
         redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
     )
     return run, db.get(System, run.system_id), merged_report

@@ -13,7 +13,8 @@ from pipeline import material_index, ai_extractor
 class MaterialIndexTests(unittest.TestCase):
     def test_flat_text_survives_structured_parse_failure(self):
         index = MaterialIndex("/tmp", [{"path": "资产.txt", "content": "主机名：app01"}], [{"path": "资产.txt", "parse_error": "failure", "content": ""}])
-        self.assertEqual(index.entity_blocks()[0]["content"], "主机名：app01")
+        results = index.retrieve({"required_fields": ["主机名"]}, {})
+        self.assertEqual(results[0]["content"], "主机名：app01")
         self.assertTrue(index.warnings)
 
     def test_ai_labels_update_both_block_and_file_labels(self):
@@ -33,7 +34,7 @@ class MaterialIndexTests(unittest.TestCase):
         self.assertEqual(result, expected)
         extractor.assert_called_once_with({"required_fields": ["主机信息"]}, docs, None)
 
-    def test_intro_block_is_not_entity_deep_extraction_candidate(self):
+    def test_intro_block_keeps_intro_classification(self):
         block = classify_block({"path": "系统架构功能介绍.txt", "content": "本系统采用微服务架构，介绍系统功能与系统集成。"})
         self.assertEqual(block["categories"], ["intro"])
 

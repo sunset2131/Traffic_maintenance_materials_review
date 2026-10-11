@@ -74,7 +74,7 @@
 
 ### `GET /api/milestones`
 
-全局交维进度时间线，按事件时间倒序分页，供后续前端汇总当前项目进度。查询参数：`limit`（默认 50，最大 100）、`offset`（默认 0），可选 `status`（审核事件最终状态）、`summary_status`（AI 说明状态）。响应：
+全局交维进度时间线，按事件时间倒序分页，供后续前端汇总当前项目进度。查询参数：`limit`（默认 50，最大 100）、`offset`（默认 0），可选 `processing_status`（任务处理状态）、`status`（审核事件最终状态）、`summary_status`（AI 说明状态）。响应：
 
 ```json
 {
@@ -102,7 +102,7 @@
 }
 ```
 
-没有关联任务的人工确认轮次 `task_id` 为 null；报告生成前失败的任务 `review_run_id`、`run_no`、`review_status`、`summary_status` 和审核项列表为 null/空列表，`processing_status` 为 `failed`，`error` 返回现有任务错误码和安全化说明。分页 total 表示符合筛选条件的事件数。
+没有关联任务的人工确认轮次 `task_id` 为 null；报告生成前失败的任务 `review_run_id`、`run_no`、`review_status`、`summary_status` 和审核项列表为 null/空列表，`processing_status` 为 `failed`，`error` 返回现有任务错误码和安全化说明。尚未识别出系统的新系统提交可返回 `system:null`。分页 total 表示符合筛选条件的事件数。
 
 ### `GET /api/systems/{system_id}/milestones`
 
@@ -117,6 +117,7 @@
 - `processing_status`: `queued`、`running`、`succeeded`、`failed`，来自任务；无上传任务的已完成轮次使用 `succeeded`。
 - `review_status`: `passed`、`failed`，来自审核轮次；无审核轮次时为 null。
 - `summary_status`: `pending`、`generating`、`ready`、`failed`；无审核轮次时为 null。
+- 查询参数 `status` 过滤审核结论，`processing_status` 过滤任务状态，`summary_status` 过滤 AI 说明状态。
 - AI 的中间状态以读取接口轮询；该功能不引入 WebSocket/SSE。
 - 原有审核、任务、报告和调试 API 保持兼容。实现完成时更新 `docs/backend-api-inventory.md`，记录路径、方法、参数、状态码、字段含义和示例。
 
