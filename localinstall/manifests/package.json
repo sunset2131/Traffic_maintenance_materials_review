@@ -1,0 +1,41 @@
+{
+  "name": "frontend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.10.0",
+    "@codemirror/lang-html": "^6.4.11",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.38.6",
+    "@tailwindcss/vite": "^4.3.2",
+    "@tiptap/extension-color": "^3.8.0",
+    "@tiptap/extension-image": "^3.8.0",
+    "@tiptap/extension-link": "^3.8.0",
+    "@tiptap/extension-table": "^3.8.0",
+    "@tiptap/extension-table-cell": "^3.8.0",
+    "@tiptap/extension-table-header": "^3.8.0",
+    "@tiptap/extension-table-row": "^3.8.0",
+    "@tiptap/extension-text-align": "^3.8.0",
+    "@tiptap/extension-text-style": "^3.8.0",
+    "@tiptap/extension-underline": "^3.8.0",
+    "@tiptap/starter-kit": "^3.8.0",
+    "@tiptap/vue-3": "^3.8.0",
+    "axios": "^1.18.1",
+    "charts.css": "^1.2.0",
+    "lucide-vue-next": "^0.468.0",
+    "motion": "^12.42.2",
+    "tailwindcss": "^4.3.2",
+    "vue": "^3.5.39"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.7",
+    "esbuild": "^0.28.2",
+    "vite": "^8.1.1"
+  }
+}

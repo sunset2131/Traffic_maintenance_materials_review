@@ -44,7 +44,16 @@ coverage/
 *.log
 
 # Portable offline deployment bundle
-localinstall/
+localinstall/*
+!localinstall/
+localinstall/runtime/
+localinstall/python-packages/
+localinstall/npm-cache/
+!localinstall/README.md
+!localinstall/*.bat
+!localinstall/bundle-info.txt
+!localinstall/manifests/
+!localinstall/manifests/*
 
 # Local AI / agent workspaces
 .agent/

@@ -143,7 +143,20 @@ python main.py
 
 ### 7. 启动前端
 
-打开第二个终端：
+Windows 部署继续使用根目录的 `project.bat`。选择启动或重启时，启动器先执行前端生产构建，再通过便携 Python 启动 `backend/frontend_server.py`，仅提供 `frontend/dist` 中的静态资源并代理 `/api`。无需修改现有前端端口或 API 地址，也不会向浏览器发送 Vite 开发模块；HTML 不缓存，构建资源按文件名缓存并支持 gzip 压缩。
+
+将项目迁移到服务器后，先停止旧服务并覆盖项目代码，执行 `localinstall\install-offline.bat`，再通过 `project.bat` 启动。内网设备访问时，设置 `.env` 中的 `FRONTEND_HOST=0.0.0.0`，确认 `FRONTEND_PORT` 已在服务器防火墙放通；`VITE_API_PROXY_TARGET` 仍指向服务器本机后端，例如 `http://127.0.0.1:8005`。不必直接对外开放后端端口。
+
+手动启动构建资源服务：
+
+```powershell
+cd AI-1\frontend
+npm.cmd run build
+cd ..\backend
+python frontend_server.py
+```
+
+开发调试时仍可打开第二个终端使用 Vite（不要与静态服务同时占用相同端口）：
 
 ```powershell
 cd AI-1\frontend
@@ -161,7 +174,7 @@ PowerShell 执行策略不影响 npm 时，也可以使用 `npm run dev`。
 | 配置组 | 关键变量 | 说明 |
 |---|---|---|
 | 服务地址 | `BACKEND_HOST`、`BACKEND_PORT`、`FRONTEND_HOST`、`FRONTEND_PORT` | 本地监听地址和端口 |
-| API 代理 | `VITE_API_PROXY_TARGET` | Vite 将 `/api` 请求代理到后端 |
+| API 代理 | `VITE_API_PROXY_TARGET` | 前端静态服务及 Vite 将 `/api` 请求代理到后端 |
 | 数据存储 | `DATABASE_URL`、`UPLOAD_DIR`、`OUTPUT_DIR` | SQLite、上传文件和输出目录 |
 | 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL` | 双阶段审核使用的 OpenAI 兼容接口 |
 | 思考模式 | `AI_THINKING_TYPE`、`AI_REASONING_EFFORT` | GLM 深度思考开关与推理强度；默认 `enabled` + `low` |

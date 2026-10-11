@@ -138,6 +138,18 @@ if "!START_FAILED!"=="1" (
     exit /b 1
 )
 
+if "!FRONTEND_RUNNING!"=="0" (
+    echo [Frontend] Building optimized static assets before startup...
+    pushd "%PROJECT_ROOT%frontend"
+    call npm.cmd run build
+    set "FRONTEND_BUILD_RESULT=!errorlevel!"
+    popd
+    if not "!FRONTEND_BUILD_RESULT!"=="0" (
+        echo [ERROR] Frontend build failed. No new services were started.
+        exit /b 1
+    )
+)
+
 if "!BACKEND_RUNNING!"=="0" (
     call :launch_service "__run_backend" "%BACKEND_MARKER%" "%BACKEND_PID_FILE%" "%PROJECT_ROOT%backend"
     if errorlevel 1 (
@@ -158,7 +170,7 @@ if "!START_FAILED!"=="0" (
 )
 
 if "!FRONTEND_RUNNING!"=="0" if "!START_FAILED!"=="0" (
-    call :launch_service "__run_frontend" "%FRONTEND_MARKER%" "%FRONTEND_PID_FILE%" "%PROJECT_ROOT%frontend"
+    call :launch_service "__run_frontend" "%FRONTEND_MARKER%" "%FRONTEND_PID_FILE%" "%PROJECT_ROOT%backend"
     if errorlevel 1 (
         echo [ERROR] Failed to create the frontend process window.
         set "START_FAILED=1"
@@ -296,8 +308,8 @@ exit /b %errorlevel%
 :run_frontend
 title AI-1 Frontend
 set "AI1_LAUNCHER_MARKER=%~2"
-cd /D "%PROJECT_ROOT%frontend" || exit /b 1
-npm.cmd run dev
+cd /D "%PROJECT_ROOT%backend" || exit /b 1
+"%PROJECT_PYTHON%" frontend_server.py
 exit /b %errorlevel%
 
 :end

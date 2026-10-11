@@ -1,0 +1,146 @@
+import gzip
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import httpx
+from starlette.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from frontend_server import create_frontend_app
+
+
+class ProxyBody(httpx.AsyncByteStream):
+    def __init__(self, content):
+        self.content = content
+        self.closed = False
+
+    async def __aiter__(self):
+        yield self.content
+
+    async def aclose(self):
+        self.closed = True
+
+
+class FrontendServerTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.dist = Path(self.directory.name) / "dist"
+        self.dist.mkdir()
+        (self.dist / "assets").mkdir()
+        (self.dist / "index.html").write_text(
+            '<div id="app"></div><script src="/assets/index-abc123.js"></script>',
+            encoding="utf-8",
+        )
+        (self.dist / "assets" / "index-abc123.js").write_text(
+            'console.log("built asset");' * 200, encoding="utf-8",
+        )
+        (Path(self.directory.name) / ".env").write_text("SECRET=private", encoding="utf-8")
+
+    def test_static_build_only_and_cache_policy(self):
+        with TestClient(create_frontend_app(self.dist, "http://backend:8005")) as client:
+            index = client.get("/")
+            self.assertEqual(index.status_code, 200)
+            self.assertEqual(index.headers["cache-control"], "no-store")
+            self.assertNotIn("/@vite/client", index.text)
+            asset = client.get("/assets/index-abc123.js")
+            self.assertEqual(asset.status_code, 200)
+            self.assertEqual(asset.headers["content-encoding"], "gzip")
+            self.assertIn("immutable", asset.headers["cache-control"])
+            self.assertEqual(asset.text, (self.dist / "assets" / "index-abc123.js").read_text())
+            self.assertEqual(client.head("/assets/index-abc123.js").content, b"")
+            for path in ("/src/main.js", "/@vite/client", "/.env", "/%2e%2e/.env", "/assets/missing.js"):
+                self.assertEqual(client.get(path).status_code, 404, path)
+
+    def test_upload_query_headers_and_backend_status_are_preserved(self):
+        observed = {}
+        body = ProxyBody(b'{"task_id":1}')
+
+        async def backend(request):
+            observed["method"] = request.method
+            observed["url"] = str(request.url)
+            observed["headers"] = request.headers
+            observed["body"] = await request.aread()
+            return httpx.Response(
+                202, headers={"content-type": "application/json", "connection": "keep-alive"},
+                stream=body,
+            )
+
+        app = create_frontend_app(self.dist, "http://backend:8005", httpx.MockTransport(backend))
+        upload = b"--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.zip\"\r\n\r\nZIP\r\n--test--\r\n"
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/review/full?name=%E6%B5%8B%E8%AF%95&active=true",
+                content=upload,
+                headers={
+                    "content-type": "multipart/form-data; boundary=test",
+                    "X-Handover-Request": "1", "Origin": "http://frontend:9089",
+                    "connection": "keep-alive, x-remove", "x-remove": "private",
+                },
+            )
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json(), {"task_id": 1})
+        self.assertEqual(observed["method"], "POST")
+        self.assertEqual(observed["url"], "http://backend:8005/api/review/full?name=%E6%B5%8B%E8%AF%95&active=true")
+        self.assertEqual(observed["body"], upload)
+        self.assertEqual(observed["headers"]["host"], "backend:8005")
+        self.assertEqual(observed["headers"]["x-handover-request"], "1")
+        self.assertEqual(observed["headers"]["origin"], "http://frontend:9089")
+        self.assertNotIn("x-remove", observed["headers"])
+        self.assertNotIn("connection", response.headers)
+        self.assertTrue(body.closed)
+
+    def test_download_compression_and_duplicate_cookies_are_preserved(self):
+        compressed = gzip.compress(b"download" * 500)
+        body = ProxyBody(compressed)
+
+        async def backend(request):
+            return httpx.Response(200, stream=body, headers=[
+                ("content-encoding", "gzip"), ("content-type", "application/octet-stream"),
+                ("content-length", str(len(compressed))),
+                ("content-disposition", 'attachment; filename="report.pdf"'),
+                ("set-cookie", "first=1"), ("set-cookie", "second=2"),
+            ])
+
+        app = create_frontend_app(self.dist, "http://backend:8005", httpx.MockTransport(backend))
+        with TestClient(app) as client:
+            response = client.get("/api/review-runs/1/pdf")
+        self.assertEqual(response.content, b"download" * 500)
+        self.assertEqual(response.headers["content-encoding"], "gzip")
+        self.assertEqual(response.headers["content-length"], str(len(compressed)))
+        self.assertEqual(response.headers.get_list("set-cookie"), ["first=1", "second=2"])
+        self.assertEqual(response.headers["content-disposition"], 'attachment; filename="report.pdf"')
+        self.assertTrue(body.closed)
+
+    def test_backend_errors_are_not_replaced_with_html(self):
+        async def backend(request):
+            return httpx.Response(404, stream=ProxyBody(b'{"detail":"missing"}'), headers={"content-type": "application/json"})
+
+        app = create_frontend_app(self.dist, "http://backend:8005", httpx.MockTransport(backend))
+        with TestClient(app) as client:
+            response = client.get("/api/missing")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"detail": "missing"})
+
+    def test_unavailable_backend_returns_502(self):
+        async def backend(request):
+            raise httpx.ConnectError("offline", request=request)
+
+        app = create_frontend_app(self.dist, "http://backend:8005", httpx.MockTransport(backend))
+        with TestClient(app) as client:
+            response = client.get("/api/systems")
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("后端连接失败", response.json()["detail"])
+
+    def test_missing_build_and_invalid_target_fail_fast(self):
+        with self.assertRaisesRegex(RuntimeError, "build is missing"):
+            create_frontend_app(self.dist / "missing", "http://backend:8005")
+        with self.assertRaisesRegex(ValueError, "HTTP or HTTPS"):
+            create_frontend_app(self.dist, "file:///private")
+
+
+if __name__ == "__main__":
+    unittest.main()

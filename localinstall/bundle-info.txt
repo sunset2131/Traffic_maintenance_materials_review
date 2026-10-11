@@ -1,0 +1,6 @@
+Target OS: Windows x64
+Python 3.11.9
+v22.14.0
+10.9.2
+Python runtime: included
+Node.js runtime: included

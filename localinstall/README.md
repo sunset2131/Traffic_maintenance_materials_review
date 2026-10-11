@@ -1,0 +1,47 @@
+# Windows 内网便携部署包
+
+本项目支持将**整个项目目录**迁移到 Windows x64 服务器，包括项目代码、`localinstall`、`.env`、数据库和上传文件。`localinstall` 提供前后端安装所需的便携 Python/Node.js 运行时和离线依赖；服务器无需预装 Python 或 Node.js。迁移后通过根目录的 `project.bat` 启动和管理前后端。
+
+## 制作便携包
+
+在能够访问 Python、pip 和 npm 官方地址的 Windows x64 机器上，先用 `project.bat` 停止所有项目服务，再双击：
+
+```bat
+localinstall\export-dependencies.bat
+```
+
+导出脚本会下载并准备：
+
+- `runtime/python`：Python 3.11.9 embeddable x64 运行时及已安装的后端包。
+- `runtime/node`：Node.js 22.14.0 x64 运行时及 npm。
+- `python-packages`：Windows x64/Python 3.11 wheel 备份。
+- `npm-cache`：与 `package-lock.json` 匹配的 npm 离线缓存。
+- `manifests`：与便携包绑定的依赖清单。
+
+`runtime`、`python-packages` 和 `npm-cache` 是本机生成的较大二进制/缓存文件，不提交到 Git。新检出项目后，需在可联网的 Windows x64 制包机运行导出脚本，再将生成的便携包与整个项目目录一起迁移。
+
+## 在内网机器安装
+
+1. 在服务器停止旧实例后，将整个项目目录复制到 Windows x64 服务器，建议路径不要过深。目录应包含 `backend`、`frontend`、`project.bat` 和完整的 `localinstall`。
+2. 双击 `localinstall\install-offline.bat`。
+3. 脚本校验后端 Python 依赖、安装前端 npm 依赖并执行前端构建；整个过程不访问 pip 或 npm 网络。
+4. 将原项目的 `.env`、`data` 和 `uploads` 一并迁移（尤其是 `data` 中的 SQLite 数据库及上传材料）。不要在运行中的服务状态下复制数据库；先用 `project.bat` 停止服务，再复制。
+5. 确认服务器上的 `.env` 配置（AI 服务地址、端口等）后，双击根目录 `project.bat` 启动和管理前后端。
+
+`project.bat` 会在前端启动前重新构建 `frontend/dist`，使用便携 Python 提供压缩后的静态资源并代理 `/api`，不再运行 Vite 开发服务器。服务器内网访问时，设置 `FRONTEND_HOST=0.0.0.0`，放通 `FRONTEND_PORT`（例如 `9089`）；`VITE_API_PROXY_TARGET` 指向服务器本机后端。更新服务器时还需一并复制 `backend/frontend_server.py` 和根目录 `project.bat`，停止旧实例后重新启动，并在浏览器强制刷新页面。
+
+安装脚本无论成功还是失败都会停留在窗口中，并在 `localinstall/install-offline.log` 写入最终结果。
+
+## 内网放通
+
+项目依赖安装不需要互联网。运行审核时需要放通 `.env` 中的 `AI_BASE_URL` 对应域名、DNS 和 HTTPS 端口。启用邮件时还需放通 `SMTP_HOST`；启用远程邮件图片时还需放通对应图片域名。
+
+## 限制
+
+- 便携包仅适用于 Windows x64。
+- 便携包必须与同一版本的整个项目目录配套使用；不要只迁移 `localinstall`。
+- 自带 Python 固定为 3.11.9，不使用目标机已有的 Python 3.13。
+- 自带 Node.js 固定为 22.14.0。
+- 如需解析旧版 `.doc`，目标机需安装 Microsoft Word（可用于 Word 转换）或另外安装并配置 `antiword`；它们不包含在便携包中。
+- `antiword` 尚未打包，只有解析旧版 `.doc` 时才需要另行准备。
+- 依赖清单变化后必须在联网机器重新执行导出脚本。导出和离线安装脚本会在修改运行时或 `node_modules` 前检查项目是否已停止，避免覆盖正在使用的文件。
