@@ -12,13 +12,13 @@
           class="drawer-sheet flex h-full w-full max-w-[1160px] flex-col bg-[color:var(--color-card)] shadow-2xl"
           role="dialog"
           aria-modal="true"
-          :aria-label="`${item?.item_name || '检查项'}证据`"
+          :aria-label="`${item?.item_name || '检查项'}源文件`"
           tabindex="-1"
           @keydown.esc="close"
         >
           <header class="flex items-start justify-between gap-4 border-b border-[color:var(--color-hair)] px-5 py-4">
             <div class="min-w-0">
-              <p class="text-xs font-semibold text-[color:var(--color-muted)]">检查项证据</p>
+              <p class="text-xs font-semibold text-[color:var(--color-muted)]">源文件</p>
               <h2 class="mt-1 break-words text-lg font-semibold text-[color:var(--color-ink)]">{{ item?.item_name || '未命名检查项' }}</h2>
               <p class="mt-1 text-sm text-[color:var(--color-muted)]">{{ item?.reason || '暂无审核说明。' }}</p>
             </div>
@@ -27,12 +27,12 @@
 
           <div class="grid min-h-0 flex-1 lg:grid-cols-[minmax(320px,0.9fr)_minmax(0,1.4fr)]">
             <div class="min-h-0 overflow-y-auto border-[color:var(--color-hair)] p-5 lg:border-r">
-              <h3 class="text-xs font-semibold text-[color:var(--color-muted)]">字段与证据</h3>
+              <h3 class="text-xs font-semibold text-[color:var(--color-muted)]">证据与原文</h3>
               <div v-if="loading" class="mt-4 space-y-2">
                 <div v-for="n in 3" :key="n" class="loading-pulse h-16 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
               </div>
               <p v-else-if="error" class="mt-3 rounded-[var(--radius-ctl)] bg-[color:var(--color-bad-soft)] p-3 text-sm text-[color:var(--color-bad)]">{{ error }}</p>
-              <p v-else-if="!rows.length" class="mt-3 text-sm text-[color:var(--color-muted)]">该检查项没有保存字段证据。</p>
+              <p v-else-if="!rows.length" class="mt-3 text-sm text-[color:var(--color-muted)]">该检查项没有保存字段与原文。</p>
               <div v-else class="mt-3 flex flex-col gap-3">
                 <article v-for="row in rows" :key="row.id" class="rounded-[var(--radius-ctl)] border border-[color:var(--color-hair)] p-3">
                   <div class="flex items-start justify-between gap-2">
@@ -40,12 +40,15 @@
                     <span class="shrink-0 text-xs text-[color:var(--color-muted)]">{{ evidenceStatusText(row.status) }}</span>
                   </div>
                   <p v-if="row.value" class="mt-1.5 break-words text-xs leading-5 text-[color:var(--color-ink-soft)]">
-                    <strong class="font-semibold">值：</strong>{{ row.value }}
+                    <strong class="font-semibold">字段值：</strong>{{ row.value }}
                   </p>
                   <p class="mt-1 break-words text-xs leading-5 text-[color:var(--color-muted)]">
                     <strong class="font-semibold text-[color:var(--color-ink-soft)]">来源：</strong>{{ row.source_file_name || '未记录来源文件' }}
                   </p>
-                  <blockquote class="mt-2 whitespace-pre-wrap break-words border-l-2 border-[color:var(--color-primary)] bg-[#f8f9fb] px-3 py-2 text-xs leading-5 text-[color:var(--color-ink-soft)]">{{ row.evidence }}</blockquote>
+                  <div class="mt-2 rounded-[var(--radius-ctl)] border-l-2 border-[color:var(--color-primary)] bg-[#f8f9fb] px-3 py-2">
+                    <p class="text-[0.62rem] font-semibold text-[color:var(--color-faint)]">原内容</p>
+                    <blockquote class="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-[color:var(--color-ink-soft)]">{{ row.evidence }}</blockquote>
+                  </div>
                   <button
                     v-if="row.status === 'ready'"
                     type="button"

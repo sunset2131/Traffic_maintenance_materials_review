@@ -165,6 +165,7 @@
                         :run-id="runId"
                         :rounds="runs"
                         @open-item="openEvidence"
+                        @open-fields="openFields"
                       />
                       <ExtractionView v-else-if="activeTab === 'extracted'" :result="report" />
                       <RectificationView v-else-if="activeTab === 'rectification'" :report="report" />
@@ -207,6 +208,12 @@
       :item="evidenceItem"
       @close="evidenceItem = null"
     />
+
+    <FieldsModal
+      :open="Boolean(fieldsItem)"
+      :item="fieldsItem"
+      @close="fieldsItem = null"
+    />
   </div>
 </template>
 
@@ -231,6 +238,7 @@ import TasksView from './components/views/TasksView.vue'
 import UploadModal from './components/system/UploadModal.vue'
 import ReportMenu from './components/report/ReportMenu.vue'
 import EvidenceDrawer from './components/report/EvidenceDrawer.vue'
+import FieldsModal from './components/report/FieldsModal.vue'
 import { useSystems } from './composables/useSystems'
 import { useReviewTasks } from './composables/useReviewTasks'
 import {
@@ -278,6 +286,7 @@ const downloadError = ref('')
 const contactItems = ref([])
 const contactsLoading = ref(false)
 const evidenceItem = ref(null)
+const fieldsItem = ref(null)
 const recentScores = ref([])
 
 async function refreshRecentScores() {
@@ -346,6 +355,10 @@ function openTab(key) {
 
 function openEvidence(item) {
   evidenceItem.value = item
+}
+
+function openFields(item) {
+  fieldsItem.value = item
 }
 
 async function refreshAll() {

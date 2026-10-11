@@ -13,10 +13,16 @@
           <span class="cc-ref-label">80 分</span>
         </div>
 
-        <table class="charts-css column multiple show-5-secondary-axes show-primary-axis cc-chart">
+          <table class="charts-css column multiple show-5-secondary-axes show-primary-axis datasets-spacing-2 cc-chart">
           <caption class="cc-caption">各系统平均分与最新一次分数</caption>
           <tbody>
-            <tr v-for="(item, index) in items" :key="item.label" class="cc-group">
+            <tr
+              v-for="(item, index) in items"
+              :key="item.label"
+              class="cc-group"
+              @mouseenter="hoverIndex = index"
+              @mouseleave="hoverIndex = null"
+            >
               <th scope="row">{{ item.label }}</th>
               <td
                 v-for="bar in barsOf(item)"
@@ -24,26 +30,30 @@
                 class="cc-bar"
                 :style="{ '--size': bar.size }"
               />
-
-              <!-- 悬停提示：贴在柱子旁侧，淡入淡出 -->
-              <span
-                class="cc-tip"
-                :class="index === items.length - 1 ? 'cc-tip-left' : 'cc-tip-right'"
-                :style="{ top: `calc(100% - ${maxSizeOf(item)}%)` }"
-              >
-                <span class="cc-tip-name">{{ item.label }}</span>
-                <span class="cc-tip-line">
-                  <i class="cc-dot cc-dot-avg"></i>平均分
-                  <span class="cc-tip-val">{{ item.averageText }}</span>
-                </span>
-                <span class="cc-tip-line">
-                  <i class="cc-dot cc-dot-latest"></i>最新一次
-                  <span class="cc-tip-val">{{ item.latestText }}</span>
-                </span>
-              </span>
             </tr>
           </tbody>
         </table>
+
+        <!-- 悬停提示：贴在柱子旁侧，淡入淡出 -->
+        <div class="cc-tips">
+          <span
+            v-for="(item, index) in items"
+            :key="item.label"
+            class="cc-tip"
+            :class="hoverIndex === index && 'cc-tip-on'"
+            :style="tipStyle(item, index)"
+          >
+            <span class="cc-tip-name">{{ item.label }}</span>
+            <span class="cc-tip-line">
+              <i class="cc-dot cc-dot-avg"></i>平均分
+              <span class="cc-tip-val">{{ item.averageText }}</span>
+            </span>
+            <span class="cc-tip-line">
+              <i class="cc-dot cc-dot-latest"></i>最新一次
+              <span class="cc-tip-val">{{ item.latestText }}</span>
+            </span>
+          </span>
+        </div>
       </div>
     </div>
 
@@ -62,10 +72,14 @@
 </template>
 
 <script setup>
+import { ref } from 'vue'
+
 const props = defineProps({
   // [{ label, average, latest, averageText, latestText }]
   items: { type: Array, default: () => [] },
 })
+
+const hoverIndex = ref(null)
 
 const ticks = [100, 80, 60, 40, 20, 0]
 
@@ -83,14 +97,25 @@ function barsOf(item) {
   ]
 }
 
-function maxSizeOf(item) {
-  return Math.max(toSize(item.average), toSize(item.latest)) * 100
+// 提示框贴在自身柱子旁侧：末组向左展开，其余向右展开；垂直对齐柱顶。
+function tipStyle(item, index) {
+  const count = props.items.length || 1
+  const center = ((index + 0.5) / count) * 100
+  const last = index === count - 1
+  return {
+    top: `calc(100% - ${Math.max(toSize(item.average), toSize(item.latest)) * 100}%)`,
+    left: last ? `calc(${center}% - 3.25rem)` : `calc(${center}% + 3.25rem)`,
+    transform: last ? 'translate(-100%, 0)' : 'translate(0, 0)',
+  }
 }
 </script>
 
 <style>
 .cc-wrap {
   width: 100%;
+  /* 柱状图配色：沿用工作台设计系统的主色与紫色 */
+  --cc-avg: var(--color-primary);
+  --cc-latest: var(--color-violet);
 }
 
 /* Y 轴刻度：与绘图区等高，等距分布 */
@@ -119,8 +144,8 @@ function maxSizeOf(item) {
 /* Charts.css 主题化：贴合控制台浅色基调 */
 table.charts-css.cc-chart {
   height: 15rem;
-  --color-1: #3b82f6;
-  --color-2: #8b5cf6;
+  --color-1: var(--cc-avg);
+  --color-2: var(--cc-latest);
   --chart-bg-color: transparent;
   --secondary-axes-color: #f1f3f6;
   --secondary-axes-width: 1px;
@@ -138,7 +163,7 @@ table.charts-css.cc-chart tbody tr {
 }
 
 table.charts-css.cc-chart tbody tr td {
-  max-width: 3.5rem;
+  max-width: 2.75rem;
   border-radius: 5px 5px 0 0;
   transition: filter var(--dur) var(--ease);
 }
@@ -169,6 +194,12 @@ table.charts-css.cc-chart tbody tr td:hover {
 }
 
 /* 悬停提示：贴在柱子旁侧，淡入淡出 */
+.cc-tips {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .cc-tip {
   position: absolute;
   z-index: 20;
@@ -183,22 +214,12 @@ table.charts-css.cc-chart tbody tr td:hover {
   text-align: left;
   box-shadow: var(--shadow-pop);
   opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+  transition: opacity 180ms var(--ease);
   pointer-events: none;
 }
 
-.cc-tip-right {
-  left: calc(50% + 3.25rem);
-}
-
-.cc-tip-left {
-  right: calc(50% + 3.25rem);
-}
-
-.cc-group:hover .cc-tip {
+.cc-tip-on {
   opacity: 1;
-  transform: translateY(0);
 }
 
 .cc-tip-name {
@@ -233,13 +254,12 @@ table.charts-css.cc-chart tbody tr td:hover {
 }
 
 .cc-dot-avg {
-  background: #3b82f6;
+  background: var(--cc-avg);
 }
 
 .cc-dot-latest {
-  background: #8b5cf6;
+  background: var(--cc-latest);
 }
-
 .cc-xaxis {
   display: flex;
   margin-top: 0.5rem;

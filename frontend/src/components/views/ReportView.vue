@@ -58,6 +58,7 @@
               :item="item"
               :index="index"
               @open="$emit('open-item', $event)"
+              @open-fields="$emit('open-fields', $event)"
             />
           </li>
         </ul>
@@ -106,7 +107,7 @@ const props = defineProps({
   rounds: { type: Array, default: () => [] },
 })
 
-defineEmits(['open-item'])
+defineEmits(['open-item', 'open-fields'])
 
 const filters = [
   { label: '全部', value: 'all' },

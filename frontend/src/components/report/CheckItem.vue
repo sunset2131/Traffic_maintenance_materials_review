@@ -16,12 +16,20 @@
 
       <div class="flex shrink-0 items-center gap-2">
         <button
+          v-if="fieldEntries.length"
+          type="button"
+          class="btn btn-soft h-8 px-2.5 text-xs"
+          @click="$emit('open-fields', item)"
+        >
+          <ListTree :size="14" /> 证据
+        </button>
+        <button
           v-if="item.review_item_id"
           type="button"
           class="btn btn-soft h-8 px-2.5 text-xs"
           @click="$emit('open', item)"
         >
-          <SearchCheck :size="14" /> 证据
+          <FileSearch :size="14" /> 源文件
         </button>
         <button
           type="button"
@@ -66,22 +74,6 @@
           </div>
           <p v-else class="mt-2 text-sm text-[color:var(--color-muted)]">关键字段已满足。</p>
         </div>
-        <div v-if="fieldEntries.length">
-          <h4 class="text-xs font-semibold text-[color:var(--color-muted)]">提取字段（{{ fieldEntries.length }}）</h4>
-          <ul class="mt-2 divide-hair overflow-hidden rounded-[var(--radius-ctl)] border border-[color:var(--color-hair)] bg-white">
-            <li v-for="field in fieldEntries" :key="field.name" class="px-3 py-2 text-xs">
-              <div class="flex items-center justify-between gap-2">
-                <span class="font-semibold text-[color:var(--color-ink-soft)]">{{ field.name }}</span>
-                <span class="shrink-0 font-semibold" :class="field.found ? 'text-[color:var(--color-ok)]' : 'text-[color:var(--color-bad)]'">
-                  {{ field.found ? '已发现' : '未发现' }}
-                </span>
-              </div>
-              <p v-if="field.found" class="mt-1 break-words leading-5 text-[color:var(--color-muted)]">
-                <span class="font-medium text-[color:var(--color-ink-soft)]">值：</span>{{ field.value }}
-              </p>
-            </li>
-          </ul>
-        </div>
       </div>
     </div>
   </div>
@@ -89,7 +81,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ChevronDown, SearchCheck } from 'lucide-vue-next'
+import { ChevronDown, FileSearch, ListTree } from 'lucide-vue-next'
 import StatusBadge from '../ui/StatusBadge.vue'
 import { dimensionText } from '../../lib/format'
 
@@ -98,7 +90,7 @@ const props = defineProps({
   index: { type: Number, default: 0 },
 })
 
-defineEmits(['open'])
+defineEmits(['open', 'open-fields'])
 
 const expanded = ref(false)
 const passed = computed(() => (props.item.pass ?? props.item.passed) === true)
