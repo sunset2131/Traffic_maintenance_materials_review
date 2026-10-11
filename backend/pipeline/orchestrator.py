@@ -27,7 +27,8 @@ from .ai_extractor import extract_fields
 from .rule_prescreener import prescreen
 from .ai_decision import make_decision
 from .report_builder import build_report, analyze_coverage
-from .entity_extractor import extract_entity_information
+from .entity_extractor import extract_entity_information, _empty_result
+from .material_index import MaterialIndex, build_material_index
 from utils.time_utils import select_check_item_time
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,11 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     """
     # 1. 解压 + 过滤
     extract_dir = extract_and_filter(zip_bytes)
+    try:
+        material_index = build_material_index(extract_dir, classify_ai=ENTITY_EXTRACTION_ENABLED)
+    except Exception:
+        logger.exception("material index build failed; using legacy parsing")
+        material_index = None
     logger.info(f"解压完成: {extract_dir}")
 
     # 2. 域识别
@@ -130,10 +136,17 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
             extract_entity_information,
             extract_dir,
             ENTITY_EXTRACTION_ENABLED,
+            material_index,
         )
     try:
-        decisions, all_docs, coverage_docs = _run_check_items(items, synonyms)
-        entity_information = entity_future.result() if entity_future else None
+        decisions, all_docs, coverage_docs = _run_check_items(items, synonyms, material_index)
+        entity_information = None
+        if entity_future:
+            try:
+                entity_information = entity_future.result()
+            except Exception:
+                logger.exception("实体提取辅助任务失败，保留审核结果。")
+                entity_information = {**_empty_result(), "status": "failed", "warnings": ["实体提取辅助任务失败，审核结果不受影响。"]}
     finally:
         if entity_executor is not None:
             entity_executor.shutdown(wait=True)
@@ -175,7 +188,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     return report
 
 
-def _run_check_items(items: list[dict], synonyms: dict) -> tuple[list[dict], list[dict], list[dict]]:
+def _run_check_items(items: list[dict], synonyms: dict, material_index: MaterialIndex | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """Review check items with limited concurrency; preserve match order."""
     if not items:
         return [], [], []
@@ -184,13 +197,13 @@ def _run_check_items(items: list[dict], synonyms: dict) -> tuple[list[dict], lis
     logger.info("检查项并行: workers=%s items=%s", workers, len(items))
 
     if workers == 1:
-        outcomes = [_review_one_item(item, synonyms) for item in items]
+        outcomes = [_review_one_item(item, synonyms, material_index) for item in items]
     else:
         outcomes = [None] * len(items)
         errors: list[tuple[int, BaseException]] = []
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review-item") as pool:
             future_map = {
-                pool.submit(_review_one_item, item, synonyms): index
+                pool.submit(_review_one_item, item, synonyms, material_index): index
                 for index, item in enumerate(items)
             }
             for future in as_completed(future_map):
@@ -217,7 +230,7 @@ def _run_check_items(items: list[dict], synonyms: dict) -> tuple[list[dict], lis
     return decisions, all_docs, coverage_docs
 
 
-def _review_one_item(item: dict, synonyms: dict) -> tuple[dict, list[dict], list[dict]]:
+def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex | None = None) -> tuple[dict, list[dict], list[dict]]:
     """Parse, extract, score one check item. NotImplementedError becomes a placeholder."""
     rule = item["rule"]
     check_dir = item["dir"]
@@ -227,9 +240,15 @@ def _review_one_item(item: dict, synonyms: dict) -> tuple[dict, list[dict], list
     coverage_docs: list[dict] = []
 
     try:
-        docs = parse_directory(check_dir["path"])
+        try:
+            docs = material_index.documents_under(check_dir["path"]) if material_index else parse_directory(check_dir["path"])
+        except Exception:
+            if material_index is None:
+                raise
+            logger.warning("材料索引读取失败，使用原目录解析。", exc_info=True)
+            docs = parse_directory(check_dir["path"])
         coverage_docs = _collect_coverage_docs(check_dir["path"])
-        extracted = extract_fields(rule, docs, synonyms=synonyms)
+        extracted = extract_fields(rule, docs, synonyms=synonyms, material_index=material_index, directory=check_dir["path"])
         prescreen_result = prescreen(rule, extracted)
         missing = prescreen_result.get("missing_fields", [])
         evidence = "\n\n".join(

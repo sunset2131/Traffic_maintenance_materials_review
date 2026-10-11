@@ -178,11 +178,11 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
         score, density = _score_doc_for_fields(doc, terms)
         scored_docs.append((idx, doc, score, density))
 
-    scored_docs.sort(key=lambda item: (-item[3], -item[2], item[0]))
+    scored_docs.sort(key=lambda item: (-item[1].get("retrieval_score", 0), -item[3], -item[2], item[0]))
 
     file_catalog = "\n".join(
         f"- {d.get('file_name', '')}" for d in docs if d.get("file_name")
-    )
+    )[:max(0, MAX_TEXT_LENGTH // 4)]
     chunks = [f"【文件清单】\n{file_catalog}"] if file_catalog else []
     used = sum(len(c) for c in chunks)
 
@@ -205,7 +205,33 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
     return "\n\n".join(chunks)
 
 
-def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = None) -> dict:
+def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = None, material_index=None, directory: str | None = None) -> dict:
+    if material_index is None:
+        return _extract_fields_once(check_item, docs, synonyms)
+    required = check_item.get("required_fields", [])
+    result = {field: _empty_entry() for field in required}
+    seen_inputs = set()
+    for level in (0, 1, 2, 3):
+        missing = [field for field in required if result[field].get("found") is not True]
+        if not missing:
+            break
+        try:
+            candidates = docs if level == 3 else material_index.retrieve({**check_item, "required_fields": missing}, synonyms or {}, level=level, directory=directory, limit=MAX_TEXT_LENGTH)
+        except Exception:
+            logger.warning("材料索引检索失败，回退原检查项目录全文。", exc_info=True)
+            continue
+        signature = tuple((doc.get("path"), doc.get("block_id"), doc.get("content")) for doc in candidates)
+        if not candidates or signature in seen_inputs:
+            continue
+        seen_inputs.add(signature)
+        extracted = _extract_fields_once({**check_item, "required_fields": missing}, candidates, synonyms)
+        for field, entry in extracted.items():
+            if field not in result or result[field].get("found") is not True:
+                result[field] = entry
+    return result
+
+
+def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | None = None) -> dict:
     """
     将检查项的全部材料文本发送给 AI，按证据驱动原则提取指定字段信息。
 
@@ -407,6 +433,18 @@ def _normalize_extracted(parsed: dict, required_fields: list[str], docs: list[di
         if k not in result:
             result[k] = _normalize_entry(v)
     _attach_doc_times(result, docs or [])
+    for entry in result.values():
+        evidence = entry.get("evidence")
+        if entry.get("found") is not True or not evidence:
+            continue
+        matches = [doc for doc in docs or [] if doc.get("block_id") and _norm_body(evidence) in _norm_body(doc.get("content"))]
+        source_matches = [doc for doc in matches if _source_match_score(str(entry.get("source") or ""), doc) > 0]
+        matches = source_matches or matches
+        if len(matches) == 1:
+            doc = matches[0]
+            entry["source"] = doc.get("path") or doc.get("file_name")
+            entry["source_block_id"] = doc["block_id"]
+            entry["source_location"] = doc.get("source_location") or {}
     return result
 
 

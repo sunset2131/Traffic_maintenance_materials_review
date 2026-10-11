@@ -18,10 +18,10 @@ from config import (
     ENTITY_EXTRACTION_CONCURRENCY,
     ENTITY_EXTRACTION_MAX_CHUNKS,
 )
-from services.handover_security import scrub_secret
 
 from .ai_client import create_chat_completion
-from .doc_parser import parse_directory, parse_structured_directory
+from .material_index import MaterialIndex, build_material_index
+from .material_security import SECRET_FIELD_RE, scrub_material_text
 
 logger = logging.getLogger(__name__)
 
@@ -67,27 +67,29 @@ FIELD_RE = re.compile(
     re.IGNORECASE,
 )
 PLACEHOLDER_VALUES = {"", "-", "--", "n/a", "na", "null", "none", "未知", "无", "待填写", "tbd", "xxx"}
-ENTITY_SECRET_PATTERNS = (
-    re.compile(r"(?i)\bidentified\s+by\s+(?:password\s*)?['\"]?[^\s,;)'\"]{4,}['\"]?"),
-    re.compile(r"(?i)\b(?:password|passwd|pwd)\s+(?:is|为|是)\s*['\"]?[^\s,;)'\"]{4,}['\"]?"),
-    re.compile(r"密码\s*(?:是|为)\s*[:：]?\s*[^\s,;；，。)'\"]{4,}"),
-    re.compile(r"(?is)<(?:password|passwd|pwd|token|secret|sign|apikey|accesskey)\b[^>]*>.*?</(?:password|passwd|pwd|token|secret|sign|apikey|accesskey)\s*>"),
-)
 ARTIFACT_SUFFIXES = (
     ".conf", ".out", ".log", ".sh", ".service", ".jar", ".war",
     ".class", ".gz", ".tar", ".txt", ".xml", ".properties", ".yml",
     ".yaml", ".json", ".sql", ".ini", ".pid",
 )
 CODE_PREFIXES = ("com.", "org.", "java.", "javax.", "sun.")
+PROGRAM_FIELDS = ("version", "install_path", "config_path", "ports", "service_name", "runtime", "host", "system", "environment")
+PROGRAM_LABELS = {
+    "version": ("版本", "version"), "install_path": ("安装路径", "安装目录", "install_path"),
+    "config_path": ("配置路径", "配置文件", "config_path"), "service_name": ("服务名", "服务名称", "service"),
+    "runtime": ("运行方式", "运行环境", "runtime"), "host": ("主机", "服务器", "host"),
+    "system": ("系统", "system"), "environment": ("环境", "environment"),
+}
 
 
-def extract_entity_information(root_dir: str, enabled: bool = True) -> dict:
+def extract_entity_information(root_dir: str, enabled: bool = True, material_index: MaterialIndex | None = None) -> dict:
     """Scan the complete extracted ZIP directory and return report payload."""
     result = _empty_result()
     partial = False
     try:
-        docs = parse_directory(root_dir)
-        blocks = parse_structured_directory(root_dir)
+        index = material_index or build_material_index(root_dir)
+        docs = index.docs
+        blocks = index.blocks
         candidate_files = _candidate_files(root_dir)
         if not candidate_files:
             result["status"] = "empty"
@@ -100,7 +102,7 @@ def extract_entity_information(root_dir: str, enabled: bool = True) -> dict:
                 for block in parse_errors
             )
 
-        usable_blocks = [block for block in blocks if block.get("content")]
+        usable_blocks = [{**block, "source_location": {**(block.get("source_location") or {}), "block_id": block.get("block_id")}} for block in index.entity_blocks()]
         parsed_paths = {
             str(doc.get("path") or doc.get("file_name") or "").replace("\\", "/")
             for doc in docs
@@ -120,33 +122,8 @@ def extract_entity_information(root_dir: str, enabled: bool = True) -> dict:
             return result
 
         accumulator = _Accumulator()
-        location_blocks = _source_blocks(usable_blocks)
-        docs_by_path = {
-            str(doc.get("path") or doc.get("file_name") or "").replace("\\", "/"): doc
-            for doc in docs
-        }
-        for doc in sorted(docs, key=lambda item: str(item.get("path") or item.get("file_name") or "")):
-            accumulator.scan_document(doc, location_blocks)
-        structured_only_paths = sorted({
-            str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
-            for block in usable_blocks
-            if str(block.get("path") or block.get("file_name") or "").replace("\\", "/") not in docs_by_path
-        })
-        for path in structured_only_paths:
-            content = "\n".join(
-                str(block.get("content") or "")
-                for block in usable_blocks
-                if str(block.get("path") or block.get("file_name") or "").replace("\\", "/") == path
-            )
-            accumulator.scan_document({"path": path, "file_name": os.path.basename(path), "content": content}, location_blocks)
         for block in usable_blocks:
-            path = str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
-            if path not in docs_by_path or block.get("source_location", {}).get("part") not in {"header", "footer", "text_box"}:
-                continue
-            flat_content = str(docs_by_path[path].get("content") or "")
-            block_content = str(block.get("content") or "")
-            if block_content and not _text_contains(flat_content, block_content):
-                accumulator.scan_document({"path": path, "file_name": os.path.basename(path), "content": block_content}, location_blocks)
+            accumulator.scan_document(block, _source_blocks([block]))
 
         ai_chunks, input_warnings, chunks_truncated = _build_ai_chunks(usable_blocks)
         result["warnings"].extend(input_warnings)
@@ -176,6 +153,8 @@ def extract_entity_information(root_dir: str, enabled: bool = True) -> dict:
         payload = sanitize_extracted_information(accumulator.finalize())
         result["warnings"].extend(payload.pop("warnings", []))
         result.update(payload)
+        result["warnings"].extend(index.warnings)
+        partial = partial or bool(index.warnings)
         if result["status"] != "failed":
             result["status"] = "partial" if partial else "complete"
         result["warnings"] = _unique(result["warnings"])
@@ -195,6 +174,7 @@ def _empty_result() -> dict:
         "hosts": [],
         "interfaces": [],
         "accounts": [],
+        "programs": [],
         "warnings": [],
     }
 
@@ -306,8 +286,10 @@ def _build_ai_chunks(blocks: list[dict]) -> tuple[list[dict], list[str], bool]:
 
     truncated = len(chunks) > ENTITY_EXTRACTION_MAX_CHUNKS
     if truncated:
+        skipped = [block for chunk in chunks[ENTITY_EXTRACTION_MAX_CHUNKS:] for block in chunk["blocks"]]
+        locations = "、".join(f"{block.get('path')}#{block.get('block_id')}" for block in skipped[:8])
         warnings.append(
-            f"材料分块数超过上限 {ENTITY_EXTRACTION_MAX_CHUNKS}，仅处理前 {ENTITY_EXTRACTION_MAX_CHUNKS} 块；规则扫描仍已处理全部材料。"
+            f"材料分块数超过上限 {ENTITY_EXTRACTION_MAX_CHUNKS}，仅处理前 {ENTITY_EXTRACTION_MAX_CHUNKS} 块；规则扫描仍已处理全部材料。未进行 AI 深提的 {len(skipped)} 个内容块：{locations}。"
         )
         chunks = chunks[:ENTITY_EXTRACTION_MAX_CHUNKS]
     return chunks, warnings, truncated
@@ -317,12 +299,13 @@ def _format_block(block: dict) -> str:
     path = str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
     location = block.get("source_location") if isinstance(block.get("source_location"), dict) else {}
     location_text = ", ".join(
-        f"{key}={value}" for key, value in location.items() if value not in (None, "")
+        f"{key}={value}" for key, value in location.items() if value not in (None, "") and key != "block_id"
     )
     suffix = f" [{location_text}]" if location_text else ""
     block_id = str(block.get("block_id") or "")
     block_suffix = f" block_id={block_id}" if block_id else ""
-    return f"--- {path}{suffix}{block_suffix} ---\n{block.get('content', '')}"
+    categories = ",".join(block.get("categories", []))
+    return f"--- {path}{suffix}{block_suffix} categories={categories} ---\n{block.get('content', '')}"
 
 
 def _extract_ai_chunks(chunks: list[dict]) -> list[tuple[dict, dict, Exception | None]]:
@@ -351,10 +334,12 @@ def _extract_ai_chunks(chunks: list[dict]) -> list[tuple[dict, dict, Exception |
 
 def _call_ai(text: str) -> dict:
     prompt = """你是交维材料实体提取器。只根据给定材料返回 JSON，不要解释。
-只提取 hosts、interfaces、accounts 三个数组。每条记录必须包含 source_file、source_block_id、source_column、evidence 和 confidence；source_block_id 必须逐字采用来源标题中的 block_id，source_column 是材料标题中 1 起始的列号，没有明确列时为 null，evidence 必须是对应块中的原文片段。
+只提取 hosts、interfaces、accounts、programs 四个数组。每条记录必须包含 source_file、source_block_id、source_column、evidence 和 confidence；source_block_id 必须逐字采用来源标题中的 block_id，source_column 是材料标题中 1 起始的列号，没有明确列时为 null，evidence 必须是对应块中的原文片段。
 一个材料块或表格行代表一个局部上下文，不得把不同的行、段落或无关实体拼成一条记录。表格字段只能取自对应表头的单元格；账号只能从明确的账号/用户名字段提取；接口方法只能来自该行明确的请求方法字段或紧邻接口的文字。多个主机名或多个 IP 出现在同一块但没有明确对应关系时，分别输出，不要按顺序配对，不要把多个值合并成一台主机。属性只能关联到材料明确指向的唯一实体；无法确认时留空。字段没有证据时使用空字符串或空数组。不要创建材料没有出现的实体或关系，不要输出密码、Token、Cookie、私钥或访问密钥。
 confidence 只能是 high、medium、low。
 格式：{"hosts":[{"hostname":"","ips":[],"ports":[],"system":"","os":"","environment":"","services":[],"source_file":"","source_block_id":"","source_column":null,"evidence":"","confidence":"medium"}],"interfaces":[{"url":"","method":"","name":"","parameters":[],"purpose":"","provider":"","consumer":"","source_file":"","source_block_id":"","source_column":null,"evidence":"","confidence":"medium"}],"accounts":[{"username":"","system":"","host":"","role":"","permissions":[],"purpose":"","source_file":"","source_block_id":"","source_column":null,"evidence":"","confidence":"medium"}]}"""
+    prompt += '\n仅从相应类别块提取：asset_host->hosts，interface->interfaces，account->accounts，program->programs。普通 URL 的域名不能当主机；仅明确主机字段或资产语义可作为主机。programs 字段为 name, version, install_path, config_path, ports, service_name, runtime, host, system, environment, attributes。必须有原文证据及 source_file、source_block_id、evidence、confidence。不要推测路径用途。'
+    prompt += '\n输出 JSON 还必须包含 "programs": [{"name":"","version":"","install_path":"","config_path":"","ports":[],"service_name":"","runtime":"","host":"","system":"","environment":"","attributes":{},"source_file":"","source_block_id":"","source_column":null,"evidence":"","confidence":"medium"}]，没有程序时返回空数组。'
     response = create_chat_completion(
         messages=[
             {"role": "system", "content": prompt},
@@ -377,6 +362,7 @@ class _Accumulator:
         self.hosts: list[dict] = []
         self.interfaces: dict[tuple[str, str], dict] = {}
         self.accounts: dict[tuple[str, str, str], dict] = {}
+        self.programs: dict[tuple[str, str], dict] = {}
         self._host_lookup: dict[str, dict] = {}
         self.warnings: list[str] = []
 
@@ -387,6 +373,8 @@ class _Accumulator:
         blocks_by_line: dict[str, list[dict]] = {}
         structured_lines = set()
         for block in source_blocks:
+            if "program" in block.get("categories", []) and block.get("source_columns"):
+                self._scan_program_table(block)
             block_content = str(block.get("content") or "")
             for block_line in block_content.splitlines():
                 key = _line_key(block_line)
@@ -418,12 +406,15 @@ class _Accumulator:
             evidence = _clean_evidence(line)
             if not evidence:
                 continue
+            categories = set(doc.get("categories", {"asset_host", "interface", "account", "program"}))
+            if "program" in categories:
+                self._scan_program_line(line, source, evidence, find_location(line))
             location = find_location(line)
             if not location:
                 location = {"line": line_number}
-            ips = _extract_ips(line)
+            ips = _extract_ips(line) if "asset_host" in categories else []
             urls = _extract_urls(line)
-            hostname_candidates = _extract_hostname_candidates(line, urls, ips)
+            hostname_candidates = _extract_hostname_candidates(line, urls, ips) if "asset_host" in categories else []
             cells = line.split("\t")
             attributes = _extract_attributes(line, [], [])
             entities = [(value, "ip") for value in ips]
@@ -447,13 +438,13 @@ class _Accumulator:
                 hostname_host = self._get_host(hostname_candidates[0][0], hostname_candidates[0][1])
                 self._merge_hosts(ip_host, hostname_host)
                 self._apply_host_attributes(ip_host, attributes, source, evidence, location, "rule", "high")
-            for url in urls:
+            for url in urls if "interface" in categories else []:
                 method_match = METHOD_RE.search(line)
                 method = method_match.group(1).upper() if method_match else ""
                 item_location = find_location(line, url) or location
                 url_attributes = attributes if len(urls) == 1 and len(entities) <= 1 else {}
                 self._add_interface(url, method, source, evidence, location=item_location, extraction_method="rule", confidence="high", attributes=url_attributes)
-            account_match = ACCOUNT_RE.search(line)
+            account_match = ACCOUNT_RE.search(line) if "account" in categories else None
             if account_match:
                 username = _safe_value(account_match.group(1))
                 if username:
@@ -488,8 +479,11 @@ class _Accumulator:
         confidence = "high"
         host_cells = [*groups.get("host", []), *groups.get("host_ip", [])]
         ip_cells = [*groups.get("ip", []), *groups.get("host_ip", [])]
+        categories = set(block.get("categories", {"asset_host", "interface", "account", "program"}))
+        if "asset_host" not in categories:
+            host_cells, ip_cells = [], []
         ip_values = list(dict.fromkeys(value for cell in ip_cells for value in _extract_ips(str(cell.get("value") or ""))))
-        urls = list(dict.fromkeys(value for cell in groups.get("url", []) for value in _extract_urls(str(cell.get("value") or ""))))
+        urls = list(dict.fromkeys(value for cell in groups.get("url", []) for value in _extract_urls(str(cell.get("value") or "")))) if "interface" in categories else []
         host_entities = []
         for cell in host_cells:
             for raw_value in _split_cell_values(cell.get("value")):
@@ -517,7 +511,7 @@ class _Accumulator:
         for url in urls:
             self._add_interface(url, method, source, evidence, location=location, extraction_method="rule", confidence=confidence, attributes=_structured_interface_attributes(groups))
 
-        for cell in groups.get("account", []):
+        for cell in groups.get("account", []) if "account" in categories else []:
             username = _safe_value(cell.get("value"))
             if (
                 not username
@@ -536,7 +530,7 @@ class _Accumulator:
     def merge_ai(self, payload: dict, source_blocks: dict[str, list[dict]]) -> None:
         for item in _list_items(payload.get("hosts")):
             source_block, evidence = _ai_source(item, source_blocks)
-            if not source_block:
+            if not source_block or ("categories" in source_block and "asset_host" not in source_block["categories"]):
                 continue
             source = str(source_block.get("path") or source_block.get("file_name") or "")
             location = source_block.get("source_location") or {}
@@ -549,7 +543,8 @@ class _Accumulator:
                 ip_values = [ip_values]
             ips = list(dict.fromkeys(_normalize_ip(value) for value in ip_values))
             ips = [value for value in ips if value]
-            if hostname and not _ai_value_supported(source_block, "host", hostname, evidence):
+            explicit_host = hostname.casefold() in {value.casefold() for value in HOST_LABEL_RE.findall(str(source_block.get("content") or ""))} or any(_structured_field_kind(cell.get("header")) in {"host", "host_ip"} for cell in source_block.get("source_columns", []))
+            if hostname and (not explicit_host or not _ai_value_supported(source_block, "host", hostname, evidence)):
                 hostname = ""
             ips = [value for value in ips if _ai_value_supported(source_block, "ip", value, evidence)]
             attributes = _ai_evidenced_attributes(attributes, source_block, evidence)
@@ -583,7 +578,7 @@ class _Accumulator:
         for item in _list_items(payload.get("interfaces")):
             source_block, evidence = _ai_source(item, source_blocks)
             url = _normalize_url(item.get("url"))
-            if not source_block or not url:
+            if not source_block or not url or ("categories" in source_block and "interface" not in source_block["categories"]):
                 continue
             source = str(source_block.get("path") or source_block.get("file_name") or "")
             method = _safe_value(item.get("method")).upper()
@@ -601,7 +596,7 @@ class _Accumulator:
         for item in _list_items(payload.get("accounts")):
             source_block, evidence = _ai_source(item, source_blocks)
             username = _safe_value(item.get("username") or item.get("user"))
-            if not source_block or not username:
+            if not source_block or not username or ("categories" in source_block and "account" not in source_block["categories"]):
                 continue
             source = str(source_block.get("path") or source_block.get("file_name") or "")
             attrs = {key: item.get(key) for key in ("role", "permissions", "purpose")}
@@ -625,6 +620,22 @@ class _Accumulator:
                 confidence=_confidence(item.get("confidence")),
                 attributes=attrs,
             )
+
+        for item in _list_items(payload.get("programs")):
+            source_block, evidence = _ai_source(item, source_blocks)
+            name = _safe_value(item.get("name"))
+            if not source_block or not name or not _value_supported_by_evidence(name, evidence):
+                continue
+            if "categories" in source_block and "program" not in source_block["categories"]:
+                continue
+            if source_block.get("source_columns") and not any(str(cell.get("header") or "").strip().lower() in {"程序名称", "软件名称", "程序名", "软件名", "program", "software", "软件", "程序"} and _text_contains(str(cell.get("value") or ""), name) for cell in source_block["source_columns"]):
+                continue
+            attrs = _program_evidenced_attributes({key: item.get(key) for key in PROGRAM_FIELDS}, source_block, evidence)
+            attrs["ports"] = _extract_port_values(attrs.get("ports", []))
+            extra = item.get("attributes")
+            if isinstance(extra, dict):
+                attrs["attributes"] = {key: _safe_value(value) for key, value in extra.items() if not SECRET_FIELD_RE.search(str(key)) and _safe_value(value) and _value_supported_by_evidence(value, evidence)}
+            self._add_program(name, attrs, source_block, evidence, "ai", _confidence(item.get("confidence")))
 
     def _get_host(self, identifier: str, method: str = "") -> dict | None:
         identifier = _normalize_ip(identifier) or _normalize_hostname(identifier)
@@ -739,6 +750,25 @@ class _Accumulator:
         }
         if entry not in record.setdefault("source_evidence", []):
             record["source_evidence"].append(entry)
+        provenance = record.setdefault("field_provenance", {})
+        field_values = [(field, value) for field, value in record.items() if field != "attributes"]
+        field_values.extend((f"attributes.{field}", value) for field, value in record.get("attributes", {}).items())
+        for field, value in field_values:
+            if field in {"sources", "evidence", "source_evidence", "conflicts", "field_provenance", "extraction_methods", "id", "confidence"}:
+                continue
+            for alternative in value if isinstance(value, list) else [value]:
+                if not _value_supported_by_evidence(alternative, evidence):
+                    continue
+                alternatives = provenance.setdefault(field, [])
+                matched = next((item for item in alternatives if item.get("value") == alternative), None)
+                if matched is None:
+                    matched = {"value": alternative, "sources": [], "source_evidence": []}
+                    alternatives.append(matched)
+                _add_field(matched, "sources", source)
+                if entry not in matched["source_evidence"]:
+                    matched["source_evidence"].append(dict(entry))
+        for conflict in record.get("conflicts", []):
+            conflict["alternatives"] = deepcopy(provenance.get(conflict.get("field"), []))
 
     def _add_account(self, username: str, system: str, host: str, source: str, evidence: str, location: dict | None = None, extraction_method: str = "rule", confidence: str = "high", attributes: dict | None = None) -> None:
         host_ip = _normalize_ip(host)
@@ -823,12 +853,81 @@ class _Accumulator:
             item["id"] = _make_id("account", [item.get("system"), item.get("host"), item["username"], *item["sources"]])
             accounts.append(item)
 
+        programs = []
+        for program_key, record in self.programs.items():
+            item = dict(record)
+            item["sources"] = sorted(set(item.get("sources", [])))
+            item["evidence"] = _unique(item.get("evidence", []))
+            item["source_evidence"] = _unique_dicts(item.get("source_evidence", []))
+            item["confidence"] = _aggregate_confidence(item["source_evidence"])
+            item["id"] = _make_id("program", [*program_key])
+            host_value = _normalize_ip(item.get("host")) or _normalize_hostname(item.get("host"))
+            if host_value and host_lookup.get(host_value):
+                item["host_id"] = host_lookup[host_value]
+                item["association_method"] = "explicit"
+            programs.append(item)
+
         return {
             "hosts": hosts,
             "interfaces": interfaces,
             "accounts": accounts,
+            "programs": programs,
             "warnings": _unique(self.warnings),
         }
+
+    def _scan_program_line(self, line: str, source: str, evidence: str, location: dict) -> None:
+        names = re.findall(r"(?i)(?<![\w.-])(nginx|keepalived|keepalive|redis|tomcat|apache|haproxy|mysql|postgresql)(?![\w-])", line)
+        explicit_name = _program_label(line, ("程序名称", "软件名称", "程序名", "program", "software"))
+        if explicit_name:
+            names.append(explicit_name)
+        if len(set(name.casefold() for name in names)) != 1:
+            return
+        attrs = {field: _program_label(line, labels) for field, labels in PROGRAM_LABELS.items()}
+        attrs["ports"] = _extract_port_values(PORT_RE.findall(line))
+        attrs = _evidenced_attributes(attrs, evidence)
+        if not attrs:
+            return
+        self._add_program(names[0], attrs, {"path": source, "source_location": location}, evidence, "rule", "high")
+
+    def _scan_program_table(self, block: dict) -> bool:
+        columns = block.get("source_columns", [])
+        name_columns = [cell for cell in columns if str(cell.get("header") or "").strip().lower() in {"程序名称", "软件名称", "程序名", "软件名", "program", "software", "软件", "程序"}]
+        if len(name_columns) != 1:
+            return False
+        name = _safe_value(name_columns[0].get("value"))
+        if not name:
+            return False
+        attrs = {}
+        for cell in columns:
+            header = str(cell.get("header") or "").strip().lower()
+            for field, labels in PROGRAM_LABELS.items():
+                if header in labels:
+                    attrs[field] = _safe_value(cell.get("value"))
+            if header in {"端口", "监听端口", "port", "ports"}:
+                attrs["ports"] = _extract_port_values(cell.get("value"))
+        evidence = _clean_evidence(block.get("content"))
+        self._add_program(name, _evidenced_attributes(attrs, evidence), block, evidence, "rule", "high")
+        return True
+
+    def _add_program(self, name: str, attrs: dict, block: dict, evidence: str, method: str, confidence: str) -> None:
+        source = str(block.get("path") or block.get("file_name") or "")
+        identity = [_normalize_text(attrs.get(field)) for field in ("host", "system", "environment", "install_path")]
+        scope = "|".join(identity) if any(identity) else f"{source}#{block.get('block_id') or block.get('source_location')}"
+        key = (_normalize_text(name), scope)
+        record = self.programs.setdefault(key, {"name": name, **{field: ([] if field == "ports" else "") for field in PROGRAM_FIELDS}, "attributes": {}, "sources": [], "evidence": [], "source_evidence": [], "conflicts": []})
+        for field, value in attrs.items():
+            if field == "attributes":
+                for attribute, attribute_value in value.items():
+                    self._merge_attribute(record["attributes"], attribute, attribute_value, f"attributes.{attribute}", [source])
+                for conflict in record["attributes"].pop("conflicts", []):
+                    existing = next((item for item in record["conflicts"] if item.get("field") == conflict.get("field")), None)
+                    if existing is None:
+                        record["conflicts"].append(conflict)
+                    else:
+                        existing.update(conflict)
+            else:
+                self._merge_attribute(record, field, value, field, [source])
+        self._add_record_evidence(record, source, evidence, block.get("source_location") or {}, method, confidence)
 
 
 def _extract_ips(text: str) -> list[str]:
@@ -973,9 +1072,6 @@ def _extract_hostname_candidates(
         if item not in result and not any(existing[0] == normalized for existing in result):
             result.append(item)
 
-    for url in urls:
-        host = urlsplit(url).hostname
-        add(host, "url")
     for match in HOST_LABEL_RE.findall(text):
         add(match, "explicit_label")
     if ips and HOST_CONTEXT_RE.search(text):
@@ -1125,7 +1221,8 @@ def sanitize_extracted_information(value: dict | None) -> dict:
     if not isinstance(value, dict):
         return value or {}
 
-    result = deepcopy(value)
+    result = _sanitize_entity_tree(deepcopy(value))
+    result.setdefault("programs", [])
     hosts = result.get("hosts")
     if not isinstance(hosts, list):
         return result
@@ -1159,7 +1256,7 @@ def sanitize_extracted_information(value: dict | None) -> dict:
         cleaned_hosts.append(host)
 
     result["hosts"] = cleaned_hosts
-    for collection_name in ("interfaces", "accounts"):
+    for collection_name in ("interfaces", "accounts", "programs"):
         collection = result.get(collection_name)
         if not isinstance(collection, list):
             continue
@@ -1171,6 +1268,13 @@ def sanitize_extracted_information(value: dict | None) -> dict:
             if collection_name == "interfaces":
                 raw_url = str(item.get("url") or "")
                 item["url"] = _normalize_url(raw_url) or _scrub_entity_secrets(raw_url)[0]
+            if collection_name == "programs":
+                _sanitize_record_evidence(item)
+                attributes = item.get("attributes")
+                item["attributes"] = {
+                    key: value for key, value in (attributes if isinstance(attributes, dict) else {}).items()
+                    if not SECRET_FIELD_RE.search(str(key))
+                }
             host_id = item.get("host_id")
             if host_id in removed_host_ids:
                 item.pop("host_id", None)
@@ -1301,14 +1405,7 @@ def _redact_entity_text(value: str | None) -> str:
 
 
 def _scrub_entity_secrets(value: str | None) -> tuple[str, list[dict]]:
-    result, findings = scrub_secret(value)
-    extra_findings = []
-    for pattern in ENTITY_SECRET_PATTERNS:
-        matches = list(pattern.finditer(result))
-        if matches:
-            extra_findings.extend({"rule": "entity_secret_phrase"} for _ in matches)
-            result = pattern.sub("[敏感凭据已移除]", result)
-    return result, [*findings, *extra_findings]
+    return scrub_material_text(value)
 
 
 def _sanitize_urls_in_text(value: str) -> str:
@@ -1334,6 +1431,24 @@ def _extract_label(line: str, labels: tuple[str, ...]) -> str:
         if match:
             return _safe_value(match.group(1))
     return ""
+
+
+def _program_label(line: str, labels: tuple[str, ...]) -> str:
+    for label in labels:
+        match = re.search(r"(?<![\w])" + re.escape(label) + r"\s*[:：=]\s*(.*?)(?=\s+[\w\u4e00-\u9fff]+\s*[:：=]|[,，;；\t]|$)", line, re.I)
+        if match:
+            return _safe_value(match.group(1))
+    return ""
+
+
+def _sanitize_entity_tree(value):
+    if isinstance(value, dict):
+        return {key: _sanitize_entity_tree(item) for key, item in value.items() if not SECRET_FIELD_RE.search(str(key))}
+    if isinstance(value, list):
+        return [_sanitize_entity_tree(item) for item in value]
+    if isinstance(value, str):
+        return _redact_entity_text(value)
+    return value
 
 
 def _add_field(record: dict, key: str, value) -> None:
@@ -1435,6 +1550,20 @@ def _ai_evidenced_attributes(attributes: dict, source_block: dict, evidence: str
     return result
 
 
+def _program_evidenced_attributes(attributes: dict, source_block: dict, evidence: str) -> dict:
+    result = _evidenced_attributes(attributes, evidence)
+    columns = source_block.get("source_columns") or []
+    if not columns:
+        return result
+    supported = {}
+    for field, value in result.items():
+        labels = PROGRAM_LABELS.get(field, ("端口", "监听端口", "port", "ports") if field == "ports" else ())
+        matched = [candidate for candidate in _safe_values(value) if any(str(cell.get("header") or "").strip().lower() in labels and _value_supported_by_evidence(candidate, str(cell.get("value") or "")) for cell in columns)]
+        if matched:
+            supported[field] = matched if isinstance(value, list) else matched[0]
+    return supported
+
+
 def _ai_value_supported(source_block: dict, field: str, value, evidence: str) -> bool:
     if not _value_supported_by_evidence(value, evidence):
         return False
@@ -1503,7 +1632,7 @@ def _explicit_host_ip_relation(source_block: dict, hostname: str, ip: str, evide
 def _normalize_location(location: dict | None) -> dict:
     if not isinstance(location, dict):
         return {}
-    allowed = ("sheet", "page", "row", "column", "line", "paragraph", "table", "section", "part")
+    allowed = ("sheet", "page", "row", "column", "line", "paragraph", "table", "section", "part", "block_id")
     return {key: location.get(key) for key in allowed if location.get(key) not in (None, "")}
 
 

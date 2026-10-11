@@ -39,6 +39,24 @@ def _passthrough_report(domain_info, decisions, coverage):
 
 
 class ReviewPipelineConcurrencyTests(unittest.TestCase):
+    def test_one_shared_index_is_used_by_every_branch(self):
+        index = orchestrator.MaterialIndex("/tmp", [{"path": "监控服务/a.txt", "file_name": "a.txt", "content": "系统名称：测试"}], [])
+        with patch.object(orchestrator, "build_material_index", return_value=index) as builder, patch.object(orchestrator, "parse_directory") as parser:
+            report = self._run_pipeline([_item("监控服务")], make_decision={"pass": True, "score": 90})
+            builder.assert_called_once()
+            self.assertIs(orchestrator.extract_fields.call_args.kwargs["material_index"], index)
+            self.assertIs(orchestrator.extract_entity_information.call_args.args[2], index)
+            parser.assert_not_called()
+        self.assertTrue(report["check_results"][0]["pass"])
+
+    def test_auxiliary_entity_failure_does_not_abort_review(self):
+        def broken_entity(*_args, **_kwargs):
+            raise RuntimeError("failed entity branch")
+
+        report = self._run_pipeline([_item("监控服务")], extract_entity_information=broken_entity, make_decision={"pass": True, "score": 90})
+        self.assertTrue(report["check_results"][0]["pass"])
+        self.assertEqual(report["extracted_information"]["status"], "failed")
+
     def _run_pipeline(self, items, **patches):
         defaults = {
             "extract_and_filter": "/tmp/extract",

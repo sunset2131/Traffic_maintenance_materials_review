@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from db.models import ReviewRun, System
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.report_builder import build_report
+from .entity_merge import merge_extracted_information
 
 from .review_store import save_recheck_review, system_to_dict
 
@@ -148,10 +149,9 @@ def merge_recheck_report(
     merged_report["recheck_scope"] = "partial"
     merged_report["target_item_names"] = list(target_item_names)
     merged_report["raw_review_scope"] = raw_report.get("review_scope")
-    # Entity extraction always belongs to the newly uploaded ZIP, even though
-    # check results are merged only for failed items.
-    merged_report["extracted_information"] = copy.deepcopy(
-        raw_report.get("extracted_information") or {}
+    merged_report["extracted_information"] = merge_extracted_information(
+        previous_report.get("extracted_information") or {},
+        raw_report.get("extracted_information") or {},
     )
     if raw_report.get("missing_target_items"):
         merged_report["missing_target_items"] = raw_report.get("missing_target_items")

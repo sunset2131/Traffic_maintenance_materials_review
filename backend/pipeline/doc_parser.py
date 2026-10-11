@@ -2,9 +2,9 @@
 六种格式文档解析器（.docx / .doc / .xlsx / .xls / .pdf / .txt）
 统一输出结构：{"file_name": str, "path": str, "content": str, "file_time": dict, "file_time_candidates": list, "content_time": dict, "content_time_candidates": list, "content_time_ai_review": dict}
 
-外部依赖：.doc 解析依赖 antiword 二进制（通过 ANTIWORD_PATH 配置，
-或放在 PATH 中）。命令 `antiword -m UTF-8.txt <file>`。antiword 不可用时
-.doc 返回 None（原纯标准库启发式方案已注释保留在 _parse_doc 末尾）。
+外部依赖：.doc 优先本机 Word 转换，失败后回退 antiword；.docx/.xls/.xlsx
+保持原生解析优先，失败或质量可疑时使用对应 Office 转换。
+转换结果仅在当前解析任务内复用，任务结束清理，不修改源文件。
 """
 import logging
 import json
@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import unicodedata
 from functools import lru_cache
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +26,7 @@ import chardet
 from utils.text_utils import clean_text
 from utils.time_utils import empty_time_entry, extract_document_time_info, make_time_entry
 from config import ANTIWORD_MAP, ANTIWORD_PATH
+from .office_converter import convert_office_file, office_conversion_session
 
 logger = logging.getLogger(__name__)
 
@@ -110,17 +112,19 @@ def _parse_docx(file_path: str) -> str:
     return "\n".join(parts)
 
 
+@office_conversion_session()
 def _parse_doc(file_path: str) -> str | None:
-    """解析 .doc 旧格式 Word 文档（antiword 主路径）。
+    """优先 Word 转 DOCX 后解析；转换失败或文本损坏时回退 antiword。"""
+    office_text = _parse_doc_with_office(file_path)
+    if _is_usable_text(office_text, ".doc"):
+        return office_text
+    if office_text:
+        logger.warning("Word 转换结果质量不足，回退 antiword: %s", file_path)
+    return _parse_doc_with_antiword(file_path)
 
-    antiword 提取 OLE 文本流，跳过图片/对象二进制流，输出干净 UTF-8 文本
-    （图片位置标 [pic]，不做 OCR）。相比纯标准库 UTF-16LE 启发式，彻底消除
-    大文件伪汉字噪声（4.1.doc 8.4MB：纯代码 758997 字符/可读18% → antiword
-    19953 字符/可读85%）。clean_text 由 parse_file 统一调用。
 
-    依赖：antiword 二进制（通过 ANTIWORD_PATH 配置，或放在 PATH 中）。
-    antiword 不可用或解析失败时返回 None（不作自动回退到纯代码方案）。
-    """
+def _parse_doc_with_antiword(file_path: str) -> str | None:
+    """Use antiword as the compatibility fallback for legacy .doc files."""
     import subprocess
 
     antiword = _resolve_antiword_path()
@@ -144,8 +148,8 @@ def _parse_doc(file_path: str) -> str | None:
             )
             return None
         text = result.stdout.decode("utf-8", errors="replace")
-        if len(text) < 20:
-            logger.warning(f"antiword 有效文本不足 20 字符，跳过: {file_path} (len={len(text)})")
+        if not _is_usable_text(text, ".doc"):
+            logger.warning("antiword 文本质量异常，跳过: %s", file_path)
             return None
         return text
     except subprocess.TimeoutExpired:
@@ -156,7 +160,7 @@ def _parse_doc(file_path: str) -> str | None:
         return None
 
     # ============================================================
-    # 以下为原纯标准库启发式方案（已注释保留，作 antiword 不可用时的备选）
+    # 以下为原纯标准库启发式方案（已注释保留，不作为默认回退）
     # 启用方法：删除上方 antiword 逻辑，取消下方注释。
     # 已知局限：把整个 OLE 文件（含图片二进制流）当 UTF-16LE 解码，
     # 大文件产生海量"伪汉字"噪声（4.1.doc 8.4MB → 75万字符，可读仅18%）。
@@ -203,6 +207,53 @@ def _parse_doc(file_path: str) -> str | None:
     #     logger.warning(f".doc 有效文本不足 20 字符，跳过: {file_path} (len={len(text)})")
     #     return None
     # return text
+
+
+def _parse_doc_with_office(file_path: str) -> str | None:
+    converted = _convert_office_file(file_path, "word")
+    if not converted:
+        return None
+    try:
+        return clean_text(_parse_docx(converted))
+    except Exception as exc:
+        logger.warning("Word 转换后的 DOCX 解析失败: %s — %s", file_path, exc)
+        return None
+
+
+def _parse_office_fallback_text(file_path: str, ext: str) -> str | None:
+    kind = "word" if ext in {".doc", ".docx"} else "excel"
+    converted = _convert_office_file(file_path, kind)
+    if not converted:
+        return None
+    try:
+        return clean_text(_parse_docx(converted) if kind == "word" else _parse_xlsx(converted))
+    except Exception as exc:
+        logger.warning("Office 回退文本解析失败: %s — %s", file_path, exc)
+        return None
+
+
+def _is_usable_text(text: str | None, ext: str) -> bool:
+    value = str(text or "")
+    if not value.strip():
+        return False
+    replacement_ratio = value.count("�") / max(len(value), 1)
+    if replacement_ratio > 0.01:
+        return False
+    controls = sum(unicodedata.category(char) in {"Cc", "Cs", "Co", "Cn"} and char not in "\t\n\r" for char in value)
+    if controls / len(value) > 0.02:
+        return False
+    return any(char.isalnum() for char in value)
+
+
+def _needs_office_fallback(text: str | None, ext: str) -> bool:
+    return not _is_usable_text(text, ext) or len(str(text or "").strip()) < 20
+
+
+def _convert_office_file(file_path: str, kind: str) -> str | None:
+    converted, error = convert_office_file(file_path, kind)
+    if error:
+        logger.info("本机 Office 不可用，保留解析回退: %s — %s", file_path, error)
+    return converted
 
 
 def _resolve_antiword_path() -> str | None:
@@ -289,6 +340,7 @@ def _parse_pdf(file_path: str) -> str:
     return "\n\n".join(parts)
 
 
+@office_conversion_session()
 def parse_file(file_path: str) -> dict | None:
     """
     根据文件扩展名选择解析器，解析单个文件。
@@ -309,7 +361,21 @@ def parse_file(file_path: str) -> dict | None:
 
     try:
         parser = globals()[parser_name]
-        raw_text = parser(file_path)
+        try:
+            raw_text = parser(file_path)
+        except Exception:
+            if ext not in {".docx", ".xls", ".xlsx"}:
+                raise
+            raw_text = _parse_office_fallback_text(file_path, ext)
+            if not _is_usable_text(raw_text, ext):
+                raise
+        else:
+            if ext in {".docx", ".xls", ".xlsx"} and _needs_office_fallback(raw_text, ext):
+                fallback_text = _parse_office_fallback_text(file_path, ext)
+                if _is_usable_text(fallback_text, ext):
+                    raw_text = fallback_text
+        if ext in {".doc", ".docx", ".xls", ".xlsx"} and not _is_usable_text(raw_text, ext):
+            return None
         content = clean_text(raw_text)
         if not content:
             return None
@@ -329,6 +395,7 @@ def parse_file(file_path: str) -> dict | None:
         return None
 
 
+@office_conversion_session()
 def parse_directory(dir_path: str) -> list[dict]:
     """
     递归解析目录下所有支持的文件。
@@ -368,6 +435,7 @@ def parse_directory(dir_path: str) -> list[dict]:
     return results
 
 
+@office_conversion_session()
 def parse_structured_directory(dir_path: str) -> list[dict]:
     """Parse supported files into entity-extraction blocks with source locations.
 
@@ -412,6 +480,7 @@ def parse_structured_directory(dir_path: str) -> list[dict]:
     ]
 
 
+@office_conversion_session()
 def _parse_structured_file(file_path: str, relative_path: str) -> list[dict]:
     ext = os.path.splitext(file_path)[1].lower()
     try:
@@ -425,9 +494,11 @@ def _parse_structured_file(file_path: str, relative_path: str) -> list[dict]:
             return _structured_pdf(file_path, relative_path)
         elif ext == ".txt":
             return _structured_txt(file_path, relative_path)
-        else:
-            content = clean_text(_parse_doc(file_path))
-            blocks = _line_blocks(relative_path, content, "doc")
+        elif ext == ".doc":
+            blocks = _structured_office_fallback(file_path, relative_path, "word")
+            if not blocks:
+                content = clean_text(_parse_doc_with_antiword(file_path))
+                blocks = _line_blocks(relative_path, content, "antiword")
     except Exception as exc:
         if ext not in {".doc", ".docx", ".xls", ".xlsx"}:
             raise
@@ -436,25 +507,50 @@ def _parse_structured_file(file_path: str, relative_path: str) -> list[dict]:
     else:
         parser_error = ""
 
-    if any(block.get("content") for block in blocks):
+    combined = "\n".join(str(block.get("content") or "") for block in blocks)
+    if ext == ".doc":
+        if _is_usable_text(combined, ext):
+            return blocks
+        raise RuntimeError("Word 与 antiword 均未能提取可读 DOC 内容")
+    if not _needs_office_fallback(combined, ext):
         return blocks
-    if ext == ".docx" and _is_incomplete_docx_package(file_path):
-        raise RuntimeError("DOCX 包缺少 word/document.xml 正文部件")
-    if ext != ".docx":
+    converted_blocks = _structured_office_fallback(file_path, relative_path, "word" if ext == ".docx" else "excel")
+    if converted_blocks:
+        return converted_blocks
+    if _is_usable_text(combined, ext):
         return blocks
-    fallback_text, fallback_error = _convert_office_to_text(file_path)
-    if fallback_text:
-        return _line_blocks(relative_path, clean_text(fallback_text), "libreoffice")
-    if ext in {".doc", ".docx", ".xls", ".xlsx"}:
-        detail = parser_error or "原格式解析器没有提取到文本"
-        if fallback_error:
-            detail += f"；LibreOffice 回退失败：{fallback_error}"
-        raise RuntimeError(detail)
-    return blocks
+    fallback_error = ""
+    if ext == ".docx":
+        if _is_incomplete_docx_package(file_path):
+            raise RuntimeError("DOCX 包缺少 word/document.xml 正文部件，Word 回退未成功")
+        fallback_text, fallback_error = _convert_office_to_text(file_path)
+        if _is_usable_text(fallback_text, ext):
+            return _line_blocks(relative_path, clean_text(fallback_text), "libreoffice")
+    detail = parser_error or "原格式解析器没有提取到可读文本"
+    if fallback_error:
+        detail += f"；LibreOffice 回退失败：{fallback_error}"
+    raise RuntimeError(detail)
+
+
+def _structured_office_fallback(file_path: str, relative_path: str, kind: str) -> list[dict]:
+    converted = _convert_office_file(file_path, kind)
+    if not converted:
+        return []
+    try:
+        blocks = _structured_docx(converted, relative_path) if kind == "word" else _structured_xlsx(converted, relative_path)
+        text = "\n".join(str(block.get("content") or "") for block in blocks)
+        if _is_usable_text(text, Path(file_path).suffix.lower()):
+            return blocks
+    except Exception as exc:
+        logger.warning("Office 转换后的结构化解析失败: %s — %s", file_path, type(exc).__name__)
+    return []
 
 
 def _is_incomplete_docx_package(file_path: str) -> bool:
     try:
+        with open(file_path, "rb") as handle:
+            if handle.read(4) != b"PK\x03\x04":
+                return False
         with zipfile.ZipFile(file_path) as archive:
             names = set(archive.namelist())
             return "[Content_Types].xml" in names and "word/document.xml" not in names
@@ -535,6 +631,7 @@ def _looks_like_structured_header(cells: list[str]) -> bool:
         "ip", "ip地址", "ipv4", "ipv6", "url", "接口地址", "用户名", "账号", "账户", "涉及主机",
         "system", "系统", "系统名称", "os", "操作系统", "environment", "环境", "运行环境",
         "method", "请求方法", "端口", "port", "服务", "服务名称", "角色", "权限", "用途", "访问控制台地址",
+        "程序名称", "软件名称", "程序名", "软件名", "版本", "安装路径", "安装目录", "配置路径", "配置文件", "监听端口", "运行方式",
     }
     normalized = {re.sub(r"[\s:：()（）_\-]", "", str(cell or "").strip().lower()) for cell in cells}
     return len(normalized & accepted) >= 2
@@ -546,6 +643,16 @@ def _structured_docx(file_path: str, relative_path: str) -> list[dict]:
 
     doc = Document(file_path)
     blocks: list[dict] = []
+    section_title = ""
+    section_by_node = {}
+    paragraphs_by_node = {paragraph._p: paragraph for paragraph in doc.paragraphs}
+    for node in doc.element.body.iterchildren():
+        paragraph = paragraphs_by_node.get(node)
+        if paragraph is not None and paragraph.style is not None:
+            style_name = str(paragraph.style.name or "").lower()
+            if style_name.startswith(("heading", "标题")):
+                section_title = clean_text(paragraph.text or "")
+        section_by_node[node] = section_title
     for index, paragraph in enumerate(doc.paragraphs, start=1):
         text = clean_text(paragraph.text or "")
         if text:
@@ -556,6 +663,7 @@ def _structured_docx(file_path: str, relative_path: str) -> list[dict]:
                 "row": None,
                 "line": None,
             }, f"paragraph-{index}"))
+            blocks[-1]["section"] = section_by_node.get(paragraph._p, "")
 
     for table_index, table in enumerate(doc.tables, start=1):
         table_header = None
@@ -577,6 +685,7 @@ def _structured_docx(file_path: str, relative_path: str) -> list[dict]:
                 "sheet": None,
                 "line": None,
             }, f"table-{table_index}-row-{row_index}", _column_metadata(cells, table_header) if table_header and not is_header else [], table_header if table_header and not is_header else []))
+            blocks[-1]["section"] = section_by_node.get(table._tbl, "")
 
     # Headers, footers, and text-box text are not exposed consistently by the
     # high-level API, so collect their XML text only when it is not duplicated.

@@ -89,7 +89,7 @@ python -c "import pymupdf; print(pymupdf.__file__)"
 
 如果服务器使用虚拟环境，请将上面的 `python` 替换为该环境的完整路径，例如 `.venv/bin/python` 或 `.venv\\Scripts\\python.exe`。不要单独使用 `pip`，以免依赖安装到了另一个 Python 环境。
 
-如果材料中包含旧版 `.doc` 文件，请安装 `antiword` 并确保它在 `PATH` 中，或在 `.env` 中设置 `ANTIWORD_PATH`。
+Windows 登录会话下，旧版 `.doc` 优先使用本机 Microsoft Word 转成临时 `.docx`，失败后再用 `antiword`；`.docx`、`.xls`、`.xlsx` 保持 `python-docx`、`xlrd`、`openpyxl` 优先，异常、空结果或可疑文本时使用 Word/Excel 转换回退。Windows 依赖清单包含 `pywin32`，还需要安装并完成 Word/Excel 首次启动与授权。Word 不可用或非 Windows 环境下，如需解析 `.doc`，请安装 `antiword` 并加入 `PATH`，或设置 `ANTIWORD_PATH`。
 
 ### 4.1 便携离线包的依赖更新
 
@@ -105,7 +105,7 @@ localinstall\runtime\python\python.exe -m pip install ...
 localinstall\export-dependencies.bat
 ```
 
-该脚本会根据当前 `backend\requirements.txt` 重新下载并安装所有 Python wheel，包括 `PyMuPDF`，同时更新 `localinstall\manifests\requirements.txt`。生成完成后，将整个 `localinstall` 目录复制到服务器，再执行 `localinstall\install-offline.bat`。不要只复制 `backend` 源码，也不要在服务器上安装名为 `fitz` 的包。
+该脚本会根据当前 `backend\requirements.txt` 重新下载并安装所有 Python wheel，包括 `PyMuPDF` 和 Windows Office 自动化所需的 `pywin32`，同时更新 `localinstall\manifests\requirements.txt`。生成完成后，将整个 `localinstall` 目录复制到服务器，再执行 `localinstall\install-offline.bat`。不要只复制 `backend` 源码，也不要在服务器上安装名为 `fitz` 的包。
 
 可以用下面的命令确认便携运行时已经包含正确的库：
 
@@ -170,7 +170,7 @@ PowerShell 执行策略不影响 npm 时，也可以使用 `npm run dev`。
 | 信息提取 | `ENTITY_EXTRACTION_ENABLED`、`ENTITY_INFORMATION_ENABLED` | 控制非关键属性的 AI 补充，以及信息提取结果和页面是否显示 |
 | 材料脱敏 | `MATERIAL_PRIVACY_REDACTION_ENABLED` | 控制审核报告、历史记录和 PDF/XLSX 导出中的 IP、URL、邮箱、电话、主机名和联系人是否脱敏；默认 `true` |
 | 审核通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 审核结束后的负责人邮件通知 |
-| 文档解析 | `ANTIWORD_PATH`、`ANTIWORD_MAP`、`ZIP_FILENAME_ENCODING` | 旧 Word 和 ZIP 中文文件名处理 |
+| 文档解析 | `OFFICE_AUTOMATION_ENABLED`、`OFFICE_AUTOMATION_TIMEOUT`、`ANTIWORD_PATH`、`ANTIWORD_MAP`、`ZIP_FILENAME_ENCODING` | DOC 优先 Word，DOCX/Excel 异常时使用对应 Office；antiword 为 DOC 备用 |
 
 完整配置项和安全默认值见 [.env.example](./.env.example)。
 
@@ -199,7 +199,7 @@ SMTP_USE_SSL=true
 | 后端框架 | Python、FastAPI、Uvicorn |
 | ORM 与数据库 | SQLAlchemy 2、SQLite（WAL） |
 | AI 接口 | OpenAI Python SDK、OpenAI 兼容 Chat Completions API |
-| 文档解析 | python-docx、antiword、openpyxl、xlrd、pdfplumber、chardet |
+| 文档解析 | python-docx、pywin32（Windows）、antiword、openpyxl、xlrd、pdfplumber、chardet |
 | PDF 生成 | ReportLab |
 | HTML 处理 | Beautiful Soup |
 | 远程资源请求 | HTTPX |
@@ -366,7 +366,12 @@ npm.cmd run build
 - 若模型接口不支持 `response_format=json_object`，进程会在首次失败后缓存该结果，后续请求不再携带该参数，避免每次都打两枪。
 - 上传接口只等待文件落盘和任务创建，不等待完整审核；前端通过短轮询获取任务终态。
 - 同步调试审核接口默认关闭，仅可通过 `DEBUG_REVIEW_ENDPOINTS_ENABLED=true` 在本地诊断环境启用。
-- `.doc` 解析依赖 `antiword`；未安装时这类文件会被跳过，其他格式不受影响。
+- `.doc` 优先本机 Word，Word 失败时回退 `antiword`；两者均不可用时仅该文件解析失败。`.docx`、`.xls`、`.xlsx` 原生解析失败或质量可疑时使用对应 Word/Excel，转换后保留原始文件名和段落/表格/行列位置。
+- Word/Excel 转换前检查 OLE 文件头及正文流：旧 DOC/XLS 错命名为 `.docx`/`.xlsx` 时，仅在临时目录创建正确后缀的副本，不重命名原件。OLE 内嵌主题 ZIP 不会被误判为缺少正文的 DOCX；加密容器不当成旧 DOC。Word 失败日志包含出错阶段、HRESULT/SCODE 及具体 Office 消息。
+- Office 转换串行执行，使用独立隐藏实例、只读打开、禁用宏和外部链接更新；默认单文件超时 60 秒（`OFFICE_AUTOMATION_TIMEOUT`），只清理经 PID、启动时间、可执行文件核验的本次实例，不按进程名批量终止 Office。转换结果和失败在当前解析任务内复用，任务结束清理临时文件。
+- 本机 Office 自动化适用于已登录 Windows 用户通过终端/启动脚本运行；不建议作为无人值守 Windows 服务的唯一解析依赖。可设 `OFFICE_AUTOMATION_ENABLED=false` 禁用。密码、授权或修复弹窗可能仍导致超时，不能保证所有文件可解析。
+- 如果 Office 在初始化、尚未记录进程身份时就挂起，不会为了清理而强杀所有 Word/Excel；这类极端情况可能需要人工检查残留实例。请在启动服务前以运行账号完成 Office 首次启动与授权。
+- 文本质量检查只能检测空结果、替换字符和控制字符等明显异常；短文本会尝试 Office 复核，但有效短文本不会仅因长度不足被删除。无法仅凭字符比例证明正文完整或表格语义准确，应以具体材料验证。
 - `ZIP_FILENAME_ENCODING` 默认是 `gbk`，适合常见 Windows 中文 ZIP；异常时可尝试 `utf-8` 或 `cp437`。
 - 审核结果通知在后台发送，发送状态保存在数据库中，不经工作台或公开 API 展示。
 - 当前数据按应用约定永久保留，并依赖操作系统 ACL 保护；生产部署需限制数据库、附件和备份目录访问权限。

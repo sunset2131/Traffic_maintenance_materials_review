@@ -21,7 +21,7 @@
         <ul class="mt-1 list-disc pl-5"><li v-for="warning in info.warnings" :key="warning">{{ warning }}</li></ul>
       </div>
 
-      <div class="grid gap-4 sm:grid-cols-3">
+      <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div v-for="metric in metrics" :key="metric.label" class="card flex items-center gap-3 p-4">
           <IconChip :icon="metric.icon" :tone="metric.tone" size="md" />
           <div>
@@ -34,13 +34,14 @@
       <EntityTable title="主机" :rows="hostRows" :columns="hostColumns" kind="host" />
       <EntityTable title="接口与 URL" :rows="interfaceRows" :columns="interfaceColumns" kind="interface" />
       <EntityTable title="账号" :rows="accountRows" :columns="accountColumns" kind="account" />
+      <EntityTable title="程序" :rows="programRows" :columns="programColumns" kind="program" />
     </template>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import { KeyRound, Link2, Server } from 'lucide-vue-next'
+import { KeyRound, Link2, Package, Server } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import IconChip from '../ui/IconChip.vue'
 import EntityTable from '../extraction/EntityTable.vue'
@@ -51,7 +52,7 @@ const props = defineProps({
 })
 
 const info = computed(() => props.result?.extracted_information || {
-  status: 'empty', ai_called: false, hosts: [], interfaces: [], accounts: [], warnings: [],
+  status: 'empty', ai_called: false, hosts: [], interfaces: [], accounts: [], programs: [], warnings: [],
 })
 
 const statusText = computed(() => ({
@@ -66,6 +67,7 @@ const metrics = computed(() => [
   { label: '主机', value: info.value.hosts?.length || 0, icon: Server, tone: 'primary' },
   { label: '接口与 URL', value: info.value.interfaces?.length || 0, icon: Link2, tone: 'info' },
   { label: '账号', value: info.value.accounts?.length || 0, icon: KeyRound, tone: 'violet' },
+  { label: '程序', value: info.value.programs?.length || 0, icon: Package, tone: 'ok' },
 ])
 
 const hostLabels = computed(() => {
@@ -86,6 +88,7 @@ const interfaceRows = computed(() => (info.value.interfaces || []).map((item) =>
 const accountRows = computed(() => (info.value.accounts || []).map((item) => ({
   ...item, host_label: hostLabels.value.get(item.host_id) || '未关联',
 })))
+const programRows = computed(() => info.value.programs || [])
 
 const hostColumns = [
   { key: 'ips', label: 'IP' }, { key: 'hostnames', label: '主机名' }, { key: 'system', label: '系统' },
@@ -96,5 +99,9 @@ const interfaceColumns = [
 ]
 const accountColumns = [
   { key: 'username', label: '用户名' }, { key: 'system', label: '系统' }, { key: 'host_label', label: '关联主机' },
+]
+const programColumns = [
+  { key: 'name', label: '程序' }, { key: 'version', label: '版本' },
+  { key: 'service_name', label: '服务名' }, { key: 'config_path', label: '配置路径' },
 ]
 </script>

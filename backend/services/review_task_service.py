@@ -9,7 +9,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from config import REVIEW_MAX_QUEUED_TASKS
-from db.models import ReviewTask, System
+from db.models import ReviewRun, ReviewTask, System
 
 
 TASK_TYPES = {"new_full", "existing_full", "recheck"}
@@ -181,7 +181,9 @@ def recover_interrupted_tasks(session_factory: Callable[[], Session]) -> int:
 
 def get_review_task(db: Session, task_id: int) -> dict | None:
     task = db.get(ReviewTask, task_id)
-    return review_task_to_dict(task) if task is not None else None
+    if task is None:
+        return None
+    return review_task_to_dict(task, _load_run(db, task.review_run_id))
 
 
 def list_review_tasks(db: Session, *, active: bool, limit: int = 20) -> dict:
@@ -194,7 +196,22 @@ def list_review_tasks(db: Session, *, active: bool, limit: int = 20) -> dict:
     else:
         query = query.order_by(ReviewTask.created_at.desc(), ReviewTask.id.desc()).limit(limit)
     tasks = db.execute(query).scalars().all()
-    return {"items": [review_task_to_dict(task) for task in tasks]}
+    runs = _load_runs(db, [task.review_run_id for task in tasks])
+    return {"items": [review_task_to_dict(task, runs.get(task.review_run_id)) for task in tasks]}
+
+
+def _load_run(db: Session, run_id: int | None) -> ReviewRun | None:
+    if run_id is None:
+        return None
+    return db.get(ReviewRun, run_id)
+
+
+def _load_runs(db: Session, run_ids: list[int | None]) -> dict[int, ReviewRun]:
+    ids = sorted({run_id for run_id in run_ids if run_id is not None})
+    if not ids:
+        return {}
+    rows = db.execute(select(ReviewRun).where(ReviewRun.id.in_(ids))).scalars().all()
+    return {run.id: run for run in rows}
 
 
 def review_task_counts(db: Session) -> tuple[int, int]:
@@ -207,7 +224,7 @@ def review_task_counts(db: Session) -> tuple[int, int]:
     return int(counts.get("running", 0)), int(counts.get("queued", 0))
 
 
-def review_task_to_dict(task: ReviewTask) -> dict:
+def review_task_to_dict(task: ReviewTask, run: ReviewRun | None = None) -> dict:
     return {
         "id": task.id,
         "task_type": task.task_type,
@@ -215,6 +232,10 @@ def review_task_to_dict(task: ReviewTask) -> dict:
         "system_id": task.system_id,
         "base_run_id": task.base_run_id,
         "review_run_id": task.review_run_id,
+        # 关联审核记录的快照字段，供前端展示轮次与成绩；未完成时为空。
+        "run_no": run.run_no if run is not None else None,
+        "average_score": run.average_score if run is not None else None,
+        "review_status": run.status if run is not None else None,
         "source_file_name": task.source_file_name,
         "source_file_size": task.source_file_size,
         "error_code": task.error_code,

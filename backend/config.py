@@ -173,6 +173,8 @@ MAX_TEXT_LENGTH = int(os.environ.get("MAX_TEXT_LENGTH", "8000"))  # 单检查项
 # .doc 旧 Word 格式解析依赖 antiword。为空时自动从 PATH 查找 antiword。
 ANTIWORD_PATH = os.environ.get("ANTIWORD_PATH", "")
 ANTIWORD_MAP = os.environ.get("ANTIWORD_MAP", "UTF-8.txt")
+OFFICE_AUTOMATION_ENABLED = _bool_from_env("OFFICE_AUTOMATION_ENABLED", True)
+OFFICE_AUTOMATION_TIMEOUT = max(10, _int_from_env("OFFICE_AUTOMATION_TIMEOUT", 60))
 
 # --- 域识别 ---
 # BM 域特有目录名（标准化后匹配，命中一个即判为 BM 域）

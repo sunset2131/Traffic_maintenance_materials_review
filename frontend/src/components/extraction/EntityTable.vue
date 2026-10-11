@@ -72,7 +72,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ChevronDown, KeyRound, Link2, Server } from 'lucide-vue-next'
+import { ChevronDown, KeyRound, Link2, Package, Server } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import EmptyState from '../ui/EmptyState.vue'
 import { attributeText, confidenceText, extractionMethodText, locationText } from '../../lib/format'
@@ -81,15 +81,16 @@ const props = defineProps({
   title: { type: String, required: true },
   columns: { type: Array, required: true },
   rows: { type: Array, default: () => [] },
-  kind: { type: String, required: true }, // host | interface | account
+  kind: { type: String, required: true }, // host | interface | account | program
 })
 
 const expanded = ref(new Set())
-const icon = computed(() => ({ host: Server, interface: Link2, account: KeyRound }[props.kind] || Server))
+const icon = computed(() => ({ host: Server, interface: Link2, account: KeyRound, program: Package }[props.kind] || Server))
 const emptyHint = computed(() => ({
   host: '本次材料未提取到主机信息。',
   interface: '本次材料未提取到接口或 URL。',
   account: '本次材料未提取到账号信息。',
+  program: '本次材料未提取到程序信息。',
 }[props.kind] || ''))
 
 function toggle(key) {
@@ -119,10 +120,26 @@ function details(row) {
       { label: '关联方式', value: row.association_method },
     ].filter((field) => hasValue(field.value))
   }
+  if (props.kind === 'program') {
+    return [
+      { label: '版本', value: row.version }, { label: '安装路径', value: row.install_path },
+      { label: '配置路径', value: row.config_path }, { label: '服务名', value: row.service_name },
+      { label: '监听端口', value: row.ports }, { label: '运行时', value: row.runtime },
+      { label: '主机', value: row.host }, { label: '系统', value: row.system },
+      { label: '环境', value: row.environment },
+      ...attributeEntries(row.attributes),
+    ].filter((field) => hasValue(field.value))
+  }
   return [
     { label: '角色', value: row.role }, { label: '权限', value: row.permissions },
     { label: '用途', value: row.purpose }, { label: '关联方式', value: row.association_method },
   ].filter((field) => hasValue(field.value))
+}
+
+// 程序的其他明确记载属性，透传为“键：值”明细。
+function attributeEntries(attributes) {
+  if (!attributes || typeof attributes !== 'object' || Array.isArray(attributes)) return []
+  return Object.entries(attributes).map(([key, value]) => ({ label: key, value }))
 }
 
 function sources(row) {

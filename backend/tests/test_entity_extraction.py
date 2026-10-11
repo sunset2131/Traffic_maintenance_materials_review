@@ -98,7 +98,7 @@ class EntityExtractionTests(unittest.TestCase):
         self.assertNotIn("redis.conf", hostnames)
 
     def test_long_material_is_split_and_tail_files_reach_ai(self):
-        self.write_material("01-first.txt", "A" * 350)
+        self.write_material("01-first.txt", "主机名：server01 用途：" + "A" * 350)
         self.write_material("99-last.txt", "tail-marker https://api.example.com/final")
         calls = []
         lock = threading.Lock()
@@ -186,7 +186,7 @@ class EntityExtractionTests(unittest.TestCase):
         self.assertEqual(accounts[0]["system"], "Order System")
 
     def test_failed_ai_chunk_keeps_other_results_and_marks_partial(self):
-        self.write_material("01-failure.txt", "chunk-fails")
+        self.write_material("01-failure.txt", "主机名：chunk-fails")
         self.write_material("02-valid.txt", "https://api.example.com/healthy")
 
         def fake_call(text):
@@ -230,9 +230,10 @@ class EntityExtractionTests(unittest.TestCase):
         hostnames = {name for host in result["hosts"] for name in host.get("hostnames", [])}
 
         self.assertTrue(
-            {"server01", "asset01.example.invalid", "api.example.com", "lb.example.invalid"}
+            {"server01", "asset01.example.invalid", "lb.example.invalid"}
             <= hostnames
         )
+        self.assertNotIn("api.example.com", hostnames)
         rejected = {
             "redis.conf",
             "nohup.out",
