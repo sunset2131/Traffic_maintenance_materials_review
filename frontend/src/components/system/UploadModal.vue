@@ -8,25 +8,31 @@
   >
     <div class="flex flex-col gap-4">
       <div
-        class="flex min-h-36 flex-col items-center justify-center rounded-[var(--radius-card)] border border-dashed px-4 py-6 text-center transition-colors"
+        class="flex min-h-36 flex-col items-center justify-center rounded-[var(--radius-card)] border-2 border-dashed px-4 py-6 text-center transition-all"
         :class="dragActive
-          ? 'border-[color:var(--color-primary)] bg-[color:var(--color-primary-soft)]'
-          : 'border-[color:var(--color-hair-strong)] bg-[#fafbfc]'"
+          ? 'border-blue-500 bg-blue-50/60 shadow-sm'
+          : 'border-slate-200/90 bg-slate-50/50 hover:bg-white hover:border-slate-300'"
         @dragenter.prevent="dragActive = true"
         @dragover.prevent="dragActive = true"
         @dragleave.prevent="dragActive = false"
         @drop.prevent="onDrop"
       >
-        <IconChip :icon="UploadCloud" tone="primary" size="lg" />
-        <p class="mt-3 text-sm font-semibold text-[color:var(--color-ink)]">{{ file ? file.name : '拖入 ZIP，或选择文件' }}</p>
-        <p class="mt-1 text-xs text-[color:var(--color-muted)]">仅支持 .zip 压缩包</p>
-        <div class="mt-3 flex flex-wrap justify-center gap-2">
-          <button type="button" class="btn" @click="input?.click()">选择文件</button>
-          <button type="button" class="btn btn-primary" :disabled="!file || loading" @click="submit">
+        <span class="chip h-12 w-12 border border-blue-500/20 bg-blue-500/10 text-blue-600 shadow-xs">
+          <UploadCloud :size="24" />
+        </span>
+        <p class="mt-3 text-sm font-semibold text-slate-800">{{ file ? file.name : '拖入 ZIP，或点击选择文件' }}</p>
+        <p class="mt-1 text-xs text-slate-400">仅支持 .zip 压缩包（内含 Word/Excel/PDF 架构、接口与运维材料）</p>
+        <div class="mt-3.5 flex flex-wrap justify-center gap-2">
+          <button type="button" class="btn h-8.5 px-3.5" @click="input?.click()">选择文件</button>
+          <button type="button" class="btn btn-primary h-8.5 px-4" :disabled="!file || loading" @click="submit">
             {{ loading ? '提交中…' : submitLabel }}
           </button>
         </div>
         <input ref="input" type="file" accept=".zip" class="hidden" @change="onPick">
+      </div>
+
+      <div v-if="mode === 'new'" class="px-1 flex items-center justify-between">
+        <span class="text-xs text-slate-500">负责人将接收审核结论及整改通知，可从列表选择或存入常用联系人</span>
       </div>
 
       <ContactsView
@@ -37,7 +43,7 @@
         :loading="loading"
       />
 
-      <p v-if="localError || errorMessage" class="rounded-[var(--radius-ctl)] bg-[color:var(--color-bad-soft)] px-3 py-2 text-sm text-[color:var(--color-bad)]">
+      <p v-if="localError || errorMessage" class="rounded-[var(--radius-ctl)] border border-rose-200 bg-rose-50/80 px-3 py-2 text-sm text-rose-700">
         {{ localError || errorMessage }}
       </p>
     </div>

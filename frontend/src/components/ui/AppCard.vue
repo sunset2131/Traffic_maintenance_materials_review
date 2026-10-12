@@ -1,13 +1,13 @@
 <template>
-  <section class="card flex flex-col">
+  <section class="card flex flex-col overflow-hidden">
     <header
       v-if="title || $slots.header || $slots.actions"
-      class="flex flex-wrap items-start justify-between gap-3 border-b border-[color:var(--color-hair)] px-5 py-3.5"
+      class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/60 bg-white/40 px-5 py-3.5"
     >
       <slot name="header">
         <div class="min-w-0">
-          <h2 class="label">{{ title }}</h2>
-          <p v-if="subtitle" class="mt-0.5 text-xs text-[color:var(--color-muted)]">{{ subtitle }}</p>
+          <h2 class="label text-slate-800">{{ title }}</h2>
+          <p v-if="subtitle" class="mt-0.5 text-xs text-slate-500">{{ subtitle }}</p>
         </div>
       </slot>
       <div v-if="$slots.actions" class="flex flex-wrap items-center gap-2">

@@ -62,29 +62,29 @@
 
         <AppCard title="最新结论" class="shrink-0" :subtitle="latestSystem ? latestSystem.display_name || latestSystem.system_name : '尚未选择系统'">
           <div v-if="systemsLoading && !latestSystem" class="space-y-3">
-            <div class="loading-pulse h-10 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
-            <div class="loading-pulse h-10 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
+            <div class="loading-pulse h-10 rounded-[var(--radius-ctl)]" />
+            <div class="loading-pulse h-10 rounded-[var(--radius-ctl)]" />
           </div>
           <div v-else-if="!latestSystem" class="py-6">
-            <EmptyState :icon="ClipboardCheck" title="暂无审核结论" hint="上传材料完成审核后显示结论。" />
+            <EmptyState :icon="ClipboardCheck" title="暂无审核结论" hint="上传材料完成审核后在此展示最新综合结论。" />
           </div>
           <div v-else class="flex flex-col gap-4">
-            <div class="flex items-center gap-4">
+            <div class="flex items-center gap-4 rounded-xl border border-slate-100 bg-white/70 p-3 shadow-2xs">
               <IconChip :icon="latestSystem.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="latestSystem.latest_status === 'passed' ? 'ok' : 'bad'" size="lg" />
               <div class="min-w-0">
-                <p class="text-lg font-semibold" :class="latestSystem.latest_status === 'passed' ? 'text-[color:var(--color-ok)]' : 'text-[color:var(--color-bad)]'">
-                  {{ latestSystem.latest_status === 'passed' ? '审核通过' : '审核未通过' }}
+                <p class="text-base font-bold" :class="latestSystem.latest_status === 'passed' ? 'text-emerald-600' : 'text-rose-500'">
+                  {{ latestSystem.latest_status === 'passed' ? '最新审核已通过' : '最新审核未通过' }}
                 </p>
-                <p class="text-xs text-[color:var(--color-muted)]">{{ latestSystem.domain || '—' }} 域 · 均分 {{ formatScore(latestSystem.latest_score) }}</p>
+                <p class="text-xs text-slate-500 mt-0.5">{{ latestSystem.domain || '—' }} 域 · 均分 {{ formatScore(latestSystem.latest_score) }} 分 · 累计 {{ latestSystem.run_count || 1 }} 轮</p>
               </div>
             </div>
             <button
               type="button"
-              class="group flex w-full items-center justify-between rounded-[var(--radius-ctl)] border border-[color:var(--color-hair)] bg-[#f8f9fb] px-4 py-2.5 text-left transition-colors duration-150 hover:border-[color:var(--color-hair-strong)] hover:bg-[#f1f3f6]"
+              class="group flex w-full items-center justify-between rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/80 px-4 py-2.5 text-left transition-all duration-150 hover:border-slate-300 hover:bg-white hover:shadow-xs"
               @click="$emit('open-system', latestSystem)"
             >
-              <span class="text-sm font-semibold text-[color:var(--color-ink-soft)]">查看该轮审核报告</span>
-              <ArrowRight class="h-4 w-4 text-[color:var(--color-faint)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[color:var(--color-ink-soft)]" />
+              <span class="text-sm font-semibold text-slate-800">查看该系统审核报告详情</span>
+              <ArrowRight class="h-4 w-4 text-slate-400 transition-transform duration-150 group-hover:translate-x-1 group-hover:text-blue-600" />
             </button>
           </div>
         </AppCard>

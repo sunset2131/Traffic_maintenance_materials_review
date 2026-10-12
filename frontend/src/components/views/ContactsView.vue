@@ -6,6 +6,15 @@
       </div>
     </template>
     <template #actions>
+      <button
+        type="button"
+        class="btn btn-soft h-8 px-2.5 text-xs text-blue-700 hover:text-blue-800"
+        :disabled="loading"
+        @click="pickerOpen = true"
+      >
+        <BookUser :size="13" class="mr-1 text-blue-600" />
+        从负责人列表选择
+      </button>
       <button type="button" class="btn h-8 px-2.5 text-xs" :disabled="loading" @click="addRow">新增</button>
       <button v-if="saveContacts" type="button" class="btn btn-primary h-8 px-2.5 text-xs" :disabled="loading" @click="save">保存负责人</button>
     </template>
@@ -17,31 +26,50 @@
     <div v-else class="overflow-x-auto">
       <table class="w-full min-w-[760px] border-collapse text-left text-sm">
         <thead>
-          <tr class="border-b border-[color:var(--color-hair)] text-xs font-semibold text-[color:var(--color-muted)]">
+          <tr class="border-b border-slate-200/70 bg-slate-50/50 text-xs font-semibold text-slate-500">
             <th class="px-5 py-2.5 font-semibold">姓名</th>
             <th class="px-4 py-2.5 font-semibold">邮箱</th>
             <th class="px-4 py-2.5 font-semibold">角色</th>
             <th class="px-4 py-2.5 font-semibold">电话</th>
-            <th class="w-20 px-4 py-2.5 font-semibold">启用</th>
-            <th class="w-24 px-4 py-2.5" />
+            <th class="w-20 px-4 py-2.5 font-semibold text-center">启用</th>
+            <th class="w-36 px-4 py-2.5 text-right font-semibold">操作</th>
           </tr>
         </thead>
-        <tbody class="divide-hair">
-          <tr v-for="(row, index) in rows" :key="row.localId">
-            <td class="px-5 py-2.5"><input v-model="row.name" class="h-9 w-full rounded-[var(--radius-ctl)] border border-[color:var(--color-hair-strong)] bg-white px-2.5 outline-none focus:border-[color:var(--color-primary)]" :disabled="loading"></td>
+        <tbody class="divide-y divide-slate-100">
+          <tr v-for="(row, index) in rows" :key="row.localId" class="hover:bg-slate-50/50 transition-colors">
+            <td class="px-5 py-2.5">
+              <input v-model="row.name" placeholder="负责人姓名" class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/90 px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" :disabled="loading">
+            </td>
             <td class="px-4 py-2.5">
               <input
                 v-model="row.email"
-                class="h-9 w-full rounded-[var(--radius-ctl)] border bg-white px-2.5 outline-none focus:border-[color:var(--color-primary)]"
-                :class="row.error ? 'border-[color:var(--color-bad)]' : 'border-[color:var(--color-hair-strong)]'"
+                placeholder="name@example.com"
+                class="h-9 w-full rounded-[var(--radius-ctl)] border bg-white/90 px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10"
+                :class="row.error ? 'border-rose-300 ring-2 ring-rose-100' : 'border-slate-200/80'"
                 :disabled="loading"
               >
             </td>
-            <td class="px-4 py-2.5"><input v-model="row.role" class="h-9 w-full rounded-[var(--radius-ctl)] border border-[color:var(--color-hair-strong)] bg-white px-2.5 outline-none focus:border-[color:var(--color-primary)]" :disabled="loading"></td>
-            <td class="px-4 py-2.5"><input v-model="row.phone" class="h-9 w-full rounded-[var(--radius-ctl)] border border-[color:var(--color-hair-strong)] bg-white px-2.5 outline-none focus:border-[color:var(--color-primary)]" :disabled="loading"></td>
-            <td class="px-4 py-2.5 text-center"><input v-model="row.enabled" type="checkbox" class="h-4 w-4 accent-[color:var(--color-primary)]" :disabled="loading"></td>
-            <td class="px-4 py-2.5 text-right">
-              <button type="button" class="btn btn-ghost h-8 px-2 text-xs" :disabled="loading || rows.length <= 1" @click="removeRow(index)">删除</button>
+            <td class="px-4 py-2.5">
+              <input v-model="row.role" placeholder="如：运维/架构" class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/90 px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" :disabled="loading">
+            </td>
+            <td class="px-4 py-2.5">
+              <input v-model="row.phone" placeholder="联系电话" class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/90 px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" :disabled="loading">
+            </td>
+            <td class="px-4 py-2.5 text-center">
+              <input v-model="row.enabled" type="checkbox" class="h-4 w-4 rounded accent-blue-600" :disabled="loading">
+            </td>
+            <td class="px-4 py-2.5 text-right whitespace-nowrap">
+              <button
+                type="button"
+                class="btn btn-ghost h-8 px-2 text-xs text-blue-600 hover:text-blue-800 mr-1"
+                :disabled="loading || savingToBook === row.localId"
+                title="保存该负责人到全局负责人列表"
+                @click="saveRowToAddressBook(row)"
+              >
+                <BookmarkPlus :size="13" class="mr-0.5" />
+                {{ savingToBook === row.localId ? '保存中…' : '存入列表' }}
+              </button>
+              <button type="button" class="btn btn-ghost h-8 px-2 text-xs text-slate-400 hover:text-rose-600" :disabled="loading || rows.length <= 1" @click="removeRow(index)">删除</button>
             </td>
           </tr>
         </tbody>
@@ -49,12 +77,22 @@
     </div>
 
     <p v-if="message" class="border-t border-[color:var(--color-hair)] px-5 py-2.5 text-sm" :class="isError ? 'text-[color:var(--color-bad)]' : 'text-[color:var(--color-ok)]'">{{ message }}</p>
+
+    <ContactPickerModal
+      v-model="pickerOpen"
+      :existing-emails="existingEmails"
+      @select="handlePickerSelect"
+    />
   </AppCard>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { BookmarkPlus, BookUser } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
+import ContactPickerModal from '../system/ContactPickerModal.vue'
+import { createAddressBookContact } from '../../api'
+import { readError } from '../../lib/format'
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
@@ -68,8 +106,11 @@ let seq = 1
 const rows = ref([])
 const message = ref('')
 const isError = ref(false)
+const pickerOpen = ref(false)
+const savingToBook = ref(null)
 
 const activeCount = computed(() => rows.value.filter((row) => row.enabled && hasContent(row)).length)
+const existingEmails = computed(() => rows.value.map((r) => r.email).filter(Boolean))
 
 watch(
   () => props.items,
@@ -152,6 +193,65 @@ async function save() {
   } catch (error) {
     isError.value = true
     message.value = error?.message || '负责人保存失败。'
+  }
+}
+
+function handlePickerSelect(chosen) {
+  if (!chosen || !chosen.length) return
+  // 清除初始无内容的空白行
+  const currentRows = rows.value.filter((r) => hasContent(r))
+  const existingSet = new Set(currentRows.map((r) => String(r.email || '').trim().toLowerCase()))
+
+  let importedCount = 0
+  for (const item of chosen) {
+    const emailNorm = String(item.email || '').trim().toLowerCase()
+    if (!existingSet.has(emailNorm)) {
+      currentRows.push({
+        localId: seq++,
+        name: item.name || '',
+        email: item.email || '',
+        role: item.role || '',
+        phone: item.phone || '',
+        enabled: item.enabled !== false,
+        error: false,
+      })
+      existingSet.add(emailNorm)
+      importedCount++
+    }
+  }
+
+  rows.value = currentRows.length ? currentRows : [blank()]
+  message.value = `已从列表导入 ${importedCount} 位负责人。`
+  isError.value = false
+}
+
+async function saveRowToAddressBook(row) {
+  const email = String(row.email || '').trim().toLowerCase()
+  if (!email || !isEmail(email)) {
+    row.error = true
+    message.value = '存入列表前请先输入有效的邮箱地址。'
+    isError.value = true
+    return
+  }
+  row.error = false
+  savingToBook.value = row.localId
+  message.value = ''
+  try {
+    await createAddressBookContact({
+      name: String(row.name || '').trim(),
+      email,
+      role: String(row.role || '').trim(),
+      phone: String(row.phone || '').trim(),
+      enabled: row.enabled !== false,
+    })
+    message.value = `已将【${row.name || email}】保存至全局负责人列表。`
+    isError.value = false
+  } catch (error) {
+    const errorMsg = readError(error, '保存至负责人列表失败。')
+    message.value = errorMsg
+    isError.value = true
+  } finally {
+    savingToBook.value = null
   }
 }
 

@@ -1,25 +1,27 @@
 <template>
   <div class="flex flex-col gap-4">
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <div class="card p-4">
-        <p class="text-xs text-[color:var(--color-muted)]">系统 / 域</p>
-        <p class="mt-1.5 truncate text-sm font-semibold text-[color:var(--color-ink)]">{{ report?.system_name || '—' }}</p>
-        <p class="mt-0.5 text-xs text-[color:var(--color-faint)]">{{ report?.domain || '—' }} 域</p>
+      <div class="card card-hover p-4.5">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">系统 / 域</p>
+        <p class="mt-1.5 truncate text-base font-bold text-slate-900">{{ report?.system_name || '—' }}</p>
+        <p class="mt-0.5 text-xs text-slate-500">{{ report?.domain || '—' }} 域业务系统</p>
       </div>
-      <div class="card p-4">
-        <p class="text-xs text-[color:var(--color-muted)]">通过情况</p>
-        <p class="num mt-1.5 text-2xl font-semibold text-[color:var(--color-ink)]">{{ summary.passed ?? 0 }}/{{ summary.total ?? checks.length }}</p>
-        <p class="mt-0.5 text-xs text-[color:var(--color-bad)]">未通过 {{ summary.failed ?? 0 }} 项</p>
+      <div class="card card-hover p-4.5">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">检查项结论</p>
+        <p class="num mt-1.5 text-2xl font-bold text-slate-900">{{ summary.passed ?? 0 }} <span class="text-base font-normal text-slate-400">/ {{ summary.total ?? checks.length }} 通过</span></p>
+        <p class="mt-0.5 text-xs font-medium" :class="summary.failed ? 'text-rose-400' : 'text-emerald-600'">
+          {{ summary.failed ? `未通过 ${summary.failed} 项（待整改）` : '全部检查项均已通过' }}
+        </p>
       </div>
-      <div class="card p-4">
-        <p class="text-xs text-[color:var(--color-muted)]">平均分</p>
-        <p class="num mt-1.5 text-2xl font-semibold text-[color:var(--color-ink)]">{{ formatScore(summary.average_score) }}</p>
-        <p class="mt-0.5 text-xs text-[color:var(--color-faint)]">阈值 {{ summary.threshold ?? 80 }} 分</p>
+      <div class="card card-hover p-4.5">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">本轮平均分</p>
+        <p class="num mt-1.5 text-2xl font-bold text-slate-900">{{ formatScore(summary.average_score) }} <span class="text-sm font-normal text-slate-400">分</span></p>
+        <p class="mt-0.5 text-xs text-slate-500">合格阈值 {{ summary.threshold ?? 80 }} 分</p>
       </div>
-      <div class="card p-4">
-        <p class="text-xs text-[color:var(--color-muted)]">材料覆盖</p>
-        <p class="num mt-1.5 text-2xl font-semibold text-[color:var(--color-ink)]">{{ formatPercent(summary.coverage_rate) }}</p>
-        <p class="mt-0.5 text-xs text-[color:var(--color-faint)]">{{ summary.coverage_found ?? 0 }}/{{ summary.coverage_total ?? 0 }} 项材料</p>
+      <div class="card card-hover p-4.5">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">材料覆盖率</p>
+        <p class="num mt-1.5 text-2xl font-bold text-slate-900">{{ formatPercent(summary.coverage_rate) }}</p>
+        <p class="mt-0.5 text-xs text-slate-500">已具备 {{ summary.coverage_found ?? 0 }} / {{ summary.coverage_total ?? 0 }} 项材料</p>
       </div>
     </div>
 
@@ -113,6 +115,7 @@ const filters = [
   { label: '全部', value: 'all' },
   { label: '通过', value: 'pass' },
   { label: '未通过', value: 'fail' },
+  { label: '预警项', value: 'warning' },
 ]
 const filter = ref('all')
 const sort = ref('default')
@@ -125,6 +128,7 @@ const visible = computed(() => {
     const pass = item.pass ?? item.passed
     if (filter.value === 'pass') return pass === true
     if (filter.value === 'fail') return pass !== true
+    if (filter.value === 'warning') return item.score_level === 'warning'
     return true
   })
   const scored = list.map((item, index) => ({ item, index }))

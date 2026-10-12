@@ -46,10 +46,10 @@
         <!-- 审核结论胶囊 -->
         <span
           v-if="run"
-          class="badge h-7 px-3 text-sm"
+          class="badge h-7.5 px-3 text-xs font-semibold shadow-2xs"
           :class="sealStatus === 'passed'
-            ? 'bg-[color:var(--color-ok-soft)] text-[color:var(--color-ok)]'
-            : 'bg-[color:var(--color-bad-soft)] text-[color:var(--color-bad)]'"
+            ? 'border border-emerald-300/80 bg-emerald-50/90 text-emerald-700'
+            : 'border border-rose-300/80 bg-rose-50/90 text-rose-700'"
         >
           <component :is="sealStatus === 'passed' ? CircleCheck : TriangleAlert" :size="14" :stroke-width="2.4" />
           {{ sealStatus === 'passed' ? '审核通过' : '审核未通过' }}
@@ -57,23 +57,25 @@
       </div>
 
       <!-- 本轮指标与操作按钮同一行 -->
-      <div v-if="run" class="flex flex-wrap items-center gap-x-6 gap-y-4 border-t border-[color:var(--color-hair)] pt-4">
-        <dl class="flex flex-wrap items-center gap-x-6 gap-y-3">
+      <div v-if="run" class="flex flex-wrap items-center gap-x-6 gap-y-4 border-t border-slate-200/70 pt-4">
+        <dl class="flex flex-wrap items-center gap-x-8 gap-y-3">
           <div>
-            <dt class="text-xs text-[color:var(--color-muted)]">本轮均分</dt>
-            <dd class="num mt-1 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ formatScore(run.average_score) }}</dd>
+            <dt class="text-xs text-slate-400 font-medium">本轮均分</dt>
+            <dd class="num mt-1 text-2xl font-bold leading-none text-slate-900">{{ formatScore(run.average_score) }} <span class="text-xs font-normal text-slate-400">分</span></dd>
           </div>
           <div>
-            <dt class="text-xs text-[color:var(--color-muted)]">通过 / 未通过</dt>
-            <dd class="num mt-1 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ run.passed ?? 0 }} / {{ run.failed ?? 0 }}</dd>
+            <dt class="text-xs text-slate-400 font-medium">通过 / 未通过</dt>
+            <dd class="num mt-1 text-xl font-bold leading-none text-slate-900">
+              <span class="text-emerald-700">{{ run.passed ?? 0 }}</span> <span class="text-slate-300">/</span> <span class="text-rose-700">{{ run.failed ?? 0 }}</span>
+            </dd>
           </div>
           <div>
-            <dt class="text-xs text-[color:var(--color-muted)]">材料覆盖</dt>
-            <dd class="num mt-1 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ formatPercent(run.coverage_rate) }}</dd>
+            <dt class="text-xs text-slate-400 font-medium">材料覆盖</dt>
+            <dd class="num mt-1 text-xl font-bold leading-none text-slate-900">{{ formatPercent(run.coverage_rate) }}</dd>
           </div>
           <div>
-            <dt class="text-xs text-[color:var(--color-muted)]">审核类型</dt>
-            <dd class="mt-1 text-xl font-semibold leading-none text-[color:var(--color-ink)]">{{ reviewTypeText(run.review_type) }}</dd>
+            <dt class="text-xs text-slate-400 font-medium">审核类型</dt>
+            <dd class="mt-1 text-sm font-semibold leading-none text-slate-700">{{ reviewTypeText(run.review_type) }}</dd>
           </div>
         </dl>
 

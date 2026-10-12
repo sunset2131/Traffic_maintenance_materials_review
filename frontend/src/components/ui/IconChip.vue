@@ -1,5 +1,5 @@
 <template>
-  <span :class="['chip', sizeClass, toneClass(tone)]">
+  <span :class="['chip shadow-2xs', sizeClass, toneClass(tone)]">
     <component :is="icon" v-if="icon" :size="iconSize" :stroke-width="2" />
     <slot v-else />
   </span>

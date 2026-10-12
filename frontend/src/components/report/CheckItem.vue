@@ -88,7 +88,7 @@
     <Teleport to="body">
       <div
         v-if="reasonVisible"
-        class="pointer-events-none fixed z-[90] max-w-[520px] rounded-[var(--radius-card)] border border-[color:var(--color-hair)] bg-white px-3.5 py-3 text-sm leading-6 text-[color:var(--color-ink-soft)] shadow-[var(--shadow-pop)]"
+        class="pointer-events-none fixed z-[90] max-w-[520px] rounded-xl border border-slate-200/90 bg-white/95 backdrop-blur-md px-4 py-3 text-sm leading-relaxed text-slate-700 shadow-[var(--shadow-pop)]"
         :style="reasonStyle"
       >
         {{ item.reason }}

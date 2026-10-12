@@ -6,16 +6,16 @@
       <ChevronDown :size="13" :class="open && 'rotate-180'" class="transition-transform" />
     </button>
 
-    <div v-if="open" class="absolute right-0 z-30 mt-1 w-44 overflow-hidden rounded-[var(--radius-ctl)] border border-[color:var(--color-hair)] bg-white p-1 shadow-[var(--shadow-pop)]" role="menu">
-      <button type="button" role="menuitem" class="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-sm text-[color:var(--color-ink-soft)] transition-colors hover:bg-[#f4f5f7] disabled:text-[color:var(--color-faint)]" :disabled="downloading.pdf" @click="choose('pdf')">
-        <LoaderCircle v-if="downloading.pdf" :size="14" class="animate-spin" />
-        <FileText v-else :size="14" />
-        {{ downloading.pdf ? 'PDF 生成中…' : '下载 PDF' }}
+    <div v-if="open" class="glass-panel absolute right-0 z-30 mt-1.5 w-44 overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 p-1 shadow-[var(--shadow-pop)]" role="menu">
+      <button type="button" role="menuitem" class="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100/80 disabled:text-slate-400" :disabled="downloading.pdf" @click="choose('pdf')">
+        <LoaderCircle v-if="downloading.pdf" :size="14" class="animate-spin text-blue-600" />
+        <FileText v-else :size="14" class="text-rose-500" />
+        {{ downloading.pdf ? 'PDF 生成中…' : '导出 PDF 报告' }}
       </button>
-      <button type="button" role="menuitem" class="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-sm text-[color:var(--color-ink-soft)] transition-colors hover:bg-[#f4f5f7] disabled:text-[color:var(--color-faint)]" :disabled="downloading.xlsx" @click="choose('xlsx')">
-        <LoaderCircle v-if="downloading.xlsx" :size="14" class="animate-spin" />
-        <FileSpreadsheet v-else :size="14" />
-        {{ downloading.xlsx ? 'XLSX 生成中…' : '下载 XLSX' }}
+      <button type="button" role="menuitem" class="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100/80 disabled:text-slate-400" :disabled="downloading.xlsx" @click="choose('xlsx')">
+        <LoaderCircle v-if="downloading.xlsx" :size="14" class="animate-spin text-blue-600" />
+        <FileSpreadsheet v-else :size="14" class="text-emerald-600" />
+        {{ downloading.xlsx ? 'XLSX 生成中…' : '导出 XLSX 报告' }}
       </button>
     </div>
   </div>

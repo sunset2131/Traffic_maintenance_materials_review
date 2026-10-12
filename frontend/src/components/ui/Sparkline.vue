@@ -32,12 +32,15 @@
       :aria-label="`${point.label}，${point.date ? point.date + '，' : ''}${point.display}`"
     >
       <span
-        class="pointer-events-none absolute bottom-full z-10 mb-2 hidden w-max max-w-[220px] rounded-md bg-[color:var(--color-ink)] px-2.5 py-1.5 text-left text-[0.68rem] leading-tight text-white shadow-lg group-hover:block group-focus-visible:block"
+        class="pointer-events-none absolute bottom-full z-20 mb-2.5 hidden w-max max-w-[200px] rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 text-left text-[0.72rem] leading-snug text-slate-800 shadow-[0_10px_25px_-4px_rgba(15,23,42,0.1),0_4px_8px_-2px_rgba(15,23,42,0.05)] backdrop-blur-md group-hover:block group-focus-visible:block"
         :class="tooltipClass(index)"
       >
-        <span class="block truncate font-semibold">{{ point.label }}</span>
-        <span class="mt-0.5 block text-white/60">{{ point.date }}</span>
-        <span class="mt-0.5 block font-semibold">{{ point.display }}</span>
+        <span class="block truncate font-semibold text-slate-900">{{ point.label }}</span>
+        <span v-if="point.date" class="mt-0.5 block text-[0.65rem] text-slate-400">{{ point.date }}</span>
+        <span class="mt-1 flex items-center justify-between gap-3 border-t border-slate-100 pt-1 font-semibold text-blue-600">
+          <span class="text-slate-500 font-normal">平均分</span>
+          <span class="num font-bold">{{ point.display }}</span>
+        </span>
       </span>
     </button>
   </div>

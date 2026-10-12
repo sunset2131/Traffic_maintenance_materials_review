@@ -3,78 +3,88 @@
     <Transition name="drawer">
       <div
         v-if="open"
-        class="fixed inset-0 z-[75] flex justify-end bg-[#171a1f]/40"
+        class="fixed inset-0 z-[75] flex justify-end bg-slate-900/25 backdrop-blur-xs"
         @click.self="close"
         @keydown.esc="close"
       >
         <section
           ref="sheet"
-          class="drawer-sheet flex h-full w-full max-w-[1160px] flex-col bg-[color:var(--color-card)] shadow-2xl"
+          class="drawer-sheet flex h-full w-full max-w-[1160px] flex-col bg-white shadow-2xl"
           role="dialog"
           aria-modal="true"
           :aria-label="`${item?.item_name || '检查项'}源文件`"
           tabindex="-1"
           @keydown.esc="close"
         >
-          <header class="flex items-start justify-between gap-4 border-b border-[color:var(--color-hair)] px-5 py-4">
+          <header class="flex items-start justify-between gap-4 border-b border-slate-200/70 bg-slate-50/60 px-5 py-4">
             <div class="min-w-0">
-              <p class="text-xs font-semibold text-[color:var(--color-muted)]">源文件</p>
-              <h2 class="mt-1 break-words text-lg font-semibold text-[color:var(--color-ink)]">{{ item?.item_name || '未命名检查项' }}</h2>
-              <p class="mt-1 text-sm text-[color:var(--color-muted)]">{{ item?.reason || '暂无审核说明。' }}</p>
+              <p class="text-xs font-semibold text-blue-600">源文件证据追溯</p>
+              <h2 class="mt-1 break-words text-lg font-bold text-slate-900">{{ item?.item_name || '未命名检查项' }}</h2>
+              <p class="mt-1 text-xs text-slate-500 leading-normal">{{ item?.reason || '暂无审核说明。' }}</p>
             </div>
-            <button type="button" class="btn btn-soft h-9 w-9 shrink-0 p-0" aria-label="关闭" @click="close"><X :size="18" /></button>
+            <button type="button" class="btn btn-soft h-8.5 w-8.5 shrink-0 p-0 text-slate-400 hover:text-slate-600" aria-label="关闭" @click="close"><X :size="18" /></button>
           </header>
 
-          <div class="grid min-h-0 flex-1 lg:grid-cols-[minmax(320px,0.9fr)_minmax(0,1.4fr)]">
-            <div class="min-h-0 overflow-y-auto border-[color:var(--color-hair)] p-5 lg:border-r">
-              <h3 class="text-xs font-semibold text-[color:var(--color-muted)]">证据与原文</h3>
+          <div class="grid min-h-0 flex-1 lg:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.35fr)]">
+            <div class="min-h-0 overflow-y-auto border-slate-200/70 p-5 lg:border-r">
+              <h3 class="text-xs font-semibold text-slate-400 uppercase tracking-wider">证据与原句提取</h3>
               <div v-if="loading" class="mt-4 space-y-2">
-                <div v-for="n in 3" :key="n" class="loading-pulse h-16 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
+                <div v-for="n in 3" :key="n" class="loading-pulse h-16 rounded-[var(--radius-ctl)]" />
               </div>
-              <p v-else-if="error" class="mt-3 rounded-[var(--radius-ctl)] bg-[color:var(--color-bad-soft)] p-3 text-sm text-[color:var(--color-bad)]">{{ error }}</p>
-              <p v-else-if="!rows.length" class="mt-3 text-sm text-[color:var(--color-muted)]">该检查项没有保存字段与原文。</p>
+              <p v-else-if="error" class="mt-3 rounded-[var(--radius-ctl)] bg-rose-50/80 p-3 text-sm text-rose-700">{{ error }}</p>
+              <p v-else-if="!rows.length" class="mt-3 text-sm text-slate-400">该检查项没有保存字段与原文。</p>
               <div v-else class="mt-3 flex flex-col gap-3">
-                <article v-for="row in rows" :key="row.id" class="rounded-[var(--radius-ctl)] border border-[color:var(--color-hair)] p-3">
+                <article v-for="row in rows" :key="row.id" class="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs">
                   <div class="flex items-start justify-between gap-2">
-                    <h4 class="break-words text-sm font-semibold text-[color:var(--color-ink)]">{{ row.field_name }}</h4>
-                    <span class="shrink-0 text-xs text-[color:var(--color-muted)]">{{ evidenceStatusText(row.status) }}</span>
+                    <h4 class="break-words text-sm font-semibold text-slate-900">{{ row.field_name }}</h4>
+                    <span class="shrink-0 text-xs font-medium text-slate-400">{{ evidenceStatusText(row.status) }}</span>
                   </div>
-                  <p v-if="row.value" class="mt-1.5 break-words text-xs leading-5 text-[color:var(--color-ink-soft)]">
-                    <strong class="font-semibold">字段值：</strong>{{ row.value }}
+                  <p v-if="row.value" class="mt-1.5 break-words text-xs leading-5 text-slate-700">
+                    <strong class="font-semibold text-slate-900">字段值：</strong>{{ row.value }}
                   </p>
-                  <p class="mt-1 break-words text-xs leading-5 text-[color:var(--color-muted)]">
-                    <strong class="font-semibold text-[color:var(--color-ink-soft)]">来源：</strong>{{ row.source_file_name || '未记录来源文件' }}
+                  <p class="mt-1 break-words text-xs leading-5 text-slate-500">
+                    <strong class="font-semibold text-slate-700">来源：</strong>{{ row.source_file_name || '未记录来源文件' }}
                   </p>
-                  <div class="mt-2 rounded-[var(--radius-ctl)] border-l-2 border-[color:var(--color-primary)] bg-[#f8f9fb] px-3 py-2">
-                    <p class="text-[0.62rem] font-semibold text-[color:var(--color-faint)]">原内容</p>
-                    <blockquote class="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-[color:var(--color-ink-soft)]">{{ row.evidence }}</blockquote>
+                  <div class="mt-2.5 rounded-lg border-l-2 border-blue-500 bg-slate-50/80 px-3 py-2">
+                    <div class="flex items-center justify-between">
+                      <p class="text-[0.62rem] font-semibold text-slate-400">原文摘录</p>
+                      <button
+                        v-if="row.evidence"
+                        type="button"
+                        class="text-[0.65rem] text-blue-600 hover:text-blue-800"
+                        @click="copyText(row.evidence, row.id)"
+                      >
+                        {{ copiedId === row.id ? '已复制' : '复制原文' }}
+                      </button>
+                    </div>
+                    <blockquote class="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-700">{{ row.evidence }}</blockquote>
                   </div>
                   <button
                     v-if="row.status === 'ready'"
                     type="button"
-                    class="btn btn-soft mt-2 h-8 px-3 text-xs"
+                    class="btn btn-soft mt-2.5 h-7.5 px-3 text-xs"
                     :disabled="previewLoading"
                     @click="loadPreview(row)"
                   >
-                    {{ activeId === row.id && previewLoading ? '加载中…' : '查看源文件' }}
+                    {{ activeId === row.id && previewLoading ? '加载中…' : '在源文件中定位' }}
                   </button>
                 </article>
               </div>
-              <p v-if="previewError" class="mt-3 rounded-[var(--radius-ctl)] bg-[color:var(--color-warn-soft)] p-3 text-sm leading-5 text-[color:var(--color-warn)]">{{ previewError }}</p>
+              <p v-if="previewError" class="mt-3 rounded-[var(--radius-ctl)] bg-amber-50/80 p-3 text-xs leading-5 text-amber-800 border border-amber-200/60">{{ previewError }}</p>
             </div>
 
-            <div class="flex min-h-0 flex-col bg-[#eef0f3]">
-              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[color:var(--color-hair)] bg-white px-3 py-2">
-                <p class="min-w-0 break-words text-xs font-semibold text-[color:var(--color-ink-soft)]">{{ activeSource || '源文件预览' }}</p>
-                <div v-if="matches.length > 1" class="flex items-center gap-2">
+            <div class="flex min-h-0 flex-col bg-slate-100/70">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 bg-white/80 px-4 py-2.5 backdrop-blur-xs">
+                <p class="min-w-0 break-words text-xs font-semibold text-slate-700">{{ activeSource || '源文件版式预览' }}</p>
+                <div v-if="matches.length > 1" class="flex items-center gap-1.5">
                   <button type="button" class="btn btn-soft h-7 px-2 text-xs" :disabled="activeMatch <= 0" @click="activeMatch -= 1">上一处</button>
-                  <span class="num text-xs text-[color:var(--color-muted)]">{{ activeMatch + 1 }}/{{ matches.length }}</span>
+                  <span class="num text-xs text-slate-500 px-1">{{ activeMatch + 1 }}/{{ matches.length }}</span>
                   <button type="button" class="btn btn-soft h-7 px-2 text-xs" :disabled="activeMatch >= matches.length - 1" @click="activeMatch += 1">下一处</button>
                 </div>
               </div>
               <iframe v-if="previewUrl" class="min-h-0 flex-1 bg-white" :src="frameUrl" title="带证据高亮的源文件预览" />
-              <div v-else class="flex min-h-64 flex-1 items-center justify-center p-6 text-center text-sm text-[color:var(--color-muted)]">
-                {{ previewLoading ? '正在生成带高亮的源文件预览…' : '选择左侧可预览的证据后查看源文件。' }}
+              <div v-else class="flex min-h-64 flex-1 items-center justify-center p-6 text-center text-sm text-slate-400">
+                {{ previewLoading ? '正在生成带高亮的源文件预览…' : '选择左侧具备版式的证据，即可在此交互预览与高亮定位。' }}
               </div>
             </div>
           </div>
@@ -108,7 +118,16 @@ const matches = ref([])
 const activeMatch = ref(0)
 const activeId = ref(null)
 const activeSource = ref('')
+const copiedId = ref(null)
 let version = 0
+
+function copyText(text, id) {
+  if (!text) return
+  navigator.clipboard.writeText(text).then(() => {
+    copiedId.value = id
+    setTimeout(() => { copiedId.value = null }, 2000)
+  })
+}
 
 const frameUrl = computed(() => {
   if (!previewUrl.value) return ''

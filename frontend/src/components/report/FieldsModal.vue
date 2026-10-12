@@ -1,18 +1,21 @@
 <template>
-  <AppModal :model-value="open" width="md" title="证据" :subtitle="subtitle" @update:model-value="close">
-    <div v-if="!entries.length" class="rounded-[var(--radius-ctl)] bg-[#f8f9fb] px-4 py-10 text-center text-sm text-[color:var(--color-muted)]">
-      该检查项没有提取到字段。
+  <AppModal :model-value="open" width="md" title="检查项证据与提取字段" :subtitle="subtitle" @update:model-value="close">
+    <div v-if="!entries.length" class="rounded-[var(--radius-ctl)] bg-slate-50/70 px-4 py-10 text-center text-sm text-slate-400">
+      该检查项没有提取到明确字段。
     </div>
-    <ul v-else class="divide-hair overflow-hidden rounded-[var(--radius-ctl)] border border-[color:var(--color-hair)]">
-      <li v-for="field in entries" :key="field.name" class="px-3.5 py-3">
+    <ul v-else class="overflow-hidden rounded-xl border border-slate-200/80 bg-white/70 divide-y divide-slate-100">
+      <li v-for="field in entries" :key="field.name" class="px-4 py-3 hover:bg-slate-50/50 transition-colors">
         <div class="flex items-center justify-between gap-3">
-          <span class="min-w-0 break-words text-sm font-semibold text-[color:var(--color-ink-soft)]">{{ field.name }}</span>
-          <span class="shrink-0 text-xs font-semibold" :class="field.found ? 'text-[color:var(--color-ok)]' : 'text-[color:var(--color-bad)]'">
-            {{ field.found ? '已发现' : '未发现' }}
+          <span class="min-w-0 break-words text-sm font-semibold text-slate-800">{{ field.name }}</span>
+          <span
+            class="shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full"
+            :class="field.found ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60' : 'bg-rose-50 text-rose-700 border border-rose-200/60'"
+          >
+            {{ field.found ? '已命中' : '缺失' }}
           </span>
         </div>
-        <p v-if="field.found" class="mt-1 break-words text-xs leading-5 text-[color:var(--color-muted)]">
-          <span class="font-medium text-[color:var(--color-ink-soft)]">值：</span>{{ field.value }}
+        <p v-if="field.found" class="mt-1 break-words text-xs leading-5 text-slate-500">
+          <span class="font-medium text-slate-700">提取值：</span>{{ field.value }}
         </p>
       </li>
     </ul>

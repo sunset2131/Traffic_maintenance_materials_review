@@ -1,7 +1,7 @@
 <template>
-  <span :class="['badge', toneClass(tone)]">
+  <span :class="['badge inline-flex items-center gap-1.5', fixed ? 'w-[4.85rem] justify-center px-0' : '', toneClass(tone)]">
     <component :is="icon" v-if="icon" :size="12" :stroke-width="2.4" :class="spin && 'animate-spin'" />
-    {{ text }}
+    <span>{{ text }}</span>
   </span>
 </template>
 
@@ -14,6 +14,7 @@ const props = defineProps({
   status: { type: String, default: '' },
   kind: { type: String, default: '' }, // level | priority
   value: { type: String, default: '' },
+  fixed: { type: Boolean, default: false },
 })
 
 const meta = computed(() => {

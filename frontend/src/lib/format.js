@@ -72,13 +72,13 @@ const METHODS = {
 
 // tone -> 文字/背景类名
 export const TONES = {
-  ok: 'text-[color:var(--color-ok)] bg-[color:var(--color-ok-soft)]',
-  bad: 'text-[color:var(--color-bad)] bg-[color:var(--color-bad-soft)]',
-  warn: 'text-[color:var(--color-warn)] bg-[color:var(--color-warn-soft)]',
-  info: 'text-[color:var(--color-info)] bg-[color:var(--color-info-soft)]',
-  primary: 'text-[color:var(--color-primary)] bg-[color:var(--color-primary-soft)]',
-  violet: 'text-[color:var(--color-violet)] bg-[color:var(--color-violet-soft)]',
-  neutral: 'text-[color:var(--color-muted)] bg-[#f1f3f6]',
+  ok: 'text-emerald-600 bg-emerald-50/80 border border-emerald-200/60',
+  bad: 'text-rose-500 bg-rose-50/60 border border-rose-200/50',
+  warn: 'text-amber-600 bg-amber-50/80 border border-amber-200/60',
+  info: 'text-sky-600 bg-sky-50/80 border border-sky-200/60',
+  primary: 'text-blue-600 bg-blue-50/80 border border-blue-200/60',
+  violet: 'text-purple-600 bg-purple-50/80 border border-purple-200/60',
+  neutral: 'text-slate-500 bg-slate-50/90 border border-slate-200/60',
 }
 
 export function toneClass(tone) {

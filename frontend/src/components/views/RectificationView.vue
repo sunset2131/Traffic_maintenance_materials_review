@@ -1,59 +1,104 @@
 <template>
   <div class="flex flex-col gap-4">
     <div class="card flex flex-wrap items-center justify-between gap-3 p-4">
-      <div>
-        <h2 class="label">整改清单</h2>
-        <p class="mt-0.5 text-xs text-[color:var(--color-muted)]">按优先级汇总本轮未通过的检查项</p>
+      <div class="flex items-center gap-3">
+        <div>
+          <h2 class="label text-slate-800">整改清单</h2>
+          <p class="mt-0.5 text-xs text-slate-500">按优先级汇总本轮未通过的检查项及整改建议</p>
+        </div>
+        <span class="badge border border-slate-200/60 bg-slate-100/90 text-slate-600">{{ filteredItems.length }} / {{ items.length }} 项</span>
       </div>
-      <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ items.length }} 项</span>
+
+      <div class="flex flex-wrap items-center gap-2.5">
+        <!-- 优先级筛选 -->
+        <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
+          <button
+            v-for="opt in priorityOptions"
+            :key="opt.value"
+            type="button"
+            class="h-7.5 px-3 text-xs font-medium transition-colors rounded-[8px]"
+            :class="priorityFilter === opt.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
+            @click="priorityFilter = opt.value"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+
+        <!-- 复制整改清单按钮 -->
+        <button
+          v-if="items.length"
+          type="button"
+          class="btn h-8 px-3 text-xs text-slate-700"
+          :disabled="copied"
+          @click="copyRectificationList"
+        >
+          <component :is="copied ? Check : Copy" :size="13" :class="copied ? 'text-emerald-600' : 'text-slate-500'" />
+          {{ copied ? '已复制清单' : '一键复制整改意见' }}
+        </button>
+      </div>
     </div>
 
-    <p v-if="!report" class="card p-10 text-center text-sm text-[color:var(--color-muted)]">选择审核历史后查看整改项。</p>
-    <p v-else-if="!items.length" class="card p-10 text-center text-sm text-[color:var(--color-ok)]">本轮报告没有整改项。</p>
+    <p v-if="!report" class="card p-10 text-center text-sm text-slate-400">选择审核历史后查看整改项。</p>
+    <div v-else-if="!items.length" class="card p-12 text-center">
+      <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
+        <Check :size="24" stroke-width="2.5" />
+      </div>
+      <p class="mt-3 text-sm font-semibold text-slate-800">本轮报告全部检查项通过！</p>
+      <p class="mt-1 text-xs text-slate-400">无可整改项，系统质量状态优良。</p>
+    </div>
+
+    <div v-else-if="!filteredItems.length" class="card p-10 text-center text-sm text-slate-400">
+      当前优先级筛选下没有整改项。
+    </div>
 
     <div v-else class="flex flex-col gap-4">
-      <AppCard v-for="item in items" :key="item.item_name" body-class="p-5">
+      <AppCard v-for="item in filteredItems" :key="item.item_name" body-class="p-5">
         <div class="flex flex-wrap items-start justify-between gap-3">
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
-              <h3 class="text-base font-semibold text-[color:var(--color-ink)]">{{ item.item_name || '未命名检查项' }}</h3>
+              <h3 class="text-base font-semibold text-slate-900">{{ item.item_name || '未命名检查项' }}</h3>
               <StatusBadge kind="priority" :value="item.priority" />
             </div>
-            <p class="mt-2 text-sm leading-6 text-[color:var(--color-muted)]">{{ item.reason || '暂无审核说明。' }}</p>
+            <p class="mt-2 text-sm leading-6 text-slate-600">{{ item.reason || '暂无审核说明。' }}</p>
           </div>
-          <div class="shrink-0 rounded-[var(--radius-ctl)] bg-[#f8f9fb] px-4 py-2 text-center">
-            <p class="text-[0.62rem] text-[color:var(--color-faint)]">评分</p>
-            <p class="num text-xl font-semibold text-[color:var(--color-ink)]">{{ formatScore(item.score) }}</p>
+          <div class="shrink-0 rounded-[var(--radius-ctl)] border border-slate-200/60 bg-slate-50/70 px-4 py-2 text-center">
+            <p class="text-[0.62rem] text-slate-400">评分</p>
+            <p class="num text-xl font-bold text-slate-900">{{ formatScore(item.score) }}</p>
           </div>
         </div>
 
         <div class="mt-4 grid gap-4 lg:grid-cols-3">
-          <div>
-            <h4 class="text-xs font-semibold text-[color:var(--color-muted)]">缺失字段</h4>
-            <div v-if="item.missing_fields?.length" class="mt-2 flex flex-wrap gap-2">
-              <span v-for="field in item.missing_fields" :key="field" class="rounded-full bg-[color:var(--color-bad-soft)] px-2.5 py-1 text-xs font-medium text-[color:var(--color-bad)]">{{ field }}</span>
+          <!-- 缺失字段 -->
+          <div class="rounded-xl border border-slate-100 bg-slate-50/50 p-3.5">
+            <h4 class="text-xs font-semibold text-slate-500">缺失字段</h4>
+            <div v-if="item.missing_fields?.length" class="mt-2 flex flex-wrap gap-1.5">
+              <span v-for="field in item.missing_fields" :key="field" class="rounded-full border border-rose-200 bg-rose-50/80 px-2.5 py-0.5 text-xs font-medium text-rose-700">{{ field }}</span>
             </div>
-            <p v-else class="mt-2 text-sm text-[color:var(--color-muted)]">无缺失字段。</p>
+            <p v-else class="mt-2 text-xs text-slate-400">无缺失字段。</p>
           </div>
-          <div>
-            <h4 class="text-xs font-semibold text-[color:var(--color-muted)]">整改建议</h4>
-            <ol v-if="item.suggestions?.length" class="mt-2 space-y-2">
-              <li v-for="(s, i) in item.suggestions" :key="i" class="flex gap-2 rounded-[var(--radius-ctl)] bg-[color:var(--color-primary-soft)] px-3 py-2 text-sm leading-6 text-[color:var(--color-primary-dark)]">
-                <span class="shrink-0 font-semibold">{{ i + 1 }}</span>
+
+          <!-- 整改建议 -->
+          <div class="rounded-xl border border-blue-100/60 bg-blue-50/30 p-3.5">
+            <h4 class="text-xs font-semibold text-blue-900">整改建议</h4>
+            <ol v-if="item.suggestions?.length" class="mt-2 space-y-1.5">
+              <li v-for="(s, i) in item.suggestions" :key="i" class="flex gap-2 rounded-lg bg-blue-50/80 px-2.5 py-1.5 text-xs leading-5 text-blue-900">
+                <span class="shrink-0 font-semibold">{{ i + 1 }}.</span>
                 <span class="min-w-0 break-words">{{ s }}</span>
               </li>
             </ol>
-            <p v-else class="mt-2 text-sm text-[color:var(--color-muted)]">无整改建议。</p>
+            <p v-else class="mt-2 text-xs text-slate-400">无整改建议。</p>
           </div>
-          <div>
-            <h4 class="text-xs font-semibold text-[color:var(--color-muted)]">扣分原因</h4>
-            <ol v-if="item.deductions?.length" class="mt-2 space-y-2">
-              <li v-for="(d, i) in item.deductions" :key="i" class="flex gap-2 rounded-[var(--radius-ctl)] bg-[color:var(--color-warn-soft)] px-3 py-2 text-sm leading-6 text-[color:var(--color-warn)]">
-                <span class="shrink-0 font-semibold">{{ i + 1 }}</span>
+
+          <!-- 扣分原因 -->
+          <div class="rounded-xl border border-amber-100/60 bg-amber-50/30 p-3.5">
+            <h4 class="text-xs font-semibold text-amber-900">扣分原因</h4>
+            <ol v-if="item.deductions?.length" class="mt-2 space-y-1.5">
+              <li v-for="(d, i) in item.deductions" :key="i" class="flex gap-2 rounded-lg bg-amber-50/80 px-2.5 py-1.5 text-xs leading-5 text-amber-900">
+                <span class="shrink-0 font-semibold">•</span>
                 <span class="min-w-0 break-words">{{ d.reason || '未给出原因' }}</span>
               </li>
             </ol>
-            <p v-else class="mt-2 text-sm text-[color:var(--color-muted)]">无扣分项。</p>
+            <p v-else class="mt-2 text-xs text-slate-400">无扣分项。</p>
           </div>
         </div>
       </AppCard>
@@ -62,7 +107,8 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { Check, Copy } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import { dedupeTextList, ensureArray, formatScore } from '../../lib/format'
@@ -71,11 +117,26 @@ const props = defineProps({
   report: { type: Object, default: null },
 })
 
+const priorityFilter = ref('all')
+const priorityOptions = [
+  { label: '全部', value: 'all' },
+  { label: '高优先级', value: 'high' },
+  { label: '中优先级', value: 'medium' },
+  { label: '低优先级', value: 'low' },
+]
+
+const copied = ref(false)
+
 const items = computed(() => {
   const report = props.report
   if (!report) return []
   if (Array.isArray(report.rectification_items)) return report.rectification_items
   return buildItems(report.check_results || [])
+})
+
+const filteredItems = computed(() => {
+  if (priorityFilter.value === 'all') return items.value
+  return items.value.filter((item) => item.priority === priorityFilter.value)
 })
 
 function buildItems(checkResults) {
@@ -116,5 +177,22 @@ function sortItems(a, b) {
 function toOptionalScore(value) {
   if (value === undefined || value === null || Number.isNaN(Number(value))) return null
   return Number(value)
+}
+
+async function copyRectificationList() {
+  if (!items.value.length || copied.value) return
+  const lines = items.value.map((item, idx) => {
+    const fields = item.missing_fields?.length ? `（缺失字段: ${item.missing_fields.join(', ')}）` : ''
+    const suggestions = item.suggestions?.length ? `整改建议: ${item.suggestions.join('；')}` : ''
+    return `${idx + 1}. 【${item.item_name}】 当前得分 ${formatScore(item.score)} 分 ${fields}\n   ${suggestions}`
+  })
+  const text = `【交维审核整改清单 - 共 ${items.value.length} 项】\n\n` + lines.join('\n\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    copied.value = true
+    setTimeout(() => { copied.value = false }, 2500)
+  } catch (err) {
+    console.warn('Clipboard write failed', err)
+  }
 }
 </script>

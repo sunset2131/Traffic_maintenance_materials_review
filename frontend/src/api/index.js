@@ -129,6 +129,41 @@ export function retryMilestoneSummary(runId) {
   return api.post(`/review-runs/${runId}/milestone-summary/retry`).then((response) => response.data)
 }
 
+// 可复用负责人列表 (Address Book Contacts)
+export function fetchAddressBookContacts(params = {}) {
+  return api.get('/address-book/contacts', { params }).then((response) => response.data)
+}
+
+export function fetchAddressBookContact(contactId) {
+  return api.get(`/address-book/contacts/${contactId}`).then((response) => response.data)
+}
+
+export function createAddressBookContact(payload) {
+  const data = {
+    name: payload.name || '',
+    email: payload.email || '',
+    role: payload.role || '',
+    phone: payload.phone || '',
+    enabled: payload.enabled !== false,
+  }
+  return api.post('/address-book/contacts', data).then((response) => response.data)
+}
+
+export function updateAddressBookContact(contactId, payload) {
+  const data = {
+    name: payload.name || '',
+    email: payload.email || '',
+    role: payload.role || '',
+    phone: payload.phone || '',
+    enabled: payload.enabled !== false,
+  }
+  return api.put(`/address-book/contacts/${contactId}`, data).then((response) => response.data)
+}
+
+export function deleteAddressBookContact(contactId) {
+  return api.delete(`/address-book/contacts/${contactId}`).then((response) => response.data)
+}
+
 export function downloadReviewRunPdf(runId) {
   return downloadReviewRunFile(runId, 'pdf')
 }

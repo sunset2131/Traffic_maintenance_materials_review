@@ -7,10 +7,10 @@
       </div>
       <ul v-else class="divide-hair">
         <li v-for="task in activeTasks" :key="task.id" class="row">
-          <IconChip :icon="LoaderCircle" tone="primary" size="sm" />
+          <IconChip :icon="LoaderCircle" tone="primary" size="sm" class="radar-running animate-spin" />
           <div class="min-w-0 flex-1">
-            <p class="truncate text-sm font-semibold text-[color:var(--color-ink)]" :title="task.source_file_name">{{ task.source_file_name }}</p>
-            <p class="text-xs text-[color:var(--color-muted)]">{{ taskTypeText(task.task_type) }} · 任务 #{{ task.id }}</p>
+            <p class="truncate text-sm font-semibold text-slate-900" :title="task.source_file_name">{{ task.source_file_name }}</p>
+            <p class="text-xs text-slate-500">{{ taskTypeText(task.task_type) }} · 任务 #{{ task.id }}</p>
           </div>
           <StatusBadge :value="task.status" />
         </li>

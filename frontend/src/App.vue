@@ -73,6 +73,14 @@
               />
             </template>
 
+            <!-- 交维总进度 (全局时间线) -->
+            <template v-else-if="activeNav === 'milestones'">
+              <MilestoneView
+                :is-global="true"
+                @open-run="openMilestoneRun"
+              />
+            </template>
+
             <!-- 审核任务 -->
             <template v-else-if="activeNav === 'tasks'">
               <div>
@@ -86,6 +94,13 @@
                 :loading="reviewTasksLoading"
                 @view-report="viewTaskReport"
                 @resubmit="resubmitTask"
+              />
+            </template>
+
+            <!-- 负责人列表 -->
+            <template v-else-if="activeNav === 'contacts_book'">
+              <AddressBookView
+                @notify="showToast"
               />
             </template>
 
@@ -180,11 +195,12 @@
                         :save-contacts="saveContactsHandler"
                       />
                       <MilestoneView
-                        v-else-if="activeTab === 'milestone'"
+                        v-else-if="activeTab === 'progress'"
                         :system-id="systemId"
                         :system-name="selectedSystem?.display_name || selectedSystem?.system_name || ''"
                         @open-run="openMilestoneRun"
                       />
+                      <TodoPlaceholder v-else-if="activeTab === 'milestone'" title="里程碑" :icon="Milestone" hint="该功能尚在建设中，敬请期待。" />
                     </div>
                   </Transition>
                 </div>
@@ -223,6 +239,40 @@
       :item="fieldsItem"
       @close="fieldsItem = null"
     />
+
+    <!-- 全局轻量毛玻璃 Toast 提醒卡片 -->
+    <Teleport to="body">
+      <Transition name="fade-up">
+        <div
+          v-if="toast"
+          class="glass-panel fixed bottom-6 right-6 z-[95] flex max-w-md items-center gap-3.5 rounded-2xl border border-white/90 p-3.5 shadow-[var(--shadow-pop)]"
+        >
+          <span class="chip h-9 w-9 shrink-0" :class="toneClass(toast.tone)">
+            <component :is="toast.icon" :size="18" />
+          </span>
+          <div class="min-w-0 pr-2">
+            <p class="text-sm font-semibold text-slate-800">{{ toast.title }}</p>
+            <p class="mt-0.5 text-xs text-slate-500 leading-normal">{{ toast.message }}</p>
+          </div>
+          <button
+            v-if="toast.action"
+            type="button"
+            class="btn btn-primary h-8 shrink-0 px-3 text-xs"
+            @click="toast.action.handler"
+          >
+            {{ toast.action.label }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost h-7 w-7 shrink-0 p-0 text-slate-400 hover:text-slate-600"
+            aria-label="关闭提示"
+            @click="toast = null"
+          >
+            <X :size="15" />
+          </button>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -230,7 +280,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
-  ListTodo, Users, SquareTerminal, Milestone,
+  ListTodo, Users, SquareTerminal, Milestone, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser,
 } from 'lucide-vue-next'
 import SideNav from './components/layout/SideNav.vue'
 import TopBar from './components/layout/TopBar.vue'
@@ -244,6 +294,7 @@ import RectificationView from './components/views/RectificationView.vue'
 import ContactsView from './components/views/ContactsView.vue'
 import MilestoneView from './components/views/MilestoneView.vue'
 import TasksView from './components/views/TasksView.vue'
+import AddressBookView from './components/views/AddressBookView.vue'
 import UploadModal from './components/system/UploadModal.vue'
 import ReportMenu from './components/report/ReportMenu.vue'
 import EvidenceDrawer from './components/report/EvidenceDrawer.vue'
@@ -254,7 +305,7 @@ import {
   downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
   recheckSystem, reviewExistingSystemFull, uploadFullReview,
 } from './api'
-import { readBlobError, readError } from './lib/format'
+import { readBlobError, readError, toneClass } from './lib/format'
 
 const {
   systems, runs, report, systemId, runId,
@@ -276,6 +327,7 @@ const tabs = [
   { key: 'monitor', label: '监控命令参考', icon: SquareTerminal },
   { key: 'rectification', label: '整改清单', icon: ListTodo },
   { key: 'contacts', label: '负责人', icon: Users },
+  { key: 'progress', label: '交维进度', icon: Clock3 },
   { key: 'milestone', label: '里程碑', icon: Milestone },
 ]
 
@@ -297,6 +349,14 @@ const contactsLoading = ref(false)
 const evidenceItem = ref(null)
 const fieldsItem = ref(null)
 const recentScores = ref([])
+const toast = ref(null)
+let toastTimer = null
+
+function showToast({ title, message, tone = 'ok', icon = CircleCheck, action = null }) {
+  clearTimeout(toastTimer)
+  toast.value = { title, message, tone, icon, action }
+  toastTimer = setTimeout(() => { toast.value = null }, 6000)
+}
 
 async function refreshRecentScores() {
   try {
@@ -312,7 +372,9 @@ const navGroups = computed(() => [
     items: [
       { key: 'overview', label: '概览', icon: LayoutDashboard },
       { key: 'systems', label: '系统登记簿', icon: Boxes, count: systems.value.length },
+      { key: 'milestones', label: '交维总进度', icon: Clock3 },
       { key: 'tasks', label: '审核任务', icon: ListChecks, count: activeReviewTasks.value.length },
+      { key: 'contacts_book', label: '负责人列表', icon: BookUser },
     ],
   },
   {
@@ -326,7 +388,9 @@ const navGroups = computed(() => [
 const topNavItems = [
   { key: 'overview', label: '概览' },
   { key: 'systems', label: '系统登记簿' },
+  { key: 'milestones', label: '交维总进度' },
   { key: 'tasks', label: '审核任务' },
+  { key: 'contacts_book', label: '负责人列表' },
 ]
 
 // 顶部导航高亮：详情页回到“系统登记簿”。
@@ -363,16 +427,14 @@ function openTab(key) {
 // 里程碑事件 → 打开对应轮次的审核报告。
 async function openMilestoneRun(event) {
   if (!event?.review_run_id) return
-  const targetSystemId = event.system?.id ?? systemId.value
-  if (targetSystemId && targetSystemId !== systemId.value) {
+  const targetSystemId = event.system?.id ?? event.system_id ?? systemId.value
+  if (!targetSystemId) return
+  activeNav.value = 'system'
+  activeTab.value = 'report'
+  if (targetSystemId !== systemId.value || !selectedSystem.value) {
     await selectSystem(targetSystemId)
   }
-  if (runs.value.some((run) => run.id === event.review_run_id)) {
-    await selectRun(event.review_run_id)
-  } else {
-    await loadRuns(targetSystemId, false)
-  }
-  activeTab.value = 'report'
+  await selectRun(event.review_run_id)
 }
 
 function openEvidence(item) {
@@ -477,6 +539,36 @@ async function handleTaskTerminal(task) {
   } catch (error) {
     console.warn('refresh after task failed', error)
   }
+
+  if (task.status === 'succeeded') {
+    showToast({
+      title: '材料审核已完成',
+      message: `${task.source_file_name} 审核完成${task.average_score ? `（得分 ${task.average_score} 分）` : ''}`,
+      tone: 'ok',
+      icon: CircleCheck,
+      action: task.system_id && task.review_run_id ? {
+        label: '查看报告',
+        handler: () => {
+          toast.value = null
+          viewTaskReport(task)
+        },
+      } : null,
+    })
+  } else if (task.status === 'failed') {
+    showToast({
+      title: '材料审核未通过/失败',
+      message: `${task.source_file_name}：${task.error_message || '任务执行失败'}`,
+      tone: 'bad',
+      icon: CircleX,
+      action: {
+        label: '重新提交',
+        handler: () => {
+          toast.value = null
+          resubmitTask(task)
+        },
+      },
+    })
+  }
 }
 
 function beginForcePass() {
@@ -498,6 +590,12 @@ async function confirmForcePass() {
     await forcePassSystem(systemId.value)
     forcePassConfirming.value = false
     await refreshAll()
+    showToast({
+      title: '人工确认已生效',
+      message: `${selectedSystem.value?.display_name || selectedSystem.value?.system_name || '该系统'} 已人工确认为通过`,
+      tone: 'ok',
+      icon: ShieldCheck,
+    })
   } catch (error) {
     forcePassError.value = readError(error, '人工确认通过失败，请稍后重试。')
   } finally {

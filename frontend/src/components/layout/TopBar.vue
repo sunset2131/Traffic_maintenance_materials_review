@@ -1,15 +1,15 @@
 <template>
-  <header class="sticky top-0 z-40 border-b border-[color:var(--color-hair)] bg-white/85 backdrop-blur">
+  <header class="sticky top-0 z-40 border-b border-slate-200/60 bg-white/75 backdrop-blur-md transition-colors">
     <div class="mx-auto flex h-14 w-full max-w-[1600px] items-center gap-4 px-4 lg:px-7">
       <button type="button" class="btn btn-soft h-9 w-9 p-0 lg:hidden" aria-label="切换导航" @click="$emit('toggle-nav')">
         <Menu :size="19" />
       </button>
 
-      <button type="button" class="flex items-center gap-2.5" @click="$emit('go-home')">
-        <span class="chip h-8 w-8 bg-[color:var(--color-primary-soft)] text-[color:var(--color-primary)]">
-          <ShieldCheck :size="17" />
+      <button type="button" class="group flex items-center gap-2.5 transition-transform active:scale-[0.98]" @click="$emit('go-home')">
+        <span class="chip h-8.5 w-8.5 border border-blue-500/15 bg-blue-50/80 text-[color:var(--color-primary)] shadow-xs">
+          <ShieldCheck :size="18" />
         </span>
-        <span class="text-[15px] font-bold tracking-tight text-[color:var(--color-ink)]">交维审核台</span>
+        <span class="text-[15px] font-bold tracking-tight text-slate-800">交维审核台</span>
       </button>
 
       <nav class="ml-4 hidden items-center gap-1 lg:flex" aria-label="主导航">
@@ -19,23 +19,23 @@
           type="button"
           class="h-9 rounded-[var(--radius-ctl)] px-3 text-sm font-medium transition-colors"
           :class="active === item.key
-            ? 'bg-[color:var(--color-primary-soft)] text-[color:var(--color-primary-dark)]'
-            : 'text-[color:var(--color-muted)] hover:bg-[#f2f4f7] hover:text-[color:var(--color-ink)]'"
+            ? 'bg-blue-50/90 text-blue-700 font-semibold border border-blue-200/60 shadow-xs'
+            : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900'"
           @click="$emit('navigate', item.key)"
         >
           {{ item.label }}
         </button>
       </nav>
 
-      <div class="ml-auto flex items-center gap-2">
+      <div class="ml-auto flex items-center gap-2.5">
         <div ref="searchWrap" class="relative hidden md:block">
-          <label class="flex h-9 items-center gap-2 rounded-[var(--radius-ctl)] border border-[color:var(--color-hair-strong)] bg-[#f8f9fb] px-3 focus-within:border-[color:var(--color-primary)]">
-            <Search :size="15" class="shrink-0 text-[color:var(--color-faint)]" />
+          <label class="flex h-9 items-center gap-2 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/70 px-3 transition-colors focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15">
+            <Search :size="15" class="shrink-0 text-slate-400" />
             <input
               v-model="term"
               type="search"
-              placeholder="搜索系统"
-              class="h-full w-40 bg-transparent text-sm outline-none placeholder:text-[color:var(--color-faint)] xl:w-56"
+              placeholder="搜索系统名称或域..."
+              class="h-full w-40 bg-transparent text-sm outline-none placeholder:text-slate-400 xl:w-56"
               @keydown.esc="closeResults"
               @keydown.enter.prevent="openFirst"
             >
@@ -43,34 +43,34 @@
 
           <div
             v-if="term.trim()"
-            class="absolute right-0 z-50 mt-1.5 w-80 overflow-hidden rounded-[var(--radius-card)] border border-[color:var(--color-hair)] bg-white shadow-[var(--shadow-pop)]"
+            class="glass-panel absolute right-0 z-50 mt-2 w-84 overflow-hidden rounded-[var(--radius-card)] border border-slate-200/80 shadow-[var(--shadow-pop)]"
           >
-            <p class="border-b border-[color:var(--color-hair)] px-3 py-2 text-[0.68rem] font-semibold text-[color:var(--color-muted)]">
-              {{ matches.length ? `找到 ${matches.length} 个系统` : '没有匹配的系统' }}
+            <p class="border-b border-slate-100 bg-slate-50/60 px-3.5 py-2 text-[0.68rem] font-semibold text-slate-500">
+              {{ matches.length ? `找到 ${matches.length} 个匹配系统` : '没有匹配的系统' }}
             </p>
-            <ul v-if="matches.length" class="max-h-80 overflow-y-auto">
+            <ul v-if="matches.length" class="max-h-80 divide-y divide-slate-100/80 overflow-y-auto">
               <li v-for="system in matches" :key="system.id">
                 <button type="button" class="row row-hover w-full text-left" @click="pick(system)">
                   <IconChip :icon="system.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="system.latest_status === 'passed' ? 'ok' : 'bad'" size="sm" />
                   <span class="min-w-0 flex-1">
-                    <span class="block truncate text-sm font-semibold text-[color:var(--color-ink)]">{{ system.display_name || system.system_name }}</span>
-                    <span class="mt-0.5 block text-xs text-[color:var(--color-muted)]">{{ system.domain || '—' }} 域 · {{ system.run_count || 0 }} 轮</span>
+                    <span class="block truncate text-sm font-semibold text-slate-800">{{ system.display_name || system.system_name }}</span>
+                    <span class="mt-0.5 block text-xs text-slate-500">{{ system.domain || '—' }} 域 · {{ system.run_count || 0 }} 轮审核</span>
                   </span>
-                  <span class="num shrink-0 text-sm font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(system.latest_score) }}</span>
+                  <span class="num shrink-0 text-sm font-semibold text-slate-700">{{ formatScore(system.latest_score) }}分</span>
                 </button>
               </li>
             </ul>
-            <p v-else class="px-3 py-6 text-center text-sm text-[color:var(--color-muted)]">换个关键词试试。</p>
+            <p v-else class="px-3 py-6 text-center text-sm text-slate-500">换个关键词试试。</p>
           </div>
         </div>
 
         <button type="button" class="btn h-9 px-3" :disabled="loading" @click="$emit('upload')">
-          <Plus :size="16" />
-          <span class="hidden sm:inline">新增系统纳管材料</span>
+          <Plus :size="15" stroke-width="2" />
+          <span class="hidden sm:inline">投递纳管材料</span>
         </button>
 
-        <button type="button" class="btn btn-soft h-9 w-9 p-0" aria-label="刷新" title="刷新" :disabled="loading" @click="$emit('refresh')">
-          <RefreshCw :size="17" :class="loading && 'animate-spin'" />
+        <button type="button" class="btn btn-soft h-9 w-9 p-0" aria-label="刷新" title="刷新数据" :disabled="loading" @click="$emit('refresh')">
+          <RefreshCw :size="16" :class="loading && 'animate-spin'" />
         </button>
       </div>
     </div>
