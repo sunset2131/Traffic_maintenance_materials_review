@@ -7,7 +7,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { CircleCheck, CircleX, Clock3, LoaderCircle } from 'lucide-vue-next'
+import { CircleAlert, CircleCheck, CircleX, Clock3, LoaderCircle } from 'lucide-vue-next'
 import { levelMeta, priorityMeta, statusMeta, toneClass } from '../../lib/format'
 
 const props = defineProps({
@@ -30,6 +30,7 @@ const icon = computed(() => {
   const key = props.value || props.status
   if (key === 'passed' || key === 'succeeded') return CircleCheck
   if (key === 'failed') return CircleX
+  if (key === 'needs_review') return CircleAlert
   if (key === 'running' || key === 'reviewing') return LoaderCircle
   if (key === 'queued') return Clock3
   return null

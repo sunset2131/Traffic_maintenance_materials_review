@@ -9,7 +9,7 @@
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-sm font-semibold text-[color:var(--color-ink)]">{{ item.item_name || '未命名检查项' }}</span>
           <StatusBadge v-if="item.score_level" kind="level" :value="item.score_level" />
-          <StatusBadge :value="passed ? 'passed' : 'failed'" />
+          <StatusBadge :value="reviewStatus" />
         </div>
         <p
           v-if="item.reason"
@@ -74,12 +74,45 @@
       </div>
 
       <div class="space-y-4">
+        <!-- 缺失字段分类 -->
         <div>
           <h4 class="text-xs font-semibold text-[color:var(--color-muted)]">缺失字段</h4>
-          <div v-if="missingFields.length" class="mt-2 flex flex-wrap gap-2">
-            <span v-for="field in missingFields" :key="field" class="rounded-full bg-[color:var(--color-bad-soft)] px-2.5 py-1 text-xs font-medium text-[color:var(--color-bad)]">{{ field }}</span>
+          <div v-if="criticalMissingFields.length || optionalMissingFields.length || missingFields.length" class="mt-2 space-y-2">
+            <div v-if="criticalMissingFields.length" class="flex flex-wrap items-center gap-1.5">
+              <span class="rounded bg-rose-100 px-1.5 py-0.5 text-[0.68rem] font-semibold text-rose-700">关键缺失</span>
+              <span v-for="field in criticalMissingFields" :key="'crit-'+field" class="rounded-full bg-[color:var(--color-bad-soft)] px-2.5 py-0.5 text-xs font-medium text-[color:var(--color-bad)]">{{ field }}</span>
+            </div>
+            <div v-if="optionalMissingFields.length" class="flex flex-wrap items-center gap-1.5">
+              <span class="rounded bg-amber-100 px-1.5 py-0.5 text-[0.68rem] font-semibold text-amber-700">普通缺失</span>
+              <span v-for="field in optionalMissingFields" :key="'opt-'+field" class="rounded-full bg-amber-50 border border-amber-200/60 px-2.5 py-0.5 text-xs font-medium text-amber-700">{{ field }}</span>
+            </div>
+            <div v-if="!criticalMissingFields.length && !optionalMissingFields.length && missingFields.length" class="flex flex-wrap gap-2">
+              <span v-for="field in missingFields" :key="field" class="rounded-full bg-[color:var(--color-bad-soft)] px-2.5 py-1 text-xs font-medium text-[color:var(--color-bad)]">{{ field }}</span>
+            </div>
           </div>
-          <p v-else class="mt-2 text-sm text-[color:var(--color-muted)]">关键字段已满足。</p>
+          <p v-else class="mt-2 text-sm text-[color:var(--color-muted)]">无缺失字段。</p>
+        </div>
+
+        <!-- 语义审查不足发现 -->
+        <div v-if="semanticFindings.length || criticalSemanticFindings.length">
+          <h4 class="text-xs font-semibold text-[color:var(--color-muted)]">语义审查发现</h4>
+          <ul class="mt-2 space-y-2">
+            <li
+              v-for="(finding, i) in displaySemanticFindings"
+              :key="i"
+              class="rounded-lg p-2.5 text-xs leading-5 border"
+              :class="finding.is_critical ? 'bg-rose-50/60 border-rose-200/70 text-rose-800' : 'bg-slate-50 border-slate-200/70 text-slate-700'"
+            >
+              <div class="flex items-center gap-1.5 font-semibold">
+                <span v-if="finding.is_critical" class="rounded bg-rose-200 px-1 text-[0.65rem] text-rose-800">阻断项</span>
+                <span>{{ finding.field || '相关字段' }}</span>
+              </div>
+              <p class="mt-0.5 text-slate-600">{{ finding.issue }}</p>
+              <blockquote v-if="finding.evidence" class="mt-1 border-l-2 border-slate-300 pl-2 text-[0.7rem] text-slate-500 italic">
+                {{ finding.evidence }}
+              </blockquote>
+            </li>
+          </ul>
         </div>
       </div>
     </div>
@@ -132,11 +165,28 @@ function hideReason() {
   reasonVisible.value = false
 }
 
-const passed = computed(() => (props.item.pass ?? props.item.passed) === true)
+const reviewStatus = computed(() => {
+  if (props.item.review_status) return props.item.review_status
+  return passed.value ? 'passed' : 'failed'
+})
+
+const criticalMissingFields = computed(() => props.item.critical_missing_fields || [])
+const optionalMissingFields = computed(() => props.item.optional_missing_fields || [])
+const semanticFindings = computed(() => props.item.semantic_findings || [])
+const criticalSemanticFindings = computed(() => props.item.critical_semantic_findings || [])
+
+const displaySemanticFindings = computed(() => {
+  const criticalList = criticalSemanticFindings.value.map((f) => ({ ...f, is_critical: true }))
+  const normalList = semanticFindings.value
+    .filter((f) => !criticalSemanticFindings.value.some((c) => c.field === f.field && c.issue === f.issue))
+    .map((f) => ({ ...f, is_critical: false }))
+  return [...criticalList, ...normalList]
+})
 const score = computed(() => Number(props.item.score ?? 0))
 const scoreText = computed(() => (props.item.score === undefined || props.item.score === null ? '—' : String(props.item.score)))
 const scorePill = computed(() => {
-  if (passed.value) return 'bg-[color:var(--color-ok-soft)] text-[color:var(--color-ok)]'
+  if (reviewStatus.value === 'passed') return 'bg-[color:var(--color-ok-soft)] text-[color:var(--color-ok)]'
+  if (reviewStatus.value === 'needs_review') return 'bg-amber-50 text-amber-600 border border-amber-200/60'
   return 'bg-[color:var(--color-bad-soft)] text-[color:var(--color-bad)]'
 })
 

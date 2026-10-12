@@ -10,7 +10,9 @@
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">检查项结论</p>
         <p class="num mt-1.5 text-2xl font-bold text-slate-900">{{ summary.passed ?? 0 }} <span class="text-base font-normal text-slate-400">/ {{ summary.total ?? checks.length }} 通过</span></p>
         <p class="mt-0.5 text-xs font-medium" :class="summary.failed ? 'text-rose-400' : 'text-emerald-600'">
-          {{ summary.failed ? `未通过 ${summary.failed} 项（待整改）` : '全部检查项均已通过' }}
+          <span v-if="summary.failed">未通过 {{ summary.failed }} 项</span>
+          <span v-else-if="needsReviewCount">待复核 {{ needsReviewCount }} 项</span>
+          <span v-else>全部检查项均已通过</span>
         </p>
       </div>
       <div class="card card-hover p-4.5">
@@ -115,6 +117,7 @@ const filters = [
   { label: '全部', value: 'all' },
   { label: '通过', value: 'pass' },
   { label: '未通过', value: 'fail' },
+  { label: '待复核', value: 'needs_review' },
   { label: '预警项', value: 'warning' },
 ]
 const filter = ref('all')
@@ -122,12 +125,14 @@ const sort = ref('default')
 
 const checks = computed(() => props.report?.check_results || [])
 const summary = computed(() => props.report?.summary || {})
+const needsReviewCount = computed(() => checks.value.filter((item) => item.review_status === 'needs_review').length)
 
 const visible = computed(() => {
   const list = checks.value.filter((item) => {
-    const pass = item.pass ?? item.passed
-    if (filter.value === 'pass') return pass === true
-    if (filter.value === 'fail') return pass !== true
+    const status = item.review_status || ((item.pass ?? item.passed) ? 'passed' : 'failed')
+    if (filter.value === 'pass') return status === 'passed'
+    if (filter.value === 'fail') return status === 'failed'
+    if (filter.value === 'needs_review') return status === 'needs_review'
     if (filter.value === 'warning') return item.score_level === 'warning'
     return true
   })

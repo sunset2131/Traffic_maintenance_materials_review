@@ -68,13 +68,44 @@
         </div>
 
         <div class="mt-4 grid gap-4 lg:grid-cols-3">
-          <!-- 缺失字段 -->
-          <div class="rounded-xl border border-slate-100 bg-slate-50/50 p-3.5">
-            <h4 class="text-xs font-semibold text-slate-500">缺失字段</h4>
-            <div v-if="item.missing_fields?.length" class="mt-2 flex flex-wrap gap-1.5">
-              <span v-for="field in item.missing_fields" :key="field" class="rounded-full border border-rose-200 bg-rose-50/80 px-2.5 py-0.5 text-xs font-medium text-rose-700">{{ field }}</span>
+          <!-- 缺失字段与语义审查 -->
+          <div class="rounded-xl border border-slate-100 bg-slate-50/50 p-3.5 space-y-3">
+            <div>
+              <h4 class="text-xs font-semibold text-slate-500">缺失字段</h4>
+              <div v-if="item.critical_missing_fields?.length || item.optional_missing_fields?.length || item.missing_fields?.length" class="mt-2 space-y-1.5">
+                <div v-if="item.critical_missing_fields?.length" class="flex flex-wrap items-center gap-1">
+                  <span class="rounded bg-rose-100 px-1.5 py-0.2 text-[0.65rem] font-semibold text-rose-700">关键缺失</span>
+                  <span v-for="field in item.critical_missing_fields" :key="'crit-'+field" class="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700">{{ field }}</span>
+                </div>
+                <div v-if="item.optional_missing_fields?.length" class="flex flex-wrap items-center gap-1">
+                  <span class="rounded bg-amber-100 px-1.5 py-0.2 text-[0.65rem] font-semibold text-amber-700">普通缺失</span>
+                  <span v-for="field in item.optional_missing_fields" :key="'opt-'+field" class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">{{ field }}</span>
+                </div>
+                <div v-if="!item.critical_missing_fields?.length && !item.optional_missing_fields?.length && item.missing_fields?.length" class="flex flex-wrap gap-1.5">
+                  <span v-for="field in item.missing_fields" :key="field" class="rounded-full border border-rose-200 bg-rose-50/80 px-2.5 py-0.5 text-xs font-medium text-rose-700">{{ field }}</span>
+                </div>
+              </div>
+              <p v-else class="mt-2 text-xs text-slate-400">无缺失字段。</p>
             </div>
-            <p v-else class="mt-2 text-xs text-slate-400">无缺失字段。</p>
+
+            <!-- 语义审查问题 -->
+            <div v-if="item.semantic_findings?.length || item.critical_semantic_findings?.length" class="border-t border-slate-200/60 pt-2.5">
+              <h4 class="text-xs font-semibold text-slate-500">语义问题</h4>
+              <ul class="mt-1.5 space-y-1.5">
+                <li
+                  v-for="(f, fi) in getSemanticFindings(item)"
+                  :key="fi"
+                  class="rounded bg-white p-2 border text-[0.72rem] leading-normal"
+                  :class="f.is_critical ? 'border-rose-200 text-rose-800' : 'border-slate-200 text-slate-700'"
+                >
+                  <div class="flex items-center gap-1 font-semibold">
+                    <span v-if="f.is_critical" class="rounded bg-rose-100 px-1 text-[0.62rem] text-rose-700">阻断</span>
+                    <span>{{ f.field }}</span>
+                  </div>
+                  <p class="mt-0.5 text-slate-600">{{ f.issue }}</p>
+                </li>
+              </ul>
+            </div>
           </div>
 
           <!-- 整改建议 -->
@@ -150,12 +181,24 @@ function buildItems(checkResults) {
         priority: priorityOf(score, missingFields),
         score,
         missing_fields: missingFields,
+        critical_missing_fields: ensureArray(item.critical_missing_fields),
+        optional_missing_fields: ensureArray(item.optional_missing_fields),
+        semantic_findings: ensureArray(item.semantic_findings),
+        critical_semantic_findings: ensureArray(item.critical_semantic_findings),
         suggestions: dedupeTextList(ensureArray(item.suggestions)),
         deductions: ensureArray(item.deductions),
         reason: item.reason || '',
       }
     })
     .sort(sortItems)
+}
+
+function getSemanticFindings(item) {
+  const critical = (item.critical_semantic_findings || []).map((f) => ({ ...f, is_critical: true }))
+  const normal = (item.semantic_findings || [])
+    .filter((f) => !critical.some((c) => c.field === f.field && c.issue === f.issue))
+    .map((f) => ({ ...f, is_critical: false }))
+  return [...critical, ...normal]
 }
 
 function priorityOf(score, missingFields) {

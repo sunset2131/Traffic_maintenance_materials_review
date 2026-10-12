@@ -199,7 +199,6 @@
                         :system-name="selectedSystem?.display_name || selectedSystem?.system_name || ''"
                         @open-run="openMilestoneRun"
                       />
-                      <TodoPlaceholder v-else-if="activeTab === 'milestone'" title="里程碑" :icon="Milestone" hint="该功能尚在建设中，敬请期待。" />
                     </div>
                   </Transition>
                 </div>
@@ -279,7 +278,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
-  ListTodo, Users, SquareTerminal, Milestone, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser,
+  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser,
 } from 'lucide-vue-next'
 import SideNav from './components/layout/SideNav.vue'
 import TopBar from './components/layout/TopBar.vue'
@@ -328,7 +327,6 @@ const tabs = [
   { key: 'rectification', label: '整改清单', icon: ListTodo },
   { key: 'contacts', label: '负责人', icon: Users },
   { key: 'progress', label: '交维进度', icon: Clock3 },
-  { key: 'milestone', label: '里程碑', icon: Milestone },
 ]
 
 const activeNav = ref('overview')
