@@ -130,11 +130,11 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
         self.assertEqual(len(matched), 1)
         self.assertIsNone(matched[0]["dir"]["path"])
 
-    def test_missing_optional_field_does_not_block_pass(self):
+    def test_missing_optional_field_deducts_one_point_and_warns(self):
         from pipeline.ai_decision import _finalize_decision
 
         result = _finalize_decision(
-            fields={"用户名": {"found": True}, "备注": {"found": False}},
+            fields={"用户名": {"found": True, "source": "材料.xlsx", "evidence": "用户名值"}, "备注": {"found": False}},
             critical_fields=["用户名"],
             optional_fields=["备注"],
             semantic_critical_fields=["用户名"],
@@ -148,8 +148,11 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
         self.assertTrue(result["pass"])
         self.assertEqual(result["critical_missing_fields"], [])
         self.assertEqual(result["optional_missing_fields"], ["备注"])
+        self.assertEqual(result["score"], 99)
+        self.assertEqual(result["review_status"], "warning")
+        self.assertEqual(result["deductions"][-1]["points"], 1)
 
-    def test_optional_missing_fields_do_not_lower_score_or_rectification_priority(self):
+    def test_optional_missing_fields_are_capped_at_ten_points(self):
         from pipeline.ai_decision import _fallback_decision
 
         result = _fallback_decision(
@@ -183,13 +186,14 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
         self.assertEqual(result["score_detail"]["evidence_quality"], 4)
         self.assertEqual(result["optional_missing_fields"], ["普通字段一", "普通字段二"])
         self.assertTrue(passing_result["pass"])
-        self.assertEqual(passing_result["review_status"], "passed")
+        self.assertEqual(passing_result["review_status"], "warning")
+        self.assertEqual(passing_result["score"], sum(passing_result["score_detail"].values()))
 
     def test_nonblocking_semantic_finding_is_advisory(self):
         from pipeline.ai_decision import _finalize_decision
 
         result = _finalize_decision(
-            fields={"关键字段": {"found": True}},
+            fields={"关键字段": {"found": True, "source": "材料.docx", "evidence": "关键字段内容"}},
             critical_fields=["关键字段"],
             optional_fields=[],
             semantic_critical_fields=["关键字段"],
@@ -202,17 +206,34 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
         )
         self.assertTrue(result["pass"])
 
-    def test_needs_review_is_not_added_as_rectification(self):
+    def test_failed_item_is_added_as_rectification(self):
         from pipeline.report_builder import build_rectification_items
 
         result = build_rectification_items([{
             "item_name": "接口清单",
             "pass": False,
-            "review_status": "needs_review",
+            "review_status": "failed",
             "missing_fields": ["接口名称"],
             "critical_missing_fields": ["接口名称"],
         }])
-        self.assertEqual(result, [])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["item_name"], "接口清单")
+
+    def test_report_normalizes_uncertain_items_to_failed(self):
+        from pipeline.report_builder import build_report
+
+        report = build_report(
+            {"system_name": "S", "domain": "S"},
+            [
+                {"item_name": "ready", "pass": True, "review_status": "passed", "score": 99},
+                {"item_name": "uncertain", "pass": None, "review_status": "unknown", "score": 90},
+            ],
+            {},
+        )
+        self.assertEqual(report["summary"]["review_outcome"], "failed")
+        self.assertNotIn("needs_review_count", report["summary"])
+        self.assertEqual(report["check_results"][1]["review_status"], "failed")
+        self.assertIs(report["check_results"][1]["pass"], False)
 
     def test_review_rules_separate_critical_and_optional_fields(self):
         rules = orchestrator.load_rules()

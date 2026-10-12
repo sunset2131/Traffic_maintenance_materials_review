@@ -99,7 +99,10 @@ class RemovedEntityFeaturesTests(unittest.TestCase):
         self.assertNotIn("extracted_information", merged)
         self.assertEqual(merged["summary"]["passed"], 2)
         self.assertEqual(merged["summary"]["average_score"], 87.5)
-        self.assertEqual(merged["check_results"][1], previous["check_results"][1])
+        self.assertEqual(merged["check_results"][1]["item_name"], "监控服务")
+        self.assertTrue(merged["check_results"][1]["pass"])
+        self.assertEqual(merged["check_results"][1]["review_status"], "passed")
+        self.assertEqual(merged["check_results"][1]["reason"], previous["check_results"][1]["reason"])
         self.assertEqual(previous, unchanged)
 
     def test_export_source_omits_legacy_entities(self):
@@ -115,7 +118,8 @@ class RemovedEntityFeaturesTests(unittest.TestCase):
         self.assertIn("/api/review/full", paths)
         self.assertIn("/api/systems/{system_id}/recheck", paths)
         self.assertIn("/api/review-runs/{run_id}/items/{item_id}/evidence", paths)
-        self.assertFalse(any("entity" in path or "extraction" in path for path in paths))
+        self.assertFalse(any("entity" in path for path in paths))
+        self.assertNotIn("/api/systems/{system_id}/entity-information", paths)
 
 
 if __name__ == "__main__":

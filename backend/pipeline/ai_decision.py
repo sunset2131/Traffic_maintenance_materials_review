@@ -16,6 +16,8 @@ from .ai_client import create_chat_completion
 logger = logging.getLogger(__name__)
 
 PASS_THRESHOLD = 80
+OPTIONAL_MISSING_DEDUCTION = 1
+OPTIONAL_MISSING_DEDUCTION_CAP = 10
 SCORE_LIMITS = {
     "completeness": 40,
     "compliance": 30,
@@ -112,9 +114,10 @@ def make_decision(
             missing_fields=computed_missing,
             error=str(e),
         )
-        decision["pass"] = False
-        decision["review_status"] = "needs_review"
-        decision["reason"] = f"AI 评分未能完成，需人工复核；当前结果不自动判为通过。{decision['reason']}"
+        if decision.get("pass") is True:
+            decision["review_status"] = "warning"
+            decision["score_level"] = "warning"
+        decision["reason"] = f"AI 评分服务不可用，按规则降级评分；请留意本项结果。{decision['reason']}"
 
     return decision
 
@@ -400,22 +403,50 @@ def _finalize_decision(
         "evidence_quality": _clamp_score(score_detail.get("evidence_quality", 0), SCORE_LIMITS["evidence_quality"]),
         "defect_risk": _clamp_score(score_detail.get("defect_risk", 0), SCORE_LIMITS["defect_risk"]),
     }
-    score = min(100, sum(score_detail.values()))
+    base_score = min(100, sum(score_detail.values()))
     critical_missing = _compute_missing(critical_fields, fields)
-    optional_missing = [field for field in optional_fields if fields.get(field, {}).get("found") is not True]
+    optional_missing = [
+        field for field in optional_fields
+        if fields.get(field, {}).get("found") is not True
+        and not _explicitly_not_applicable(fields.get(field, {}))
+    ]
     blocking_semantic_findings = [finding for finding in semantic_findings if finding.get("blocking") is True]
+    optional_deduction = min(len(optional_missing) * OPTIONAL_MISSING_DEDUCTION, OPTIONAL_MISSING_DEDUCTION_CAP)
+    score_detail["compliance"] = max(0, score_detail["compliance"] - optional_deduction)
+    score = min(100, sum(score_detail.values()))
+    if optional_deduction:
+        deductions = [*deductions, {"dimension": "optional_missing_fields", "points": optional_deduction, "reason": f"普通项缺失 {len(optional_missing)} 项，每项扣 {OPTIONAL_MISSING_DEDUCTION} 分，最多扣 {OPTIONAL_MISSING_DEDUCTION_CAP} 分"}]
+    source_missing_fields = [field for field, entry in fields.items() if entry.get("found") is True and not (entry.get("source") and entry.get("evidence"))]
+    conflicting_semantic_findings = [
+        finding for finding in semantic_findings
+        if finding.get("field") in fields
+        and fields[finding["field"]].get("found") is True
+        and _semantic_finding_conflicts_with_extraction(finding)
+    ]
+    review_warnings = []
+    if source_missing_fields:
+        review_warnings.append("字段证据缺少来源或原文：" + "、".join(source_missing_fields))
+    if conflicting_semantic_findings:
+        conflict_fields = list(dict.fromkeys(item["field"] for item in conflicting_semantic_findings))
+        review_warnings.append("字段抽取与语义检查存在疑点：" + "、".join(conflict_fields))
+    semantic_warnings = [finding for finding in semantic_findings if finding.get("blocking") is not True]
+    has_warning = bool(optional_missing or semantic_warnings or review_warnings)
     passed = score >= PASS_THRESHOLD and not critical_missing and not blocking_semantic_findings
     if critical_missing:
         reason = f"关键项缺失：{'、'.join(critical_missing)}。{reason or ''}".strip()
     if blocking_semantic_findings:
         issues = "；".join(f"{item['field']}：{item['issue']}" for item in blocking_semantic_findings)
         reason = f"内容语义检查发现问题：{issues}。{reason or ''}".strip()
+    if has_warning:
+        reason = f"存在普通项预警：缺失 {len(optional_missing)} 项，扣 {optional_deduction} 分。" + (reason or "")
+        if review_warnings:
+            reason = "；".join(review_warnings) + "。" + reason
     return {
         "score": score,
         "pass_threshold": PASS_THRESHOLD,
         "pass": passed,
-        "review_status": "failed" if critical_missing or not passed else "passed",
-        "score_level": _score_level(score),
+        "review_status": "failed" if critical_missing or not passed else "warning" if has_warning else "passed",
+        "score_level": "warning" if has_warning else _score_level(score),
         "score_detail": score_detail,
         "deductions": _normalize_deductions(deductions),
         "reason": reason or _default_reason(score, missing_fields),
@@ -469,6 +500,17 @@ def _calc_completeness(required_fields: list[str], fields: dict) -> int:
 
 def _compute_missing(required_fields: list[str], fields: dict) -> list[str]:
     return [field for field in required_fields if fields.get(field, {}).get("found") is not True]
+
+
+def _explicitly_not_applicable(entry: dict) -> bool:
+    value = str(entry.get("value") or "").strip().lower()
+    return bool(re.fullmatch(r"(?:不适用|不涉及|无此项|n/?a|not applicable)", value, re.IGNORECASE))
+
+
+def _semantic_finding_conflicts_with_extraction(finding: dict) -> bool:
+    text = " ".join(str(finding.get(key) or "") for key in ("issue", "evidence")).lower()
+    conflict_terms = ("字段为空", "内容为空", "表格为空", "空白模板", "未填写", "模板占位", "模板示例", "仅为模板", "blank field", "empty field", "template placeholder")
+    return any(term in text for term in conflict_terms)
 
 
 def _estimate_evidence_quality(fields: dict, required_fields: list[str]) -> int:

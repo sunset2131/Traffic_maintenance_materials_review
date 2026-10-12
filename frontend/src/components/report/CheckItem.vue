@@ -10,6 +10,12 @@
           <span class="text-sm font-semibold text-[color:var(--color-ink)]">{{ item.item_name || '未命名检查项' }}</span>
           <StatusBadge v-if="item.score_level" kind="level" :value="item.score_level" />
           <StatusBadge :value="reviewStatus" />
+          <span
+            v-if="reviewStatus === 'warning'"
+            class="rounded-full bg-amber-50 px-2 py-0.5 text-[0.68rem] font-medium text-amber-700 border border-amber-200/60"
+          >
+            检查通过但存在预警提醒
+          </span>
         </div>
         <p
           v-if="item.reason"
@@ -186,7 +192,7 @@ const score = computed(() => Number(props.item.score ?? 0))
 const scoreText = computed(() => (props.item.score === undefined || props.item.score === null ? '—' : String(props.item.score)))
 const scorePill = computed(() => {
   if (reviewStatus.value === 'passed') return 'bg-[color:var(--color-ok-soft)] text-[color:var(--color-ok)]'
-  if (reviewStatus.value === 'needs_review') return 'bg-amber-50 text-amber-600 border border-amber-200/60'
+  if (reviewStatus.value === 'warning') return 'bg-amber-50 text-amber-600 border border-amber-200/60'
   return 'bg-[color:var(--color-bad-soft)] text-[color:var(--color-bad)]'
 })
 

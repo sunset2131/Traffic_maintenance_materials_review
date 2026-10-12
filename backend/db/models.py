@@ -3,7 +3,7 @@ SQLAlchemy ORM models for audit history.
 """
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -89,6 +89,10 @@ class ReviewRun(Base):
         back_populates="run",
         cascade="all, delete-orphan",
     )
+    workbook_extractions: Mapped[list["WorkbookExtraction"]] = relationship(
+        foreign_keys="WorkbookExtraction.review_run_id",
+        cascade="all, delete-orphan",
+    )
 
 
 class ReviewTask(Base):
@@ -157,6 +161,45 @@ class ReviewMilestoneSummary(Base):
     generated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class WorkbookExtraction(Base):
+    __tablename__ = "workbook_extractions"
+    __table_args__ = (
+        UniqueConstraint("review_run_id", "workbook_type", name="uq_workbook_extractions_run_type"),
+        CheckConstraint("workbook_type IN ('interfaces', 'assets')", name="ck_workbook_extractions_type"),
+        Index("ix_workbook_extractions_system_type_run", "system_id", "workbook_type", "review_run_id"),
+        Index("ix_workbook_extractions_summary_status", "summary_status", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"), nullable=False, index=True)
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    workbook_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id", ondelete="SET NULL"), nullable=True)
+    source_file: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    sheets_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    comparison_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    changes_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    summary_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    summary_inherited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    summary_source_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id", ondelete="SET NULL"), nullable=True)
+    summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_input_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_input_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    summary_input_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    summary_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    summary_prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    summary_attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    summary_next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    summary_lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    summary_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    summary_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    summary_generated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+
+
 class ReviewItem(Base):
     __tablename__ = "review_items"
 
@@ -166,7 +209,7 @@ class ReviewItem(Base):
     item_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     pass_threshold: Mapped[int] = mapped_column(Integer, default=80, nullable=False)
-    passed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    passed: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True, index=True)
     score_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     missing_fields_json: Mapped[str | None] = mapped_column(Text, nullable=True)

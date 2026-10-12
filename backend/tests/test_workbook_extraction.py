@@ -1,0 +1,307 @@
+import io
+import json
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from db.models import Base, ReviewRun, System, WorkbookExtraction
+from services import workbook_extraction_service as extraction
+import workbook_extraction_router as router_module
+
+
+class WorkbookExtractionTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.engine = create_engine(f"sqlite:///{(Path(self.temp.name) / 'extract.db').as_posix()}")
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(self.engine, expire_on_commit=False)
+
+    def tearDown(self):
+        self.engine.dispose()
+        self.temp.cleanup()
+
+    def test_extracts_fixed_workbook_and_keeps_duplicates(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "接口信息"
+        sheet.append(["序号", "接口名称", "接口名称"])
+        sheet.append([1, "查询", "查询"])
+        sheet.append([1, "查询", "查询"])
+        result = extraction.extract_workbooks(self._archive({"1.统一服务台/1.2与其他系统的接口列表.xlsx": self._xlsx(workbook)}), "BM")
+        self.assertEqual(result["interfaces"]["status"], "ready")
+        self.assertEqual(result["interfaces"]["sheets"][0]["headers"], ["序号", "接口名称", "接口名称"])
+        self.assertEqual(len(result["interfaces"]["sheets"][0]["rows"]), 2)
+        self.assertEqual(result["assets"]["status"], "missing")
+
+    def test_asset_system_info_is_summary_input_not_render_sheet(self):
+        workbook = Workbook()
+        info = workbook.active
+        info.title = "系统信息"
+        info.append(["系统名称", "系统概述"])
+        info.append(["订单系统", "订单处理"])
+        info.append([])
+        info.append(["层级", "负责人"])
+        info.append(["应用层", "张三"])
+        table = workbook.create_sheet("中间件清单")
+        table.append(["中间件名称", "端口"])
+        table.append(["Nginx", 443])
+        guide = workbook.create_sheet("填写说明")
+        guide.append(["说明"])
+        guide.append(["这是模板描述"])
+        parsed = extraction.parse_workbook(self._xlsx(workbook), "assets", "asset.xlsx")
+        self.assertEqual([sheet["name"] for sheet in parsed["sheets"]], ["中间件清单", "填写说明"])
+        summary = json.loads(parsed["summary_input"])
+        self.assertEqual(summary[0]["section"], "system")
+        self.assertEqual(summary[1]["section"], "operations")
+        self.assertNotIn("填写说明", [section.get("sheet") for section in summary])
+
+    def test_asset_example_rows_are_extracted_but_not_summarized(self):
+        workbook = Workbook()
+        info = workbook.active
+        info.title = "系统信息"
+        info.append(["系统名称"])
+        info.append(["订单"])
+        assets = workbook.create_sheet("物理主机清单")
+        assets.append(["主机名", "用途"])
+        assets.append(["【示例】主机名", "示例用途"])
+        assets.append(["real-host", "生产业务"])
+        parsed = extraction.parse_workbook(self._xlsx(workbook), "assets", "asset.xlsx")
+        self.assertEqual(len(parsed["sheets"][0]["rows"]), 2)
+        summary = json.loads(parsed["summary_input"])
+        host_section = next(section for section in summary if section.get("sheet") == "物理主机清单")
+        self.assertEqual(host_section["rows"], [["real-host", "生产业务"]])
+
+    def test_diff_ignores_order_but_counts_duplicate_changes(self):
+        previous = [{"name": "接口", "headers": ["name"], "rows": [{"values": ["A"]}, {"values": ["B"]}]}]
+        reordered = [{"name": "接口", "headers": ["name"], "rows": [{"values": ["B"]}, {"values": ["A"]}]}]
+        self.assertEqual(extraction.compare_sheets(previous, reordered, 1)["status"], "unchanged")
+        duplicated = [{"name": "接口", "headers": ["name"], "rows": [{"values": ["A"]}, {"values": ["A"]}]}]
+        self.assertEqual(extraction.compare_sheets(previous, duplicated, 1)["changed"], ["接口"])
+
+    def test_stages_new_snapshot_and_inherits_omitted_workbook(self):
+        with self.Session() as db:
+            system = System(system_key="w_BM", system_name="w", normalized_name="w", domain="BM")
+            db.add(system)
+            db.flush()
+            first = self._run(db, system, 1)
+            parsed = {"interfaces": {"status": "ready", "source_file": "i.xlsx", "sheets": [{"name": "接口", "headers": ["name"], "rows": [{"row_number": 2, "values": ["A"]}]}]}, "assets": {"status": "missing"}}
+            extraction.stage_run_extractions(db, first, parsed)
+            db.flush()
+            second = self._run(db, system, 2)
+            extraction.stage_run_extractions(db, second, {"interfaces": {"status": "missing"}, "assets": {"status": "missing"}}, first.id)
+            db.flush()
+            inherited = db.query(WorkbookExtraction).filter_by(review_run_id=second.id, workbook_type="interfaces").one()
+            self.assertEqual(inherited.status, "inherited")
+            self.assertEqual(inherited.source_run_id, first.id)
+            self.assertEqual(json.loads(inherited.sheets_json)[0]["rows"][0]["values"], ["A"])
+
+    def test_api_hides_cross_system_run(self):
+        with self.Session() as db:
+            first = System(system_key="one_BM", system_name="one", normalized_name="one", domain="BM")
+            second = System(system_key="two_BM", system_name="two", normalized_name="two", domain="BM")
+            db.add_all([first, second])
+            db.flush()
+            run = self._run(db, first, 1)
+            second_id, run_id = second.id, run.id
+            db.commit()
+        app = FastAPI()
+        app.include_router(router_module.router, prefix="/api")
+        with patch.object(router_module, "SessionLocal", self.Session), TestClient(app) as client:
+            response = client.get(f"/api/systems/{second_id}/extractions", params={"run_id": run_id})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["detail"]["code"], "REVIEW_RUN_NOT_FOUND")
+
+    def test_existing_database_initialization_creates_snapshot_tables(self):
+        from sqlalchemy import inspect
+        import db.init_db as init_db_module
+
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DROP TABLE workbook_extractions")
+        with patch.object(init_db_module, "engine", self.engine), patch.object(init_db_module, "DATABASE_PATH", Path(self.temp.name) / "extract.db"):
+            init_db_module.init_db()
+            init_db_module.init_db()
+        tables = inspect(self.engine).get_table_names()
+        self.assertIn("workbook_extractions", tables)
+        self.assertIn("systems", tables)
+
+    def test_existing_snapshot_table_gets_new_columns_without_data_loss(self):
+        from sqlalchemy import inspect, text
+        import db.init_db as init_db_module
+
+        with self.engine.begin() as connection:
+            connection.execute(text("DROP TABLE workbook_extractions"))
+            connection.execute(text("CREATE TABLE workbook_extractions (id INTEGER PRIMARY KEY, system_id INTEGER NOT NULL, review_run_id INTEGER NOT NULL, workbook_type VARCHAR(16) NOT NULL, status VARCHAR(16) NOT NULL, source_run_id INTEGER, source_file VARCHAR(1024), sheets_json TEXT NOT NULL DEFAULT '[]', changes_json TEXT NOT NULL DEFAULT '{}', error_code VARCHAR(64), error_message VARCHAR(500), summary_status VARCHAR(16), summary_text TEXT, summary_input_json TEXT, summary_input_truncated BOOLEAN NOT NULL DEFAULT 0, summary_input_hash VARCHAR(64), summary_model VARCHAR(255), summary_prompt_version VARCHAR(64), summary_attempt_count INTEGER NOT NULL DEFAULT 0, summary_next_attempt_at DATETIME, summary_lease_expires_at DATETIME, summary_error_code VARCHAR(64), summary_error VARCHAR(500), summary_generated_at DATETIME, created_at DATETIME NOT NULL)"))
+        with self.Session() as db:
+            system = System(system_key="migrate_BM", system_name="migrate", normalized_name="migrate", domain="BM")
+            db.add(system)
+            db.flush()
+            run = self._run(db, system, 1)
+            db.execute(text("INSERT INTO workbook_extractions (system_id, review_run_id, workbook_type, status, sheets_json, changes_json, summary_input_truncated, summary_attempt_count, created_at) VALUES (:system_id, :run_id, 'interfaces', 'ready', :sheets, '{}', 0, 0, CURRENT_TIMESTAMP)"), {"system_id": system.id, "run_id": run.id, "sheets": "[{\"name\":\"接口\"}]"})
+            db.commit()
+            run_id = run.id
+        with patch.object(init_db_module, "engine", self.engine), patch.object(init_db_module, "DATABASE_PATH", Path(self.temp.name) / "extract.db"):
+            init_db_module.init_db()
+            init_db_module.init_db()
+        columns = {column["name"] for column in inspect(self.engine).get_columns("workbook_extractions")}
+        self.assertTrue({"comparison_json", "summary_inherited", "summary_source_run_id"}.issubset(columns))
+        with self.Session() as db:
+            row = db.query(WorkbookExtraction).filter_by(review_run_id=run_id).one()
+            self.assertEqual(row.sheets_json, "[{\"name\":\"接口\"}]")
+            self.assertEqual(row.comparison_json, "[]")
+        self.assertIsNone(extraction.claim_summary(self.Session))
+
+    @staticmethod
+    def _run(db, system, run_no):
+        run = ReviewRun(system_id=system.id, run_no=run_no, review_type="full", status="failed", result_message="failed", domain="BM", system_name=system.system_name, merged_report_json="{}", raw_report_json="{}")
+        db.add(run)
+        db.flush()
+        return run
+
+    def test_errors_preserve_previous_data_as_stale(self):
+        with self.Session() as db:
+            system = System(system_key="stale_BM", system_name="stale", normalized_name="stale", domain="BM")
+            db.add(system)
+            db.flush()
+            first = self._run(db, system, 1)
+            parsed = {"interfaces": {"status": "ready", "sheets": [{"name": "接口", "headers": ["name"], "rows": [{"values": ["A"]}]}]}}
+            extraction.stage_run_extractions(db, first, parsed)
+            db.flush()
+            second = self._run(db, system, 2)
+            extraction.stage_run_extractions(db, second, {"interfaces": {"status": "failed", "error_code": "WORKBOOK_INVALID", "error_message": "损坏"}}, first.id)
+            db.flush()
+            stale = db.query(WorkbookExtraction).filter_by(review_run_id=second.id, workbook_type="interfaces").one()
+            self.assertEqual(stale.status, "stale")
+            self.assertEqual(stale.error_code, "WORKBOOK_INVALID")
+            self.assertEqual(json.loads(stale.sheets_json)[0]["rows"][0]["values"], ["A"])
+
+    def test_sheet_system_info_changes_are_detected(self):
+        workbook = Workbook()
+        workbook.active.title = "系统信息"
+        workbook.active.append(["系统名称"])
+        workbook.active.append(["first"])
+        workbook.create_sheet("中间件清单").append(["程序"])
+        first = extraction.parse_workbook(self._xlsx(workbook), "assets", "asset.xlsx")
+        workbook.active["A2"] = "second"
+        second = extraction.parse_workbook(self._xlsx(workbook), "assets", "asset.xlsx")
+        self.assertEqual(extraction.compare_sheets(first["comparison"], second["comparison"], 1)["changed"], ["系统信息"])
+
+    def test_zero_bool_empty_cells_and_uncached_formula(self):
+        workbook = Workbook()
+        workbook.active.append(["zero", "bool", "empty", "formula"])
+        workbook.active.append([0, False, None, "=1+2"])
+        parsed = extraction.parse_workbook(self._xlsx(workbook), "interfaces", "interface.xlsx")
+        self.assertEqual(parsed["sheets"][0]["rows"][0]["values"], [0, False, None, {"formula": "=1+2", "cached": False}])
+
+    def test_wrong_domain_unsafe_paths_and_duplicate_files(self):
+        workbook = Workbook()
+        workbook.active.append(["name"])
+        data = self._xlsx(workbook)
+        path = extraction.TEMPLATES["BM"]["interfaces"]
+        self.assertEqual(extraction.extract_workbooks(self._archive({path: data}), "S")["interfaces"]["status"], "missing")
+        self.assertEqual(extraction.extract_workbooks(self._archive({"../" + path: data}), "BM")["interfaces"]["status"], "missing")
+        self.assertEqual(extraction.extract_workbooks(self._archive({"first/" + path: data, "second/" + path: data}), "BM")["interfaces"]["status"], "ambiguous")
+
+    def test_dimension_limit(self):
+        workbook = Workbook()
+        workbook.active.append(["name"])
+        workbook.active.append(["row"])
+        with patch.object(extraction, "MAX_ROWS", 1):
+            with self.assertRaises(extraction.WorkbookExtractionError):
+                extraction.parse_workbook(self._xlsx(workbook), "interfaces", "test.xlsx")
+
+    def test_real_bm_and_s_templates(self):
+        material_root = Path(__file__).resolve().parents[2] / "材料"
+        for domain in ("BM", "S"):
+            root = material_root / f"统一运维纳管文档_{domain}域_V2.1"
+            if not root.exists():
+                self.skipTest("本机未提供模板")
+            files = {name: (root / name).read_bytes() for name in extraction.TEMPLATES[domain].values()}
+            result = extraction.extract_workbooks(self._archive(files), domain)
+            self.assertEqual(result["interfaces"]["status"], "ready")
+            self.assertEqual(result["assets"]["status"], "ready")
+            self.assertEqual(len(result["interfaces"]["sheets"][0]["headers"]), 10)
+            self.assertEqual(len(result["assets"]["sheets"]), 10)
+            self.assertNotIn("系统信息", [sheet["name"] for sheet in result["assets"]["sheets"]])
+
+    def test_retry_endpoint_is_idempotent_and_keeps_table_data(self):
+        with self.Session() as db:
+            system = System(system_key="retry_BM", system_name="retry", normalized_name="retry", domain="BM")
+            db.add(system)
+            db.flush()
+            run = self._run(db, system, 1)
+            extraction.stage_run_extractions(db, run, {"assets": {"status": "ready", "sheets": [], "summary_input": "[]"}})
+            system.latest_run_id = run.id
+            db.commit()
+            system_id, run_id = system.id, run.id
+        manager = SimpleNamespace(ready=True, wake=lambda: None)
+        app = FastAPI()
+        app.state.workbook_summary_manager = manager
+        app.include_router(router_module.router, prefix="/api")
+        with patch.object(router_module, "SessionLocal", self.Session), TestClient(app) as client:
+            path = f"/api/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry"
+            self.assertEqual(client.post(path).json()["status"], "pending")
+            self.assertEqual(client.post(path).status_code, 202)
+            result = client.get(f"/api/systems/{system_id}/extractions")
+            self.assertEqual(result.json()["workbooks"]["assets"]["summary"]["status"], "pending")
+            self.assertEqual(result.headers["cache-control"], "no-store")
+
+    def test_summary_retry_is_independent_and_recovers_expired_lease(self):
+        with self.Session() as db:
+            system = System(system_key="summary_BM", system_name="summary", normalized_name="summary", domain="BM")
+            db.add(system)
+            db.flush()
+            run = self._run(db, system, 1)
+            extraction.stage_run_extractions(db, run, {"assets": {"status": "ready", "sheets": [], "summary_input": "[]"}})
+            db.commit()
+            system_id, run_id = system.id, run.id
+        summary_id = extraction.claim_summary(self.Session)
+        self.assertIsNotNone(summary_id)
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="系统部署了 Nginx。"))])
+        with patch.object(extraction, "AI_API_KEY", "test"), patch("pipeline.ai_client.create_chat_completion", return_value=response):
+            extraction.process_summary(self.Session, summary_id)
+        with self.Session() as db:
+            row = db.get(WorkbookExtraction, summary_id)
+            self.assertEqual(row.summary_status, "ready")
+            self.assertEqual(row.summary_text, "系统部署了 Nginx。")
+            self.assertEqual(extraction.enqueue_summary_retry(db, system_id, run_id).summary_status, "pending")
+        self.assertEqual(extraction.claim_summary(self.Session), summary_id)
+        with self.Session() as db:
+            row = db.get(WorkbookExtraction, summary_id)
+            row.summary_lease_expires_at = datetime.utcnow() - timedelta(seconds=1)
+            db.commit()
+        self.assertEqual(extraction.claim_summary(self.Session), summary_id)
+
+    def test_summary_input_redaction_uses_asset_column_names(self):
+        raw = json.dumps([{"sheet": "用户规划", "headers": ["帐号名", "用户ID", "用途"], "rows": [["root", 1000, "运维联系 user@example.com"]]}, {"section": "system", "headers": ["系统名称"], "rows": [["订单"]]}], ensure_ascii=False)
+        with patch.object(extraction, "MATERIAL_PRIVACY_REDACTION_ENABLED", True):
+            safe = json.loads(extraction._redacted_summary_input(raw))
+        self.assertNotEqual(safe[0]["rows"][0][0], "root")
+        self.assertEqual(safe[0]["rows"][0][1], 1000)
+        self.assertNotIn("user@example.com", safe[0]["rows"][0][2])
+
+    @staticmethod
+    def _xlsx(workbook):
+        output = io.BytesIO()
+        workbook.save(output)
+        return output.getvalue()
+
+    @staticmethod
+    def _archive(files):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        return output.getvalue()

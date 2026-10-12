@@ -9,11 +9,13 @@
       <div class="card card-hover p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">检查项结论</p>
         <p class="num mt-1.5 text-2xl font-bold text-slate-900">{{ summary.passed ?? 0 }} <span class="text-base font-normal text-slate-400">/ {{ summary.total ?? checks.length }} 通过</span></p>
-        <p class="mt-0.5 text-xs font-medium" :class="summary.failed ? 'text-rose-400' : 'text-emerald-600'">
-          <span v-if="summary.failed">未通过 {{ summary.failed }} 项</span>
-          <span v-else-if="needsReviewCount">待复核 {{ needsReviewCount }} 项</span>
-          <span v-else>全部检查项均已通过</span>
-        </p>
+        <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-medium">
+          <span v-if="summary.failed" class="text-rose-500 font-semibold">未通过 {{ summary.failed }} 项</span>
+          <span v-else class="text-emerald-600 font-semibold">全部检查项均已通过</span>
+          <span v-if="warningCount" class="rounded bg-amber-50 px-1.5 py-0.2 text-[0.7rem] text-amber-700 border border-amber-200/60 font-normal">
+            含 {{ warningCount }} 项预警
+          </span>
+        </div>
       </div>
       <div class="card card-hover p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">本轮平均分</p>
@@ -117,7 +119,6 @@ const filters = [
   { label: '全部', value: 'all' },
   { label: '通过', value: 'pass' },
   { label: '未通过', value: 'fail' },
-  { label: '待复核', value: 'needs_review' },
   { label: '预警项', value: 'warning' },
 ]
 const filter = ref('all')
@@ -125,15 +126,13 @@ const sort = ref('default')
 
 const checks = computed(() => props.report?.check_results || [])
 const summary = computed(() => props.report?.summary || {})
-const needsReviewCount = computed(() => checks.value.filter((item) => item.review_status === 'needs_review').length)
-
+const warningCount = computed(() => summary.value.warning_count ?? checks.value.filter((item) => item.review_status === 'warning' || item.score_level === 'warning').length)
 const visible = computed(() => {
   const list = checks.value.filter((item) => {
     const status = item.review_status || ((item.pass ?? item.passed) ? 'passed' : 'failed')
-    if (filter.value === 'pass') return status === 'passed'
+    if (filter.value === 'pass') return (item.pass ?? item.passed) === true
     if (filter.value === 'fail') return status === 'failed'
-    if (filter.value === 'needs_review') return status === 'needs_review'
-    if (filter.value === 'warning') return item.score_level === 'warning'
+    if (filter.value === 'warning') return status === 'warning' || item.score_level === 'warning'
     return true
   })
   const scored = list.map((item, index) => ({ item, index }))

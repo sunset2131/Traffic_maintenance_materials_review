@@ -86,6 +86,14 @@ class MaterialIndex:
                 result.append({**doc, "path": path[len(prefix) + 1:]})
         return result
 
+    def parse_errors_under(self, directory: str) -> list[str]:
+        prefix = os.path.relpath(directory, self.root_dir).replace("\\", "/").strip("/")
+        return [
+            path for path, entry in self.files.items()
+            if any(block.get("parse_error") for block in entry["blocks"])
+            and (prefix == "." or path.startswith(prefix + "/"))
+        ]
+
     def classify_with_ai(self) -> None:
         if not AI_API_KEY:
             return

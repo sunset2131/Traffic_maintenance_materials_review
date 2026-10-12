@@ -5,8 +5,8 @@ const TASK_TYPES = { new_full: '新系统完整审核', existing_full: '重新�
 
 const STATUSES = {
   passed: { text: '通过', tone: 'ok' },
+  warning: { text: '预警', tone: 'warn' },
   failed: { text: '未通过', tone: 'bad' },
-  needs_review: { text: '待复核', tone: 'warn' },
   reviewing: { text: '审核中', tone: 'info' },
   succeeded: { text: '已完成', tone: 'ok' },
   running: { text: '审核中', tone: 'info' },

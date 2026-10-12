@@ -40,7 +40,7 @@
 - 请求：`multipart/form-data`；必填 `file`。
 - 已通过：`200 {"status":"passed","message":"该系统最新审核已通过，无需复审","latest_run_id":1}`。
 - 成功：`202`，`task_type` 为 `recheck`，服务端固定当前最新审核记录作为复审基准。
-- 复审合并历史已通过检查项与本轮目标检查项，重新计算评分与覆盖率；不再提取或合并实体信息。
+- 复审合并历史已通过检查项与本轮目标检查项，重新计算评分与覆盖率；不恢复旧的全材料实体提取。本页“标准清单信息提取”是独立的固定文件表格快照，不参与评分。
 
 ### `GET /api/review-tasks/{task_id}`
 
@@ -67,6 +67,28 @@
 ### `GET /api/systems/{system_id}/runs`
 
 返回 `{"system":System,"runs":[Run]}`，最近记录在前；`404` 系统不存在。Run 的完整字段见后文。
+
+### 标准清单信息提取
+
+审核提交成功后，后端从 BM/S V2.1 模板指定的接口清单、系统资产表提取 Sheet 表头和单元格值；不检索其他文档，不调用 AI 进行字段提取或去重，不影响审核评分。完整审核或复审本轮未提交某工作簿时沿用最近有效快照；解析失败且存在历史数据时返回旧值并标记 `stale`。每轮历史独立保留。重复行、重复名称原样返回；变化只报告 Sheet 名，重排序不算变化、重复数量变化算变化。资产清单的 `系统信息` 不作为普通表返回，但其两组字段纳入 AI 摘要和 Sheet 级变化检测；填写说明仍返回前端。AI 摘要输入排除填写说明和示例行，只异步生成一段系统概述；状态通过下方查询读取，失败可单独重试。
+
+#### `GET /api/systems/{system_id}/extractions?run_id={run_id}`
+
+- `run_id` 可选，省略时读取最新审核轮次；轮次必须属于路径中的系统。
+- 成功 `200` 返回系统 ID、审核轮次 ID/序号，以及 `workbooks.interfaces` 和 `workbooks.assets` 两项。
+- 每项含 `status`、`source_run_id`、`source_file`、`sheets`、`changes`、`error`。状态为 `ready`、`inherited`、`stale`、`missing`、`failed` 或 `ambiguous`。`stale` 与 `inherited` 仍返回来源快照的表格数据；错误结构为 `{code,message}`。
+- Sheet 按模板顺序返回 `name`、有序 `headers`、`rows`；每行含原始 Excel `row_number` 和与表头顺序对应的 `values` 数组。空单元格为 null；重复表头/行保留。无缓存值的公式为 `{"formula":"=...","cached":false}`。
+- changes 含 `status`（`baseline|unchanged|changed|unavailable`）、`from_run_id` 及新增/删除/修改的 Sheet 名数组，不返回单元格值差异。
+- assets 额外含 `summary`：`status`（`pending|generating|ready|failed`）、`text`、`source_run_id`、`input_truncated` 和 `error`。摘要独立于 Sheet 数据，失败不影响其可读性。
+- 系统不存在返回 `404 SYSTEM_NOT_FOUND`；审核轮次不存在或不属于该系统返回 `404 REVIEW_RUN_NOT_FOUND`。响应设置 `Cache-Control: no-store`。
+
+#### `POST /api/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry`
+
+- 无请求体，仅重新生成该轮已保存的资产摘要；不重解析文件、不重跑审核、不修改表格快照。
+- 成功 `202` 返回 `{"status":"pending","system_id":12,"review_run_id":45}`。已在排队或生成时幂等返回当前摘要状态。
+- `404 REVIEW_RUN_NOT_FOUND` 表示审核轮次不属于该系统；`409 ASSET_EXTRACTION_UNAVAILABLE` 表示无可用资产快照/摘要输入；`503 EXTRACTION_SUMMARY_WORKER_UNAVAILABLE` 表示摘要后台服务不可用。
+
+前端对接顺序：审核任务到达 `succeeded` 后用返回的 `system_id`、`review_run_id` 调用 GET；后续查看历史轮次时传对应 `run_id`。摘要 pending/generating 时轮询 GET，failed 时显示错误并可调用重试接口。接口只供已授权页面读取，不应公开分享原始资产表值。
 
 ## 交维进度里程碑
 
@@ -116,7 +138,6 @@
   "summary_text": "当前材料：本次提交材料.zip，完成本轮审核。\n\n已通过项：系统架构材料完整，检查通过。\n\n未通过项：接口清单未通过，缺少调用方信息。\n\n整改要求：请补充接口清单的调用方信息后重新提交。",
   "passed_items": [{"item_name": "系统架构", "reason": "材料完整", "missing_fields": [], "suggestions": []}],
   "failed_items": [{"item_name": "接口清单", "review_status": "failed", "reason": "关键信息缺失", "missing_fields": ["调用方"], "critical_missing_fields": ["调用方"], "optional_missing_fields": [], "critical_semantic_findings": [], "suggestions": ["补充接口调用方"]}],
-  "needs_review_items": [],
   "error": null
 }
 ```
@@ -126,7 +147,7 @@
 - `processing_status` 是任务处理状态；无上传任务但已有审核轮次时为 `succeeded`。
 - `review_status` 是审核轮次结论；无审核轮次时为 null。人工确认通过轮次为 `passed`，AI 说明必须区分人工确认与自动审核。
 - `summary_status` 是本轮 AI 说明生成状态；无审核轮次时为 null。`summary_text` 是当前版本正文，首次生成或重新生成排队、生成中、失败时为 null，仅新说明生成成功后有值。`pending`/`generating` 时继续轮询，`failed` 时显示错误及重试操作。前端保留正文换行（例如 CSS `white-space: pre-wrap`）。
-- `passed_items`、`failed_items`、`needs_review_items` 是审核报告中的确定性结构化事实。`failed_items` 表示确定未通过；`needs_review_items` 表示评分服务不可用或结果需人工复核，不等同于确定材料不合格。说明待生成或失败时仍返回，确保通过、未通过和待复核项均可见。
+- `passed_items`、`failed_items`、`warning_items` 是审核报告中的确定性结构化事实。预警属于规则结论通过的项，不构成独立轮次状态。说明待生成或失败时仍返回，确保通过、预警与未通过项均可见。
 - 每个进度项包含 `review_status`、`reason`、`missing_fields`、`critical_missing_fields`、`optional_missing_fields`、`critical_semantic_findings`、`suggestions`；列表字段无数据时为空数组。旧审核报告按已有 `pass` 字段兼容分类。
 - 报告前任务失败没有审核结论：`review_run_id`、`run_no`、`review_status`、`summary_status` 为 null，检查项数组为空；`error` 为 `{"code":"REVIEW_SOURCE_FILE_MISSING","message":"审核材料文件不存在或无法读取。"}` 等任务错误。
 - `error` 为摘要生成失败时的安全错误码及简短说明，或任务失败原因；成功时为 null。不会返回 AI 请求密钥、prompt 或原始材料内容。
@@ -253,7 +274,7 @@ SavedContact 完整返回示例（时间为 UTC ISO 8601）：
 {"id":1,"system_id":1,"run_no":1,"review_type":"full","source_file_name":"materials.zip","source_file_size":12345,"status":"failed","result_message":"交维材料审核未通过，请复审","domain":"BM","system_name":"订单系统","total":1,"passed":0,"failed":1,"pass_rate":0.0,"average_score":72.0,"min_score":72.0,"max_score":72.0,"coverage_rate":0.5,"target_item_names":null,"created_at":"2026-10-11T00:00:00+08:00"}
 ```
 
-`review_type`: full / recheck / force_pass。`status`: passed / failed。score、coverage_rate 等字段允许 null；`pass_rate`、`coverage_rate` 是 0..1，不是百分数。人工确认接口的 run 是精简结构，见该接口定义。
+`review_type`: full / recheck / force_pass。`status`: passed / failed。score、coverage_rate 等字段允许 null；`pass_rate`、`coverage_rate` 是 0..1，不是百分数。轮次对象包含 `warning_count` 整数及 `review_outcome`（passed / failed）。人工确认接口的 run 是精简结构，见该接口定义。
 
 ### ReviewItem（完整）
 
@@ -265,19 +286,19 @@ SavedContact 完整返回示例（时间为 UTC ISO 8601）：
 
 ### Report 结构
 
-Report 顶层：`system_name:str`、`domain:str`、`check_results:CheckResult[]`、`rectification_items:RectificationItem[]`、`coverage:dict[str,bool]`、`summary:Summary`。
+Report 顶层：`system_name:str`、`domain:str`、`check_results:CheckResult[]`、`rectification_items:RectificationItem[]`、`warning_items:CheckResult[]`、`coverage:dict[str,bool]`、`summary:Summary`。
 
-Summary 全部字段：`total`、`passed`、`failed`、`unknown`、`pass_rate`、`average_score`、`min_score`、`max_score`、`threshold`、`score_distribution`、`coverage_total`、`coverage_found`、`coverage_missing`、`coverage_rate`。
+Summary 字段：`total`、`passed`（通过项目数，含预警项）、`warning_count`、`failed`、`unknown`（兼容字段，固定为 0）、`pass_rate`、`review_outcome`（passed / failed）、`average_score`、`min_score`、`max_score`、`threshold`、`score_distribution`、`coverage_total`、`coverage_found`、`coverage_missing`、`coverage_rate`。
 
 `score_distribution` 为 `{"excellent":0,"pass":0,"warning":0,"fail":0,"unknown":0}`；各值是检查项数量。
 
-CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`pass_threshold`、`score_level`、`score_detail`、`reason`、`deductions`、`missing_fields`、`critical_missing_fields`、`optional_missing_fields`、`semantic_findings`、`critical_semantic_findings`、`suggestions`、`fields`，以及实际可获取的时间元数据。`review_status` 为 `passed|failed|needs_review`；AI 评分失败时为 `needs_review` 且不会自动通过。`missing_fields` 保留所有未找到字段；关键缺失和普通提醒分别列在 `critical_missing_fields`、`optional_missing_fields`。`semantic_findings` 是有材料原文证据支持的语义不足项，每项包含 `field`、`issue`、`evidence`、`source`；语义普通提醒不阻断通过，`critical_semantic_findings` 才阻断通过。保存后可能有 `evidence_run_id`、`review_item_id`。RectificationItem 同样新增 `critical_missing_fields`、`optional_missing_fields`、`semantic_findings`、`critical_semantic_findings`，其他字段为 `item_name`、`priority`、`score`、`missing_fields`、`suggestions`、`deductions`、`reason`。
+CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`pass_threshold`、`score_level`、`score_detail`、`reason`、`deductions`、`missing_fields`、`critical_missing_fields`、`optional_missing_fields`、`semantic_findings`、`critical_semantic_findings`、`suggestions`、`fields`，以及实际可获取的时间元数据。`review_status` 为 `passed|warning|failed`；预警项 `pass=true`。普通项默认适用，每个确认缺失普通项扣 1 分，每检查项最多扣 10 分；只有材料或模板明确标注不适用才跳过。关键缺失或关键语义问题直接阻断通过。证据来源缺失、解析失败或 AI 不可用时采用规则降级，并在规则通过时标为预警；规则不通过仍标为未通过。`optional_missing_fields` 列出普通缺项；`semantic_findings` 是有材料原文证据支持的语义不足项，每项包含 `field`、`issue`、`evidence`、`source`。保存后可能有 `evidence_run_id`、`review_item_id`。RectificationItem 同样包含缺失字段、语义问题及整改建议。
 
-检查规则按 BM/S 模板分别配置关键项、普通项和语义检查标准。普通项缺失仅用于提醒，不参与完整度得分、不降低证据质量分、不单独阻断通过，也不提高整改优先级；关键项缺失阻断通过。检查项的语义审查用于检查内容是否清楚、具体、可执行，不能仅凭关键词命中判定合格；语义问题区分普通提醒与关键阻断。AI 评分失败的检查项标记 `needs_review`，单独出现在里程碑 `needs_review_items` 中，不计作确定未通过或整改清单项。缺少整项材料目录会生成明确的失败检查结果，不再静默跳过。
+检查规则按 BM/S 模板分别配置关键项、普通项和语义检查标准。普通项缺失每项扣 1 分（每检查项最多 10 分），并形成预警；关键项缺失阻断通过。检查项的语义审查用于检查内容是否清楚、具体、可执行，不能仅凭关键词命中判定合格；语义问题区分普通提醒与关键阻断。AI 评分失败时采用规则降级。缺少整项材料目录会生成明确的失败检查结果，不再静默跳过。
 
 附加字段：`review_scope=full|partial|merged`、`target_item_names:string[]`；复审另有 `recheck_scope=partial`、`raw_review_scope`、可选 `missing_target_items`。人工确认报告额外有 `force_pass`、`force_pass_base_run_id`、`force_pass_base_run_no`。历史报告允许缺少这些字段。
 
-所有审核报告响应均不再包含 `extracted_information`。历史数据不删除，前端无需调用任何实体信息提取接口；审核、复审、证据、报告导出和通知发送功能保持保留。
+所有审核报告响应均不再包含 `extracted_information`。历史旧实体信息不删除；已删除的全材料实体提取接口不恢复。当前新增的标准清单提取仅读取模板固定的两个工作簿，不生成主机/账号实体，也不参与审核结论。审核、复审、证据、报告导出和通知发送功能保持保留。
 
 ## 通用错误与下载规则
 

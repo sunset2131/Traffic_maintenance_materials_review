@@ -21,6 +21,7 @@ def init_db() -> None:
     _preserve_legacy_handover_tables()
     Base.metadata.create_all(bind=engine)
     _migrate_milestone_requested_version()
+    _migrate_workbook_extractions()
     _migrate_system_alias()
     _migrate_continuous_handover_email()
     # create_all skips every index when a prior interrupted migration already
@@ -63,6 +64,33 @@ def _migrate_system_alias() -> None:
         return
     with engine.begin() as connection:
         connection.execute(text("ALTER TABLE systems ADD COLUMN system_alias VARCHAR(255)"))
+
+
+def _migrate_workbook_extractions() -> None:
+    """Add columns introduced after initial workbook snapshot deployments."""
+    if not str(engine.url).startswith("sqlite"):
+        return
+    inspector = inspect(engine)
+    if "workbook_extractions" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("workbook_extractions")}
+    additions = {
+        "comparison_json": "TEXT NOT NULL DEFAULT '[]'",
+        "summary_inherited": "BOOLEAN NOT NULL DEFAULT 0",
+        "summary_source_run_id": "INTEGER",
+    }
+    missing = [(name, definition) for name, definition in additions.items() if name not in columns]
+    if not missing:
+        return
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            for name, definition in missing:
+                connection.execute(text(f'ALTER TABLE workbook_extractions ADD COLUMN "{name}" {definition}'))
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
 
 
 def _migrate_continuous_handover_email() -> None:

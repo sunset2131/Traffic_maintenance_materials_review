@@ -60,11 +60,13 @@ from services.source_evidence import (
 from services.system_service import SystemAliasValidationError
 from services.review_task_manager import ReviewTaskManager
 from services.milestone_summary_manager import MilestoneSummaryManager
+from services.workbook_summary_manager import WorkbookSummaryManager
 from services.milestone_summary_service import ensure_milestone_summary, retry_milestone_summary
 from services.milestone_timeline_service import list_milestones
 from services.review_task_service import recover_interrupted_tasks, review_task_counts
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
 from address_book_router import router as address_book_router
+from workbook_extraction_router import router as workbook_extraction_router
 
 # 日志配置
 logging.basicConfig(
@@ -83,10 +85,13 @@ async def lifespan(app: FastAPI):
     removed_uploads = cleanup_stale_review_uploads()
     interrupted_tasks = recover_interrupted_tasks(SessionLocal)
     milestone_summary_manager = MilestoneSummaryManager(SessionLocal)
+    workbook_summary_manager = WorkbookSummaryManager(SessionLocal)
     review_task_manager = ReviewTaskManager(SessionLocal)
     app.state.milestone_summary_manager = milestone_summary_manager
+    app.state.workbook_summary_manager = workbook_summary_manager
     app.state.review_task_manager = review_task_manager
     milestone_summary_manager.start()
+    workbook_summary_manager.start()
     review_task_manager.start()
     logger.info(f"上传目录: {UPLOAD_DIR}")
     logger.info(f"输出目录: {OUTPUT_DIR}")
@@ -97,6 +102,7 @@ async def lifespan(app: FastAPI):
     finally:
         review_task_manager.stop(wait=True)
         milestone_summary_manager.stop(wait=True)
+        workbook_summary_manager.stop(wait=True)
         engine.dispose()
 
 
@@ -109,6 +115,7 @@ app = FastAPI(
 
 app.include_router(review_task_router, prefix="/api")
 app.include_router(address_book_router, prefix="/api")
+app.include_router(workbook_extraction_router, prefix="/api")
 
 
 @app.get("/")
@@ -124,6 +131,7 @@ async def health_check():
         "review_task_manager": "ready" if manager is not None and manager.ready else "unavailable",
         "milestone_summary_manager": "ready" if getattr(app.state, "milestone_summary_manager", None) is not None and app.state.milestone_summary_manager.ready else "unavailable",
         "review_task_running": running_count,
+        "workbook_summary_manager": "ready" if getattr(app.state, "workbook_summary_manager", None) is not None and app.state.workbook_summary_manager.ready else "unavailable",
         "review_task_queued": queued_count,
         "source_preview_converter": "ready" if office_converter_available() else "unavailable",
     }

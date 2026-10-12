@@ -13,6 +13,7 @@ from db.models import ReviewItem, ReviewRun, System
 
 from .material_privacy import redact_material_payload, redact_material_report
 from .milestone_summary_service import ensure_milestone_summary
+from .workbook_extraction_service import stage_inherited_extractions
 
 from .system_service import (
     build_anonymous_system_name,
@@ -183,7 +184,7 @@ def stage_recheck_review(
     raw_report = _report_for_storage(raw_report)
     summary = merged_report.get("summary") or {}
     status = _status_from_summary(summary)
-    result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
+    result_message = _result_message(status)
     run_no = _next_run_no(db, system.id)
 
     run = ReviewRun(
@@ -297,6 +298,7 @@ def _stage_force_pass_review(
     db.add(run)
     db.flush()
     ensure_milestone_summary(db, run, notification_requested=True)
+    stage_inherited_extractions(db, base_run.id, run)
 
     for item in merged_report.get("check_results") or []:
         db.add(_build_review_item(run=run, system=system, item=item))
@@ -344,6 +346,8 @@ def update_system_alias(db: Session, system_id: int, alias) -> dict | None:
 
 
 def run_to_dict(run: ReviewRun) -> dict:
+    report = _loads_json(run.merged_report_json) or {}
+    summary = report.get("summary") or {}
     return {
         "id": run.id,
         "system_id": run.system_id,
@@ -363,6 +367,8 @@ def run_to_dict(run: ReviewRun) -> dict:
         "min_score": run.min_score,
         "max_score": run.max_score,
         "coverage_rate": run.coverage_rate,
+        "warning_count": _to_int(summary.get("warning_count")),
+        "review_outcome": summary.get("review_outcome", run.status),
         "target_item_names": _loads_json(run.target_item_names_json),
         "created_at": _dt(run.created_at),
     }
@@ -465,7 +471,7 @@ def item_to_dict(item: ReviewItem) -> dict:
         "score": item.score,
         "pass_threshold": item.pass_threshold,
         "passed": item.passed,
-        "pass": item.passed,
+        "pass": raw_item.get("pass", item.passed),
         "score_level": item.score_level,
         "review_status": raw_item.get("review_status", "passed" if item.passed else "failed"),
         "reason": item.reason,
@@ -526,7 +532,7 @@ def _stage_full_review_to_system(
     domain = str(report.get("domain") or system.domain or "未知")
     summary = report.get("summary") or {}
     status = _status_from_summary(summary)
-    result_message = PASS_MESSAGE if status == "passed" else FAIL_MESSAGE
+    result_message = _result_message(status)
     run_no = _next_run_no(db, system.id)
     run = ReviewRun(
         system_id=system.id,
@@ -609,7 +615,16 @@ def _build_review_item(run: ReviewRun, system: System, item: dict) -> ReviewItem
 
 
 def _status_from_summary(summary: dict) -> str:
+    outcome = summary.get("review_outcome")
+    if outcome in {"passed", "failed"}:
+        return outcome
     return "passed" if _to_int(summary.get("failed")) == 0 else "failed"
+
+
+def _result_message(status: str) -> str:
+    if status == "passed":
+        return PASS_MESSAGE
+    return FAIL_MESSAGE
 
 
 def _json_dumps(value: Any) -> str:

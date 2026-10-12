@@ -235,6 +235,7 @@ def review_task_to_dict(task: ReviewTask, run: ReviewRun | None = None) -> dict:
         # 关联审核记录的快照字段，供前端展示轮次与成绩；未完成时为空。
         "run_no": run.run_no if run is not None else None,
         "average_score": run.average_score if run is not None else None,
+        "warning_count": _run_summary_value(run, "warning_count") if run is not None else None,
         "review_status": run.status if run is not None else None,
         "source_file_name": task.source_file_name,
         "source_file_size": task.source_file_size,
@@ -244,6 +245,13 @@ def review_task_to_dict(task: ReviewTask, run: ReviewRun | None = None) -> dict:
         "started_at": _iso(task.started_at),
         "finished_at": _iso(task.finished_at),
     }
+
+
+def _run_summary_value(run: ReviewRun, key: str) -> int:
+    try:
+        return int((json.loads(run.merged_report_json or "{}").get("summary") or {}).get(key) or 0)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return 0
 
 
 def _validate_task_identity(

@@ -58,19 +58,31 @@ def build_report(
             "summary": { "total": int, "passed": int, "failed": int }
         }
     """
-    total = len(decisions)
-    passed = sum(1 for d in decisions if d.get("pass") is True)
-    failed = sum(1 for d in decisions if d.get("pass") is False)
-    unknown = total - passed - failed
+    normalized_decisions = []
+    for decision in decisions:
+        normalized = dict(decision)
+        if normalized.get("pass") is True:
+            normalized["review_status"] = "warning" if normalized.get("review_status") == "warning" else "passed"
+        else:
+            normalized["pass"] = False
+            normalized["review_status"] = "failed"
+        normalized_decisions.append(normalized)
+
+    total = len(normalized_decisions)
+    warning = sum(1 for d in normalized_decisions if d.get("review_status") == "warning")
+    failed = sum(1 for d in normalized_decisions if d.get("review_status") == "failed")
+    passed = sum(1 for d in normalized_decisions if d.get("pass") is True)
+    unknown = 0
 
     scores = [
         _to_number(d.get("score"))
-        for d in decisions
+        for d in normalized_decisions
         if _to_number(d.get("score")) is not None
     ]
     average_score = round(sum(scores) / len(scores), 2) if scores else 0
     min_score = min(scores) if scores else 0
     max_score = max(scores) if scores else 0
+    review_outcome = "failed" if failed else "passed"
 
     coverage_total = len(coverage)
     coverage_found = sum(1 for found in coverage.values() if found is True)
@@ -78,14 +90,16 @@ def build_report(
     summary = {
         "total": total,
         "passed": passed,
+        "warning_count": warning,
         "failed": failed,
         "unknown": unknown,
         "pass_rate": round(passed / total, 4) if total else 0,
+        "review_outcome": review_outcome,
         "average_score": average_score,
         "min_score": min_score,
         "max_score": max_score,
         "threshold": PASS_THRESHOLD,
-        "score_distribution": _score_distribution(decisions),
+        "score_distribution": _score_distribution(normalized_decisions),
         "coverage_total": coverage_total,
         "coverage_found": coverage_found,
         "coverage_missing": coverage_total - coverage_found,
@@ -95,8 +109,9 @@ def build_report(
     return {
         "system_name": domain_info.get("system_name", "未知"),
         "domain": domain_info.get("domain", "未知"),
-        "check_results": decisions,
-        "rectification_items": build_rectification_items(decisions),
+        "check_results": normalized_decisions,
+        "rectification_items": build_rectification_items(normalized_decisions),
+        "warning_items": [d for d in normalized_decisions if d.get("pass") is True and (d.get("review_status") == "warning" or d.get("semantic_findings"))],
         "coverage": coverage,
         "summary": summary,
     }
@@ -111,7 +126,7 @@ def build_rectification_items(decisions: list[dict]) -> list[dict]:
     """
     items = []
     for decision in decisions:
-        if decision.get("pass") is True or decision.get("review_status") == "needs_review":
+        if decision.get("pass") is True:
             continue
 
         missing_fields = _ensure_list(decision.get("missing_fields"))

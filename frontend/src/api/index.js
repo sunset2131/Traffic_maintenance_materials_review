@@ -164,6 +164,17 @@ export function deleteAddressBookContact(contactId) {
   return api.delete(`/address-book/contacts/${contactId}`).then((response) => response.data)
 }
 
+// 标准清单信息提取
+export function fetchSystemExtractions(systemId, runId = null) {
+  const params = {}
+  if (runId) params.run_id = runId
+  return api.get(`/systems/${systemId}/extractions`, { params }).then((response) => response.data)
+}
+
+export function retryAssetSummary(systemId, runId) {
+  return api.post(`/systems/${systemId}/runs/${runId}/extractions/assets-summary/retry`).then((response) => response.data)
+}
+
 export function downloadReviewRunPdf(runId) {
   return downloadReviewRunFile(runId, 'pdf')
 }

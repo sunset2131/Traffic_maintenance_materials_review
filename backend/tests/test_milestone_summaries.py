@@ -137,6 +137,37 @@ class MilestoneSummaryTest(unittest.TestCase):
                     summary_service.generate_milestone_summary(run)
             self.assertEqual(caught.exception.code, "MILESTONE_AI_RESPONSE_INCOMPLETE")
 
+    def test_warning_name_omission_does_not_fail_summary_generation(self):
+        run_id = self._run(
+            status="passed",
+            report={
+                "system_name": "订单系统",
+                "domain": "BM",
+                "check_results": [{
+                    "item_name": "资产配置管理",
+                    "pass": True,
+                    "review_status": "warning",
+                    "reason": "缺少普通字段资产ID",
+                    "optional_missing_fields": ["资产ID"],
+                    "suggestions": ["补充资产ID"],
+                }],
+                "summary": {"total": 1, "passed": 1, "failed": 0},
+            },
+        )
+        summary_without_warning_name = (
+            "当前材料：已提交订单系统材料。\n\n"
+            "已通过项：本轮检查通过，存在普通字段预警。\n\n"
+            "未通过项：无。\n\n"
+            "整改要求：无强制整改项。"
+        )
+        with self.Session() as db, patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+            summary_service,
+            "create_chat_completion",
+            return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=summary_without_warning_name))]),
+        ):
+            summary, _ = summary_service.generate_milestone_summary(db.get(ReviewRun, run_id))
+        self.assertIn("未通过项：无", summary)
+
     def test_process_summary_persists_ready_state_without_touching_review(self):
         run_id = self._run()
         with self.Session() as db:
@@ -294,10 +325,9 @@ class MilestoneSummaryTest(unittest.TestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["current"]["review_run_id"], run_id)
         self.assertEqual(result["current"]["failed_items"][0]["item_name"], "接口清单")
-        self.assertEqual(result["current"]["needs_review_items"], [])
         self.assertIsNone(result["current"]["summary_text"])
 
-    def test_milestone_facts_distinguish_needs_review_from_failure(self):
+    def test_milestone_facts_categorize_failed_items_without_needs_review(self):
         run_id = self._run(
             report={
                 "system_name": "订单系统",
@@ -305,7 +335,7 @@ class MilestoneSummaryTest(unittest.TestCase):
                 "check_results": [{
                     "item_name": "安全检查",
                     "pass": False,
-                    "review_status": "needs_review",
+                    "review_status": "failed",
                     "reason": "AI 服务暂不可用",
                     "missing_fields": [],
                     "critical_missing_fields": [],
@@ -316,8 +346,9 @@ class MilestoneSummaryTest(unittest.TestCase):
         )
         with self.Session() as db:
             facts = summary_service.build_milestone_facts(db.get(ReviewRun, run_id))
-        self.assertEqual(facts["failed_items"], [])
-        self.assertEqual(facts["needs_review_items"][0]["item_name"], "安全检查")
+        self.assertEqual(len(facts["failed_items"]), 1)
+        self.assertEqual(facts["failed_items"][0]["item_name"], "安全检查")
+        self.assertNotIn("needs_review_items", facts)
 
     def test_application_lifespan_starts_and_stops_milestone_worker(self):
         from fastapi import FastAPI

@@ -184,7 +184,12 @@
                         @open-item="openEvidence"
                         @open-fields="openFields"
                       />
-                      <ExtractedView v-else-if="activeTab === 'extracted'" />
+                      <ExtractedView
+                        v-else-if="activeTab === 'extracted'"
+                        :system-id="systemId"
+                        :run-id="runId"
+                        :rounds="runs"
+                      />
                       <TodoPlaceholder v-else-if="activeTab === 'monitor'" title="监控命令参考" :icon="SquareTerminal" hint="该功能尚在建设中，敬请期待。" />
                       <RectificationView v-else-if="activeTab === 'rectification'" :report="report" />
                       <ContactsView

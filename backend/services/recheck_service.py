@@ -49,14 +49,14 @@ def get_recheck_basis(
         raise RecheckStateError("该系统暂无可复审的审核记录")
 
     previous_report = _loads_report(latest_run.merged_report_json)
-    failed_item_names = _failed_item_names(previous_report)
+    failed_item_names = _recheck_item_names(previous_report)
     return {
         "system_id": system.id,
         "base_run_id": latest_run.id,
         "base_status": latest_run.status,
         "previous_report": previous_report,
         "failed_item_names": failed_item_names,
-        "needs_recheck": latest_run.status != "passed" and bool(failed_item_names),
+        "needs_recheck": bool(failed_item_names),
     }
 
 
@@ -77,8 +77,8 @@ def recheck_failed_items(
         raise RecheckStateError("该系统暂无可复审的审核记录")
 
     previous_report = _loads_report(latest_run.merged_report_json)
-    failed_item_names = _failed_item_names(previous_report)
-    if latest_run.status == "passed" or not failed_item_names:
+    failed_item_names = _recheck_item_names(previous_report)
+    if not failed_item_names:
         return {
             "message": PASSED_MESSAGE,
             "status": "passed",
@@ -167,6 +167,19 @@ def _get_latest_run(db: Session, system: System) -> ReviewRun | None:
 
 
 def _failed_item_names(report: dict) -> list[str]:
+    names = []
+    seen = set()
+    for item in report.get("check_results") or []:
+        if item.get("pass") is True:
+            continue
+        name = str(item.get("item_name") or "").strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def _recheck_item_names(report: dict) -> list[str]:
     names = []
     seen = set()
     for item in report.get("check_results") or []:

@@ -46,12 +46,6 @@
           <span v-for="item in current.failed_items" :key="item.item_name" class="rounded-full border border-rose-200 bg-rose-50/80 px-2.5 py-1 text-xs font-medium text-rose-700">{{ item.item_name }}</span>
         </div>
       </div>
-      <div v-if="current.needs_review_items?.length" class="mt-3">
-        <h4 class="text-xs font-semibold text-slate-500">待人工复核项（{{ current.needs_review_items.length }}）</h4>
-        <div class="mt-2 flex flex-wrap gap-2">
-          <span v-for="item in current.needs_review_items" :key="item.item_name" class="rounded-full border border-amber-200 bg-amber-50/80 px-2.5 py-1 text-xs font-medium text-amber-700">{{ item.item_name }}</span>
-        </div>
-      </div>
       <div v-if="current.passed_items?.length" class="mt-3">
         <h4 class="text-xs font-semibold text-slate-500">已通过项（{{ current.passed_items.length }}）</h4>
         <div class="mt-2 flex flex-wrap gap-2">
@@ -124,13 +118,6 @@
               </span>
             </div>
 
-            <!-- 待复核项标签 -->
-            <div v-if="event.needs_review_items?.length" class="mt-2 flex flex-wrap items-center gap-1.5">
-              <span class="text-[0.68rem] text-amber-500 font-medium">待复核:</span>
-              <span v-for="item in event.needs_review_items" :key="item.item_name" class="rounded-full border border-amber-200 bg-amber-50/80 px-2 py-0.5 text-[0.7rem] font-medium text-amber-700">
-                {{ item.item_name }}
-              </span>
-            </div>
           </div>
         </li>
       </ol>

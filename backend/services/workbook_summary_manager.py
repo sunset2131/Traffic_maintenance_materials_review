@@ -1,0 +1,52 @@
+"""Independent consumer for persisted asset overview jobs."""
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+from services.workbook_extraction_service import claim_summary, process_summary
+
+logger = logging.getLogger(__name__)
+
+
+class WorkbookSummaryManager:
+    def __init__(self, session_factory):
+        self._session_factory = session_factory
+        self._executor = None
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self.ready = False
+
+    def start(self):
+        if self._executor is not None:
+            return
+        self._stop.clear()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asset-summary")
+        self.ready = True
+        self._executor.submit(self._consume)
+
+    def wake(self):
+        self._wake.set()
+
+    def stop(self, wait=False):
+        self.ready = False
+        self._stop.set()
+        self._wake.set()
+        executor, self._executor = self._executor, None
+        if executor is not None:
+            executor.shutdown(wait=wait, cancel_futures=True)
+
+    def _consume(self):
+        try:
+            while not self._stop.is_set():
+                self._wake.clear()
+                try:
+                    extraction_id = claim_summary(self._session_factory)
+                    if extraction_id is not None:
+                        process_summary(self._session_factory, extraction_id)
+                    else:
+                        self._wake.wait(timeout=1)
+                except Exception:
+                    logger.exception("资产概述队列处理异常")
+                    self._wake.wait(timeout=1)
+        finally:
+            self.ready = False

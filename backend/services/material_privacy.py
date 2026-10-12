@@ -17,7 +17,7 @@ _LABELED_HOST_RE = re.compile(r"(主机名|主机|服务器|节点)\s*[:：]\s*(
 _PERSON_KEYS = {
     "username", "user_name", "account", "account_name", "account_username",
     "person", "person_name", "contact", "contact_name", "owner", "owner_name",
-    "\u8d1f\u8d23\u4eba", "\u8054\u7cfb\u4eba", "\u59d3\u540d", "\u4eba\u5458", "\u7528\u6237", "\u8d26\u53f7", "\u8d26\u6237",
+    "\u8d1f\u8d23\u4eba", "\u8054\u7cfb\u4eba", "\u59d3\u540d", "\u4eba\u5458", "\u7528\u6237", "\u7528\u6237id", "\u8d26\u53f7", "\u8d26\u6237", "\u8d26\u53f7\u540d", "\u5e10\u53f7", "\u5e10\u53f7\u540d",
 }
 _EMAIL_KEYS = {"email", "e_mail", "\u90ae\u7bb1", "\u90ae\u7bb1\u5730\u5740"}
 _PHONE_KEYS = {"phone", "telephone", "tel", "mobile", "mobile_phone", "\u7535\u8bdd", "\u624b\u673a", "\u8054\u7cfb\u7535\u8bdd", "\u8054\u7cfb\u65b9\u5f0f"}
