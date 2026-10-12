@@ -11,7 +11,7 @@ from typing import Callable
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from config import NOTIFICATION_ENABLED, UPLOAD_DIR
+from config import UPLOAD_DIR
 from db.models import ReviewTask, System
 from pipeline.orchestrator import run as run_pipeline
 from services.contact_service import stage_replace_system_contacts
@@ -83,15 +83,6 @@ def run_review_task(
         system_id,
         run_id,
     )
-    if not NOTIFICATION_ENABLED or notification_scheduler is None:
-        return
-    if task_input.task_type == "new_full" and run_no != 1:
-        return
-    try:
-        notification_scheduler(run_id)
-        logger.info("review_task_notification_scheduled task_id=%s review_run_id=%s", task_id, run_id)
-    except Exception:
-        logger.exception("审核通知调度失败: task_id=%s review_run_id=%s", task_id, run_id)
 
 
 def _load_task_input(

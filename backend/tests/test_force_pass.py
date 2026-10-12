@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from db.models import Base, ReviewItem, ReviewRun, ReviewTask, System, SystemContact
 from services.force_pass_service import ForcePassError, force_pass_system
+from services.milestone_summary_service import ensure_milestone_summary
 from services.notification_service import send_review_run_notification
 from services.review_store import FORCE_PASS_MESSAGE
 
@@ -69,7 +70,7 @@ class ForcePassServiceTest(unittest.TestCase):
                 force_pass_system(db, system_id)
             self.assertEqual(ctx.exception.status_code, 409)
 
-    def test_force_pass_notification_bypasses_disabled_flag(self):
+    def test_force_pass_notification_respects_disabled_flag(self):
         with self.Session() as db:
             system_id = self._system_with_failed_run(db)
             db.add(SystemContact(
@@ -87,10 +88,73 @@ class ForcePassServiceTest(unittest.TestCase):
             send_email.return_value = {"status": "sent"}
             with self.Session() as db:
                 summary = send_review_run_notification(db, result["run"]["id"])
-            self.assertEqual(summary["status"], "sent")
-            send_email.assert_called_once()
-            subject = send_email.call_args.kwargs["subject"]
-            self.assertIn("人工确认", subject)
+            self.assertEqual(summary["reason"], "notification_disabled")
+            send_email.assert_not_called()
+
+    def test_notification_uses_current_system_alias_and_includes_milestone(self):
+        with self.Session() as db:
+            system_id = self._system_with_failed_run(db)
+            system = db.get(System, system_id)
+            system.system_alias = "当前展示系统名"
+            db.add(SystemContact(system_id=system_id, name="张三", email="ops@example.com", enabled=True))
+            run = db.query(ReviewRun).filter_by(system_id=system_id).one()
+            milestone = ensure_milestone_summary(db, run, notification_requested=True)
+            milestone.status = "ready"
+            milestone.summary_text = "当前材料：本轮材料。\n\n已通过项：无。\n\n未通过项：监控服务未通过。\n\n整改要求：补充监控联系人。"
+            db.commit()
+            run_id = run.id
+
+        with patch("services.notification_service.NOTIFICATION_ENABLED", True), \
+             patch("services.notification_service.build_review_pdf", return_value=b"%PDF") as build_pdf, \
+             patch("services.notification_service.send_email") as send_email:
+            send_email.return_value = {"status": "sent"}
+            with self.Session() as db:
+                result = send_review_run_notification(db, run_id)
+            self.assertEqual(result["status"], "sent")
+            kwargs = send_email.call_args.kwargs
+            self.assertIn("当前展示系统名", kwargs["subject"])
+            self.assertIn("当前展示系统名", kwargs["html_body"])
+            self.assertIn("交维进度说明", kwargs["html_body"])
+            self.assertIn("整改要求：补充监控联系人。", kwargs["html_body"])
+            self.assertIn("当前展示系统名", build_pdf.call_args.args[1]["system_name"])
+            self.assertEqual(build_pdf.call_args.kwargs["progress"]["status"], "ready")
+
+    def test_notification_marks_unavailable_milestone_when_summary_generation_failed(self):
+        with self.Session() as db:
+            system_id = self._system_with_failed_run(db)
+            db.add(SystemContact(system_id=system_id, email="ops@example.com", enabled=True))
+            run = db.query(ReviewRun).filter_by(system_id=system_id).one()
+            milestone = ensure_milestone_summary(db, run, notification_requested=True)
+            milestone.status = "failed"
+            milestone.error_code = "MILESTONE_AI_REQUEST_FAILED"
+            db.commit()
+            run_id = run.id
+
+        with patch("services.notification_service.NOTIFICATION_ENABLED", True), \
+             patch("services.notification_service.build_review_pdf", return_value=b"%PDF") as build_pdf, \
+             patch("services.notification_service.send_email") as send_email:
+            with self.Session() as db:
+                send_review_run_notification(db, run_id)
+            body = send_email.call_args.kwargs["html_body"]
+            self.assertIn("进度说明生成失败", body)
+            self.assertIn("监控服务", body)
+            self.assertEqual(build_pdf.call_args.kwargs["progress"]["status"], "failed")
+
+    def test_pdf_report_contains_milestone_paragraphs(self):
+        import pymupdf
+        from services.pdf_report import build_review_pdf
+
+        progress_text = "当前材料：本轮材料。\n\n已通过项：系统架构已通过。\n\n未通过项：监控服务未通过。\n\n整改要求：补充监控联系人。"
+        with self.Session() as db:
+            system_id = self._system_with_failed_run(db)
+            run = db.query(ReviewRun).filter_by(system_id=system_id).one()
+            report = json.loads(run.merged_report_json)
+
+        pdf_bytes = build_review_pdf(run, report, progress={"status": "ready", "text": progress_text})
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+            extracted = "\n".join(page.get_text() for page in document)
+        self.assertIn("交维进度说明", extracted)
+        self.assertIn("整改要求：补充监控联系人。", extracted)
 
     def _system_with_failed_run(self, db, status="failed") -> int:
         system = System(

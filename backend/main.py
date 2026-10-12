@@ -44,7 +44,6 @@ from services.contact_service import (
     replace_system_contacts,
 )
 from services.force_pass_service import ForcePassError, force_pass_system
-from services.notification_service import send_review_run_notification
 from services.review_store import (
     get_review_run_detail,
     get_review_run_raw,
@@ -59,7 +58,7 @@ from services.source_evidence import (
     office_converter_available,
 )
 from services.system_service import SystemAliasValidationError
-from services.review_task_manager import NotificationDispatcher, ReviewTaskManager
+from services.review_task_manager import ReviewTaskManager
 from services.milestone_summary_manager import MilestoneSummaryManager
 from services.milestone_summary_service import ensure_milestone_summary, retry_milestone_summary
 from services.milestone_timeline_service import list_milestones
@@ -83,13 +82,8 @@ async def lifespan(app: FastAPI):
     init_db()
     removed_uploads = cleanup_stale_review_uploads()
     interrupted_tasks = recover_interrupted_tasks(SessionLocal)
-    notification_dispatcher = NotificationDispatcher(SessionLocal)
     milestone_summary_manager = MilestoneSummaryManager(SessionLocal)
-    review_task_manager = ReviewTaskManager(
-        SessionLocal,
-        notification_scheduler=notification_dispatcher.schedule,
-    )
-    app.state.notification_dispatcher = notification_dispatcher
+    review_task_manager = ReviewTaskManager(SessionLocal)
     app.state.milestone_summary_manager = milestone_summary_manager
     app.state.review_task_manager = review_task_manager
     milestone_summary_manager.start()
@@ -103,7 +97,6 @@ async def lifespan(app: FastAPI):
     finally:
         review_task_manager.stop(wait=True)
         milestone_summary_manager.stop(wait=True)
-        notification_dispatcher.close(wait=True)
         engine.dispose()
 
 
@@ -230,16 +223,6 @@ async def force_pass_system_review(system_id: int, request: Request):
         logger.exception("人工确认通过失败: system_id=%s", system_id)
         raise HTTPException(status_code=500, detail=f"人工确认通过失败: {str(e)}")
 
-    run_id = result["run"]["id"]
-    dispatcher = getattr(request.app.state, "notification_dispatcher", None)
-    try:
-        if dispatcher is not None:
-            dispatcher.schedule(run_id)
-        else:
-            with SessionLocal() as db:
-                send_review_run_notification(db, run_id)
-    except Exception:
-        logger.exception("人工确认通过后通知调度失败: run_id=%s", run_id)
     result["message"] = "已人工确认通过。"
     return result
 

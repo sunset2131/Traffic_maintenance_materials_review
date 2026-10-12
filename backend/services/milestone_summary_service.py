@@ -32,7 +32,9 @@ class MilestoneSummaryError(Exception):
         self.message = message
 
 
-def ensure_milestone_summary(db: Session, run: ReviewRun) -> ReviewMilestoneSummary:
+def ensure_milestone_summary(
+    db: Session, run: ReviewRun, *, notification_requested: bool = False
+) -> ReviewMilestoneSummary:
     db.execute(
         sqlite_insert(ReviewMilestoneSummary)
         .values(
@@ -41,12 +43,16 @@ def ensure_milestone_summary(db: Session, run: ReviewRun) -> ReviewMilestoneSumm
             source_report_hash=hashlib.sha256((run.merged_report_json or "{}").encode("utf-8")).hexdigest(),
             prompt_version=PROMPT_VERSION,
             requested_prompt_version=PROMPT_VERSION,
+            notification_requested=notification_requested,
         )
         .on_conflict_do_nothing(index_elements=["review_run_id"])
     )
-    return db.execute(
+    summary = db.execute(
         select(ReviewMilestoneSummary).where(ReviewMilestoneSummary.review_run_id == run.id)
     ).scalar_one()
+    if notification_requested:
+        summary.notification_requested = True
+    return summary
 
 
 def build_milestone_facts(run: ReviewRun, report: dict | None = None) -> dict:
@@ -78,7 +84,7 @@ def build_milestone_facts(run: ReviewRun, report: dict | None = None) -> dict:
             failed_items.append(item)
 
     force_pass = run.review_type == "force_pass" or report.get("force_pass") is True
-    system_name = run.system_name
+    system_name = run.system.system_alias or run.system.system_name if run.system is not None else run.system_name
     source_name = run.source_file_name
     safe_report = redact_material_payload(
         {"system_name": system_name, "source_file_name": source_name},
@@ -289,6 +295,7 @@ def retry_milestone_summary(db: Session, run_id: int) -> ReviewMilestoneSummary 
     if row.status != "failed":
         return row
     row.status = "pending"
+    row.notification_dispatched = False
     row.summary_text = None
     row.model_name = None
     row.generated_at = None

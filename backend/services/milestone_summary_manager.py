@@ -11,6 +11,8 @@ from typing import Callable
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session, load_only
 
+from config import NOTIFICATION_ENABLED
+from services.notification_service import send_review_run_notification
 from db.models import ReviewMilestoneSummary, ReviewRun
 from services.milestone_summary_service import (
     MAX_ATTEMPTS,
@@ -71,6 +73,7 @@ class MilestoneSummaryManager:
                     self._recover_expired_claims()
                     self._backfill_batch()
                     self._upgrade_legacy_batch()
+                    self._dispatch_pending_notifications()
                     summary_id = claim_next_summary(self._session_factory)
                 except Exception:
                     logger.exception("里程碑摘要队列轮询失败")
@@ -81,12 +84,55 @@ class MilestoneSummaryManager:
                     continue
                 try:
                     process_milestone_summary(self._session_factory, summary_id)
+                    self._dispatch_terminal_notification(summary_id)
                 except Exception:
                     logger.exception("里程碑摘要处理失败: summary_id=%s", summary_id)
         except Exception:
             logger.critical("里程碑摘要后台消费循环异常终止", exc_info=True)
             with self._lock:
                 self._ready = False
+
+    def _dispatch_terminal_notification(self, summary_id: int) -> None:
+        if not NOTIFICATION_ENABLED:
+            return
+        with self._session_factory() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            summary = db.get(ReviewMilestoneSummary, summary_id)
+            if (
+                summary is None or not summary.notification_requested or summary.notification_dispatched
+                or summary.status not in {"ready", "failed"}
+            ):
+                db.commit()
+                return
+            summary.notification_dispatched = True
+            run_id = summary.review_run_id
+            db.commit()
+        try:
+            with self._session_factory() as db:
+                send_review_run_notification(db, run_id)
+        except Exception:
+            with self._session_factory() as db:
+                db.execute(text("BEGIN IMMEDIATE"))
+                summary = db.get(ReviewMilestoneSummary, summary_id)
+                if summary is not None:
+                    summary.notification_dispatched = False
+                    db.commit()
+            logger.exception("进度说明终态后通知调度失败: summary_id=%s", summary_id)
+
+    def _dispatch_pending_notifications(self, limit: int = 100) -> None:
+        with self._session_factory() as db:
+            pending = db.execute(
+                select(ReviewMilestoneSummary.id)
+                .where(
+                    ReviewMilestoneSummary.notification_requested.is_(True),
+                    ReviewMilestoneSummary.notification_dispatched.is_(False),
+                    ReviewMilestoneSummary.status.in_(("ready", "failed")),
+                )
+                .order_by(ReviewMilestoneSummary.id)
+                .limit(limit)
+            ).scalars().all()
+        for summary_id in pending:
+            self._dispatch_terminal_notification(summary_id)
 
     def _backfill_batch(self, limit: int = 100) -> None:
         with self._session_factory() as db:

@@ -144,6 +144,8 @@ class ReviewMilestoneSummary(Base):
     model_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     requested_prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    notification_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    notification_dispatched: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     source_report_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

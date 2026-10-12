@@ -317,6 +317,46 @@ class MilestoneSummaryTest(unittest.TestCase):
         asyncio.run(run_lifespan())
         self.assertFalse(app.state.milestone_summary_manager.ready)
 
+    def test_terminal_summary_dispatches_one_notification_for_requested_runs_only(self):
+        requested_run_id = self._run()
+        historical_run_id = self._run()
+        with self.Session() as db:
+            requested = summary_service.ensure_milestone_summary(
+                db, db.get(ReviewRun, requested_run_id), notification_requested=True
+            )
+            requested.status = "ready"
+            requested.summary_text = VALID_SUMMARY
+            historical = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, historical_run_id))
+            historical.status = "failed"
+            db.commit()
+            requested_summary_id = requested.id
+            historical_summary_id = historical.id
+
+        scheduler = unittest.mock.Mock()
+        manager = MilestoneSummaryManager(self.Session)
+        with patch("services.milestone_summary_manager.send_review_run_notification") as send_notification:
+            send_notification.side_effect = lambda db, run_id: scheduler(run_id)
+            with patch("services.milestone_summary_manager.NOTIFICATION_ENABLED", True):
+                manager._dispatch_terminal_notification(requested_summary_id)
+                manager._dispatch_pending_notifications()
+                manager._dispatch_terminal_notification(historical_summary_id)
+
+        scheduler.assert_called_once_with(requested_run_id)
+        with self.Session() as db:
+            self.assertTrue(db.get(ReviewMilestoneSummary, requested_summary_id).notification_dispatched)
+            self.assertFalse(db.get(ReviewMilestoneSummary, historical_summary_id).notification_dispatched)
+
+    def test_retry_after_delivery_failure_reenables_one_notification_attempt(self):
+        run_id = self._run()
+        with self.Session() as db:
+            row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id), notification_requested=True)
+            row.status = "failed"
+            row.notification_dispatched = True
+            db.commit()
+            row = summary_service.retry_milestone_summary(db, run_id)
+            self.assertFalse(row.notification_dispatched)
+            self.assertEqual(row.status, "pending")
+
     def test_four_paragraph_format_and_failed_item_coverage_are_enforced(self):
         run_id = self._run()
         invalid = [

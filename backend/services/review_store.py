@@ -220,7 +220,7 @@ def stage_recheck_review(
         if str(item.get("item_name") or "") in current_item_names:
             item["evidence_run_id"] = run.id
     run.merged_report_json = _json_dumps(merged_report)
-    ensure_milestone_summary(db, run)
+    ensure_milestone_summary(db, run, notification_requested=True)
 
     for item in merged_report.get("check_results") or []:
         db.add(_build_review_item(run=run, system=system, item=item))
@@ -296,7 +296,7 @@ def _stage_force_pass_review(
     )
     db.add(run)
     db.flush()
-    ensure_milestone_summary(db, run)
+    ensure_milestone_summary(db, run, notification_requested=True)
 
     for item in merged_report.get("check_results") or []:
         db.add(_build_review_item(run=run, system=system, item=item))
@@ -552,7 +552,7 @@ def _stage_full_review_to_system(
     report_json = _json_dumps(report)
     run.merged_report_json = report_json
     run.raw_report_json = report_json
-    ensure_milestone_summary(db, run)
+    ensure_milestone_summary(db, run, notification_requested=True)
 
     for item in report.get("check_results") or []:
         db.add(_build_review_item(run=run, system=system, item=item))

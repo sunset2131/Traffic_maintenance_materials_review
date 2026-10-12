@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from config import NOTIFICATION_ENABLED
-from db.models import ReviewNotification, ReviewRun, SystemContact
+from db.models import ReviewMilestoneSummary, ReviewNotification, ReviewRun, SystemContact
 
 from .contact_service import get_enabled_contacts
 from .email_service import send_email
@@ -51,7 +51,7 @@ def send_review_run_notification(db: Session, run_id: int) -> dict:
     if system is None:
         return {"status": "skipped", "reason": "system_not_found", "run_id": run.id}
 
-    if not NOTIFICATION_ENABLED and run.review_type != "force_pass":
+    if not NOTIFICATION_ENABLED:
         return {"status": "skipped", "reason": "notification_disabled", "run_id": run.id}
 
     contacts = get_enabled_contacts(db, run.system_id)
@@ -64,11 +64,17 @@ def send_review_run_notification(db: Session, run_id: int) -> dict:
         }
 
     merged_report = _load_merged_report(run)
-    subject = _build_subject(run)
-    html_body = _build_html_body(run, merged_report)
+    display_name = system.system_alias or system.system_name
+    merged_report["system_name"] = display_name
+    milestone = db.execute(
+        select(ReviewMilestoneSummary).where(ReviewMilestoneSummary.review_run_id == run.id)
+    ).scalar_one_or_none()
+    progress = _milestone_notification_content(milestone)
+    subject = _build_subject(run, display_name)
+    html_body = _build_html_body(run, merged_report, display_name, progress)
 
     try:
-        pdf_bytes = build_review_pdf(run, merged_report)
+        pdf_bytes = build_review_pdf(run, merged_report, progress=progress)
     except Exception as exc:
         error_message = f"PDF 报告生成失败: {exc}"
         results = [
@@ -185,35 +191,57 @@ def _load_merged_report(run: ReviewRun) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _build_subject(run: ReviewRun) -> str:
+def _build_subject(run: ReviewRun, system_name: str | None = None) -> str:
+    system_name = system_name or run.system_name
     if run.review_type == "force_pass":
-        return f"交维材料审核通过（人工确认）：{run.system_name}"
+        return f"交维材料审核通过（人工确认）：{system_name}"
     status_text = _status_text(run.status)
-    return f"交维材料审核{status_text}：{run.system_name}"
+    return f"交维材料审核{status_text}：{system_name}"
 
 
-def _build_html_body(run: ReviewRun, report: dict) -> str:
+def _build_html_body(run: ReviewRun, report: dict, system_name: str | None = None, progress=None) -> str:
     summary = report.get("summary") or {}
     check_results = report.get("check_results") or []
     rectification_items = _rectification_items(report, check_results)
 
     return "\n".join([
         "<html><body>",
-        f"<h2>{_escape(run.system_name)}交维材料审核通知</h2>",
+        f"<h2>{_escape(system_name or run.system_name)}交维材料审核通知</h2>",
         _notification_intro(run),
-        _summary_table(run, summary),
+        _milestone_html(progress),
+        _summary_table(run, summary, system_name),
         _check_results_table(check_results),
         _rectification_table(rectification_items),
         "</body></html>",
     ])
 
 
-def _summary_table(run: ReviewRun, summary: dict) -> str:
+def _milestone_notification_content(summary):
+    if summary is not None and summary.status == "ready" and summary.summary_text:
+        return {"status": "ready", "text": summary.summary_text}
+    if summary is not None and summary.status == "failed":
+        return {"status": "failed", "text": "进度说明生成失败，请在系统中查看结构化审核结果。"}
+    return {"status": "unavailable", "text": "本轮进度说明暂不可用，请在系统中查看结构化审核结果。"}
+
+
+def _milestone_html(progress) -> str:
+    if not progress:
+        return ""
+    title = "交维进度说明"
+    paragraphs = [
+        f"<p>{_escape(paragraph)}</p>"
+        for paragraph in str(progress.get("text") or "").split("\n\n")
+        if paragraph.strip()
+    ]
+    return f"<h3>{title}</h3>{''.join(paragraphs)}"
+
+
+def _summary_table(run: ReviewRun, summary: dict, system_name: str | None = None) -> str:
     total = summary.get("total", run.total)
     passed = summary.get("passed", run.passed)
     failed = summary.get("failed", run.failed)
     rows = [
-        ("系统名称", run.system_name),
+        ("系统名称", system_name or run.system_name),
         ("域类型", run.domain),
         ("审核次数", f"第 {run.run_no} 次"),
         ("审核类型", _review_type_text(run.review_type)),

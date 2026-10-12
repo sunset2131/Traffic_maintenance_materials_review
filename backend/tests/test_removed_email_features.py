@@ -25,10 +25,7 @@ class RemovedEmailFeaturesTests(unittest.TestCase):
         self.assertFalse(any("/handover-email" in path for path in paths))
         self.assertFalse(any("system-information-profile" in path for path in paths))
 
-    def test_force_pass_schedules_email_without_returning_send_status(self):
-        previous_dispatcher = getattr(main.app.state, "notification_dispatcher", None)
-        dispatcher = SimpleNamespace(schedule=Mock())
-        main.app.state.notification_dispatcher = dispatcher
+    def test_force_pass_defers_email_until_progress_summary_is_ready(self):
         request = Request({
             "type": "http",
             "asgi": {"version": "3.0"},
@@ -49,20 +46,12 @@ class RemovedEmailFeaturesTests(unittest.TestCase):
         session_factory.return_value.__enter__.return_value = object()
         session_factory.return_value.__exit__.return_value = False
 
-        try:
-            with patch.object(main, "SessionLocal", session_factory), patch.object(
-                main,
-                "force_pass_system",
-                return_value={"run": {"id": 42}, "message": "temporary"},
-            ):
-                result = asyncio.run(main.force_pass_system_review(1, request))
-        finally:
-            if previous_dispatcher is None:
-                del main.app.state.notification_dispatcher
-            else:
-                main.app.state.notification_dispatcher = previous_dispatcher
-
-        dispatcher.schedule.assert_called_once_with(42)
+        with patch.object(main, "SessionLocal", session_factory), patch.object(
+            main,
+            "force_pass_system",
+            return_value={"run": {"id": 42}, "message": "temporary"},
+        ):
+            result = asyncio.run(main.force_pass_system_review(1, request))
         self.assertNotIn("notification", result)
         self.assertEqual(result["message"], "已人工确认通过。")
 

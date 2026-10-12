@@ -29,7 +29,7 @@ PDF_FIELD_VALUE_LIMIT = 180
 PDF_FIELD_EVIDENCE_LIMIT = 160
 
 
-def build_review_pdf(run: Any, merged_report: dict) -> bytes:
+def build_review_pdf(run: Any, merged_report: dict, *, progress: dict | None = None) -> bytes:
     """Build a PDF report from a ReviewRun-like object and merged report dict."""
     try:
         from reportlab.lib import colors
@@ -112,6 +112,12 @@ def build_review_pdf(run: Any, merged_report: dict) -> bytes:
     story = []
     story.append(_paragraph("交维材料 AI 审核报告", styles["title"]))
     story.extend(_summary_section(run, merged_report, styles, LongTable, TableStyle, colors, Spacer))
+    if progress:
+        story.append(_paragraph("交维进度说明", styles["h1"]))
+        for paragraph in str(progress.get("text") or "").split("\n\n"):
+            if paragraph.strip():
+                story.append(_paragraph(paragraph, styles["body"]))
+                story.append(Spacer(1, 4))
     story.extend(_rectification_section(merged_report, styles, KeepTogether, LongTable, TableStyle, colors, Spacer))
     story.append(PageBreak())
     story.extend(_check_detail_section(merged_report, styles, KeepTogether, LongTable, TableStyle, colors, Spacer))

@@ -41,6 +41,10 @@ def _migrate_milestone_requested_version() -> None:
             columns = {column["name"] for column in inspect(connection).get_columns("review_milestone_summaries")}
             if "requested_prompt_version" not in columns:
                 connection.execute(text("ALTER TABLE review_milestone_summaries ADD COLUMN requested_prompt_version VARCHAR(64)"))
+            if "notification_requested" not in columns:
+                connection.execute(text("ALTER TABLE review_milestone_summaries ADD COLUMN notification_requested BOOLEAN NOT NULL DEFAULT 0"))
+            if "notification_dispatched" not in columns:
+                connection.execute(text("ALTER TABLE review_milestone_summaries ADD COLUMN notification_dispatched BOOLEAN NOT NULL DEFAULT 0"))
             connection.commit()
         except Exception:
             connection.rollback()
