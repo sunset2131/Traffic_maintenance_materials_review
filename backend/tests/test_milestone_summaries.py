@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from datetime import datetime, timedelta
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -17,6 +18,9 @@ from services import milestone_summary_service as summary_service
 from services.milestone_summary_manager import MilestoneSummaryManager
 from services.milestone_timeline_service import list_milestones
 import main as main_module
+
+
+VALID_SUMMARY = "当前材料：本次提交订单材料。\n\n已通过项：系统架构材料完整，已通过。\n\n未通过项：接口清单未通过，缺少调用方。\n\n整改要求：请补充接口清单的调用方。"
 
 
 class MilestoneSummaryTest(unittest.TestCase):
@@ -105,7 +109,7 @@ class MilestoneSummaryTest(unittest.TestCase):
         with self.Session() as db:
             run = db.get(ReviewRun, run_id)
             captured = {}
-            response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="本次提交订单材料，系统架构已通过。接口清单仍未通过，缺少调用方，请补充接口调用方。"))])
+            response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=VALID_SUMMARY))])
             with patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
                 summary_service, "create_chat_completion", return_value=response
             ) as completion:
@@ -125,7 +129,7 @@ class MilestoneSummaryTest(unittest.TestCase):
         run_id = self._run()
         with self.Session() as db:
             run = db.get(ReviewRun, run_id)
-            response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="本轮需要整改。"))])
+            response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=VALID_SUMMARY.replace("接口清单", "某检查项")))])
             with patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
                 summary_service, "create_chat_completion", return_value=response
             ):
@@ -140,7 +144,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             summary_id = row.id
             db.commit()
         summary_service.claim_next_summary(self.Session)
-        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="本次提交订单材料，系统架构已通过。接口清单仍未通过，缺少调用方，请补充接口调用方。"))])
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=VALID_SUMMARY))])
         with patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
             summary_service, "create_chat_completion", return_value=response
         ):
@@ -312,6 +316,193 @@ class MilestoneSummaryTest(unittest.TestCase):
 
         asyncio.run(run_lifespan())
         self.assertFalse(app.state.milestone_summary_manager.ready)
+
+    def test_four_paragraph_format_and_failed_item_coverage_are_enforced(self):
+        run_id = self._run()
+        invalid = [
+            "本次提交材料，接口清单未通过。",
+            VALID_SUMMARY.replace("当前材料：本次提交订单材料。", "当前材料："),
+            VALID_SUMMARY.replace("已通过项：", "当前材料："),
+            VALID_SUMMARY.replace("\n\n", "\n"),
+            VALID_SUMMARY + "\n\n其他：说明。",
+            VALID_SUMMARY.replace("系统架构材料完整", "\n- 系统架构材料完整"),
+            VALID_SUMMARY.replace("整改要求：请补充接口清单的调用方。", "整改要求：请补充调用方。"),
+            VALID_SUMMARY.replace("未通过项：接口清单", "未通过项：某项"),
+        ]
+        with self.Session() as db:
+            run = db.get(ReviewRun, run_id)
+            for content in invalid:
+                response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+                with self.subTest(content=content), patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+                    summary_service, "create_chat_completion", return_value=response
+                ):
+                    with self.assertRaises(summary_service.MilestoneSummaryError):
+                        summary_service.generate_milestone_summary(run)
+
+    def test_legacy_upgrade_replaces_old_text_and_does_not_reset_failed_v2_on_restart(self):
+        run_id = self._run(review_type="recheck")
+        generated_at = datetime(2026, 10, 1)
+        with self.Session() as db:
+            row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
+            row.prompt_version = "milestone-progress-v1"
+            row.requested_prompt_version = None
+            row.status = "ready"
+            row.summary_text = "旧版进度正文"
+            row.model_name = "old-model"
+            row.generated_at = generated_at
+            db.commit()
+            summary_id = row.id
+        manager = MilestoneSummaryManager(self.Session)
+        manager._upgrade_legacy_batch()
+        manager._upgrade_legacy_batch()
+        with self.Session() as db:
+            row = db.get(ReviewMilestoneSummary, summary_id)
+            self.assertEqual(row.status, "pending")
+            self.assertEqual(row.requested_prompt_version, summary_service.PROMPT_VERSION)
+            self.assertIsNone(row.summary_text)
+            self.assertIsNone(row.model_name)
+            self.assertIsNone(row.generated_at)
+            self.assertEqual(row.prompt_version, "milestone-progress-v1")
+            self.assertIsNone(list_milestones(db)["items"][0]["summary_text"])
+        summary_service.claim_next_summary(self.Session)
+        with patch.object(summary_service, "AI_API_KEY", ""):
+            summary_service.process_milestone_summary(self.Session, summary_id)
+        MilestoneSummaryManager(self.Session)._upgrade_legacy_batch()
+        with self.Session() as db:
+            row = db.get(ReviewMilestoneSummary, summary_id)
+            self.assertEqual(row.status, "failed")
+            self.assertEqual(row.attempt_count, 1)
+            self.assertIsNone(list_milestones(db)["items"][0]["summary_text"])
+            summary_service.retry_milestone_summary(db, run_id)
+            self.assertEqual(row.status, "pending")
+            self.assertIsNone(row.summary_text)
+        summary_service.claim_next_summary(self.Session)
+        with patch.object(summary_service, "generate_milestone_summary", return_value=(VALID_SUMMARY, "new-model")):
+            summary_service.process_milestone_summary(self.Session, summary_id)
+        with self.Session() as db:
+            row = db.get(ReviewMilestoneSummary, summary_id)
+            self.assertEqual(row.status, "ready")
+            self.assertEqual(row.summary_text, VALID_SUMMARY)
+            self.assertEqual(row.prompt_version, summary_service.PROMPT_VERSION)
+
+    def test_legacy_upgrade_is_batched_and_skips_active_claims(self):
+        summary_ids = []
+        for index in range(4):
+            run_id = self._run()
+            with self.Session() as db:
+                row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
+                row.prompt_version = None
+                row.requested_prompt_version = None
+                if index == 0:
+                    row.status = "generating"
+                    row.lease_expires_at = datetime.utcnow() + timedelta(minutes=5)
+                db.commit()
+                summary_ids.append(row.id)
+        manager = MilestoneSummaryManager(self.Session)
+        manager._upgrade_legacy_batch(limit=2)
+        with self.Session() as db:
+            versions = [db.get(ReviewMilestoneSummary, summary_id).requested_prompt_version for summary_id in summary_ids]
+            self.assertEqual(versions, [None, summary_service.PROMPT_VERSION, summary_service.PROMPT_VERSION, None])
+            row = db.get(ReviewMilestoneSummary, summary_ids[0])
+            row.lease_expires_at = datetime.utcnow() - timedelta(seconds=1)
+            db.commit()
+        manager._upgrade_legacy_batch()
+        with self.Session() as db:
+            self.assertTrue(all(db.get(ReviewMilestoneSummary, summary_id).requested_prompt_version == summary_service.PROMPT_VERSION
+                                for summary_id in summary_ids))
+
+    def test_stale_success_and_failure_do_not_overwrite_reclaimed_work(self):
+        for raises_error in (False, True):
+            with self.subTest(raises_error=raises_error):
+                run_id = self._run()
+                with self.Session() as db:
+                    row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
+                    db.commit()
+                    summary_id = row.id
+                self.assertEqual(summary_service.claim_next_summary(self.Session), summary_id)
+
+                def reclaim(run):
+                    with self.Session() as db:
+                        row = db.get(ReviewMilestoneSummary, summary_id)
+                        row.lease_expires_at = datetime.utcnow() - timedelta(seconds=1)
+                        db.commit()
+                    self.assertEqual(summary_service.claim_next_summary(self.Session), summary_id)
+                    with self.Session() as db:
+                        row = db.get(ReviewMilestoneSummary, summary_id)
+                        row.summary_text = "保留的旧说明"
+                        db.commit()
+                    if raises_error:
+                        raise summary_service.MilestoneSummaryError("MILESTONE_AI_REQUEST_FAILED", "旧请求失败")
+                    return VALID_SUMMARY, "old-worker"
+
+                with patch.object(summary_service, "generate_milestone_summary", side_effect=reclaim):
+                    summary_service.process_milestone_summary(self.Session, summary_id)
+                with self.Session() as db:
+                    row = db.get(ReviewMilestoneSummary, summary_id)
+                    self.assertEqual(row.status, "generating")
+                    self.assertEqual(row.attempt_count, 2)
+                    self.assertEqual(row.summary_text, "保留的旧说明")
+                    self.assertIsNone(row.error_code)
+                    row.status = "ready"
+                    db.commit()
+
+    def test_target_version_or_source_change_prevents_old_completion(self):
+        for change in ("version", "source", "expiry"):
+            with self.subTest(change=change):
+                run_id = self._run()
+                with self.Session() as db:
+                    row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
+                    db.commit()
+                    summary_id = row.id
+                summary_service.claim_next_summary(self.Session)
+
+                def change_during_generation(run):
+                    with self.Session() as db:
+                        row = db.get(ReviewMilestoneSummary, summary_id)
+                        if change == "version":
+                            row.requested_prompt_version = "future-version"
+                        elif change == "source":
+                            db.get(ReviewRun, run_id).merged_report_json = "{}"
+                        else:
+                            row.lease_expires_at = datetime.utcnow() - timedelta(seconds=1)
+                        db.commit()
+                    return VALID_SUMMARY, "old-worker"
+
+                with patch.object(summary_service, "generate_milestone_summary", side_effect=change_during_generation):
+                    summary_service.process_milestone_summary(self.Session, summary_id)
+                with self.Session() as db:
+                    row = db.get(ReviewMilestoneSummary, summary_id)
+                    self.assertIsNone(row.summary_text)
+                    if change == "source":
+                        self.assertEqual(row.error_code, "MILESTONE_SOURCE_CHANGED")
+                    row.status = "ready"
+                    db.commit()
+
+    def test_existing_summary_column_migration_preserves_legacy_data_until_regeneration(self):
+        from sqlalchemy import inspect
+        import db.init_db as init_db_module
+
+        run_id = self._run()
+        with self.Session() as db:
+            row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
+            row.prompt_version = "milestone-progress-v1"
+            row.summary_text = "历史正文"
+            db.commit()
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("ALTER TABLE review_milestone_summaries DROP COLUMN requested_prompt_version")
+        with patch.object(init_db_module, "engine", self.engine), patch.object(
+            init_db_module, "DATABASE_PATH", Path(self.temp_dir.name) / "milestones.db"
+        ):
+            init_db_module.init_db()
+            init_db_module.init_db()
+        self.assertIn("requested_prompt_version", {column["name"] for column in inspect(self.engine).get_columns("review_milestone_summaries")})
+        with self.Session() as db:
+            row = db.scalars(select(ReviewMilestoneSummary)).one()
+            self.assertEqual(row.summary_text, "历史正文")
+            self.assertIsNone(row.requested_prompt_version)
+        MilestoneSummaryManager(self.Session)._upgrade_legacy_batch()
+        with self.Session() as db:
+            self.assertIsNone(db.scalars(select(ReviewMilestoneSummary)).one().summary_text)
 
 
 if __name__ == "__main__":

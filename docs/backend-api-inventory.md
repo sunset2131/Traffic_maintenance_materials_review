@@ -1,6 +1,6 @@
 # 后端接口清单
 
-更新时间：2026-10-11
+更新时间：2026-10-12
 
 本文档面向独立实现前端的调用方。除特别说明外，接口返回 JSON，错误返回 FastAPI 标准 `{"detail": ...}`。审核任务上传文件均为 `.zip`，字段名为 `file`。
 
@@ -74,6 +74,10 @@
 
 审核轮次持久化后，后台使用现有 AI 配置异步生成并保存中文进度说明，不阻塞审核队列。AI 生成失败不会影响审核结果；失败的摘要可重试。历史审核轮次会由后台幂等补生成，读取已有报告，不重新审核原始材料。
 
+进度说明采用 `milestone-progress-v2`：固定四个段落，依次为“当前材料：”“已通过项：”“未通过项：”“整改要求：”，段间以两个换行符分隔。每个未通过检查项必须同时出现在未通过项和整改要求段中；无未通过项或缺少检查项明细时明确说明，人工确认通过与材料审核结果分别说明，复审依据合并报告生成。
+
+升级后启动服务，后台每批最多将 100 条旧版本说明加入重新生成队列，也为没有说明的历史轮次补生成。加入队列时立即清空旧正文、模型和生成时间，避免将旧版内容误认为当前版；新说明成功后写入新内容，生成中或失败时正文为空。正在执行且租约有效的任务先完成再升级。每条记录针对本版本只自动升级一次，失败不会因重启反复重置；普通 AI 失败最多尝试三次，AI 未配置时直接失败，可通过原重试接口恢复。手动重试同样清空之前的正文后重新生成。升级仅生成进度文字，不修改审核结论或发送审核通知。
+
 ### `GET /api/milestones`
 
 - 用途：查询全局交维进度时间线，供前端汇总不同系统当前进度。
@@ -109,7 +113,7 @@
   "processing_status": "succeeded",
   "review_status": "failed",
   "summary_status": "ready",
-  "summary_text": "本次提交材料后，系统架构检查已通过；接口清单仍未通过，缺少调用方信息，请补充后重新提交。",
+  "summary_text": "当前材料：本次提交材料.zip，完成本轮审核。\n\n已通过项：系统架构材料完整，检查通过。\n\n未通过项：接口清单未通过，缺少调用方信息。\n\n整改要求：请补充接口清单的调用方信息后重新提交。",
   "passed_items": [{"item_name": "系统架构", "reason": "材料完整", "missing_fields": [], "suggestions": []}],
   "failed_items": [{"item_name": "接口清单", "reason": "关键信息缺失", "missing_fields": ["调用方"], "suggestions": ["补充接口调用方"]}],
   "error": null
@@ -120,7 +124,7 @@
 - `task_id` 对人工确认轮次为 null；人工确认轮次仍有 `review_run_id` 和 `run_no`。
 - `processing_status` 是任务处理状态；无上传任务但已有审核轮次时为 `succeeded`。
 - `review_status` 是审核轮次结论；无审核轮次时为 null。人工确认通过轮次为 `passed`，AI 说明必须区分人工确认与自动审核。
-- `summary_status` 是 AI 说明状态；无审核轮次时为 null。`summary_text` 仅在 `ready` 时有值。
+- `summary_status` 是本轮 AI 说明生成状态；无审核轮次时为 null。`summary_text` 是当前版本正文，首次生成或重新生成排队、生成中、失败时为 null，仅新说明生成成功后有值。`pending`/`generating` 时继续轮询，`failed` 时显示错误及重试操作。前端保留正文换行（例如 CSS `white-space: pre-wrap`）。
 - `passed_items`、`failed_items` 是审核报告中的确定性结构化事实。说明待生成或失败时仍返回，确保所有未通过项和缺失字段可见。
 - 报告前任务失败没有审核结论：`review_run_id`、`run_no`、`review_status`、`summary_status` 为 null，检查项数组为空；`error` 为 `{"code":"REVIEW_SOURCE_FILE_MISSING","message":"审核材料文件不存在或无法读取。"}` 等任务错误。
 - `error` 为摘要生成失败时的安全错误码及简短说明，或任务失败原因；成功时为 null。不会返回 AI 请求密钥、prompt 或原始材料内容。
@@ -153,6 +157,53 @@
 无需请求体。成功 `200 {"system":System,"run":{"id":2,"system_id":1,"run_no":2,"review_type":"force_pass","status":"passed","result_message":"人工确认通过"},"report":Report,"message":"已人工确认通过。"}`。`400` 当前状态不允许、`404` 系统不存在、`409` 存在活动审核任务、`500` 持久化错误。后台发送审核通知，但响应没有邮件成功状态。
 
 ## 负责人接口
+
+### 可复用负责人列表
+
+功能名称为“负责人”。为兼容已确认设计，路径仍使用 `/api/address-book/contacts`，该列表与每个系统已经保存的负责人独立。修改、停用或删除列表条目不会修改系统负责人或历史记录。现有系统负责人不自动导入列表。
+
+| 方法与路径 | 用法 | 成功返回 |
+| --- | --- | --- |
+| `GET /api/address-book/contacts` | 搜索、过滤和分页 | `200 {"items":[SavedContact],"total":1,"offset":0,"limit":50}` |
+| `GET /api/address-book/contacts/{contact_id}` | 获取一名负责人 | `200 SavedContact` |
+| `POST /api/address-book/contacts` | 保存可复用负责人，JSON 请求体 | `201 SavedContact` |
+| `PUT /api/address-book/contacts/{contact_id}` | 整条替换，JSON 请求体 | `200 SavedContact` |
+| `DELETE /api/address-book/contacts/{contact_id}` | 删除列表条目 | `204`，无响应体 |
+
+列表查询参数：`q` 可选，最多 100 字符，忽略两侧空白；匹配姓名、邮箱、角色或电话中任一字段，忽略英文大小写，`%` 和 `_` 按普通字符匹配。`enabled=true|false` 可选，不传时返回全部；`offset` 默认 0 且非负；`limit` 默认 50，范围 1–200。按 ID 倒序，`total` 是筛选后分页前的总数。用于表单选择时建议传 `enabled=true`。
+
+POST 和 PUT 请求示例：
+
+```json
+{"name":"张三","email":"ops@example.com","role":"运维负责人","phone":"13800000000","enabled":true}
+```
+
+`email` 必填，合法邮箱，最多 255 字符；保存时去两侧空白并转小写，全列表唯一。`name`、`role` 为可选字符串，各最多 255 字符；`phone` 可选，最多 64 字符；三个字段省略时为 `""`。`enabled` 可选，必须为 JSON 布尔值，默认 true。字符串均去两侧空白，禁止 null、其他类型和额外字段。PUT 是完整替换，省略字段重置为默认值。
+
+SavedContact 完整返回示例（时间为 UTC ISO 8601）：
+
+```json
+{"id":1,"name":"张三","email":"ops@example.com","role":"运维负责人","phone":"13800000000","enabled":true,"created_at":"2026-10-12T02:00:00Z","updated_at":"2026-10-12T02:00:00Z"}
+```
+
+错误格式：`{"detail":{"code":"CONTACT_EMAIL_EXISTS","message":"该邮箱已存在于负责人列表。"}}`。
+
+| HTTP 状态 | 错误码或说明 |
+| --- | --- |
+| 400 | `CONTACT_INVALID`，请求不是有效 JSON 对象、字段类型/长度错误、邮箱无效或额外字段 |
+| 404 | `CONTACT_NOT_FOUND`，该负责人 ID 不存在 |
+| 409 | `CONTACT_EMAIL_EXISTS`，新增或替换后的邮箱与已有条目重复，包括大小写差异 |
+| 422 | 路径或查询参数不合法，使用 FastAPI 标准 `detail` 数组 |
+
+### 提交材料和系统内维护负责人
+
+1. 新系统材料页以及系统负责人编辑页先调用 `GET /api/address-book/contacts?enabled=true`，需要时添加 `q` 搜索。
+2. 选中后只复制 `name`、`email`、`role`、`phone`、`enabled` 到表单，不传列表的 `id` 或时间。按去空白小写后的邮箱去重；同邮箱已在表单时保留用户编辑的字段。
+3. 手工录入并选择保存到负责人列表时，显式调用上述 POST；提交系统表单不会自动保存到可复用列表。
+4. 提交新系统材料继续调用 `POST /api/review/full`，使用 multipart `file` 和 `contacts_json`（序列化后的负责人数组字符串）。文件及至少一名负责人必填；无需负责人列表 ID。
+5. 点击系统内负责人时通过下述 GET 加载该系统的实际负责人；选择列表条目后，通过下述 PUT 提交完整负责人数组，避免遗漏其他负责人。列表中的修改不会自动同步到系统。
+
+### 系统实际负责人
 
 - `GET /api/systems/{system_id}/contacts`：`200 {"items":[Contact]}`，`404` 系统不存在。
 - `PUT /api/systems/{system_id}/contacts`：JSON `{"contacts":[{"name":"运维负责人","email":"ops@example.com","role":"运维","phone":"","enabled":true}]}`；整批替换，至少一名负责人，邮箱必填且不重复。`200 {"items":[Contact]}`，`400` 校验失败、`404` 系统不存在、`500` 保存失败。

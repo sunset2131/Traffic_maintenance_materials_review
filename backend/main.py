@@ -65,6 +65,7 @@ from services.milestone_summary_service import ensure_milestone_summary, retry_m
 from services.milestone_timeline_service import list_milestones
 from services.review_task_service import recover_interrupted_tasks, review_task_counts
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
+from address_book_router import router as address_book_router
 
 # 日志配置
 logging.basicConfig(
@@ -114,6 +115,7 @@ app = FastAPI(
 )
 
 app.include_router(review_task_router, prefix="/api")
+app.include_router(address_book_router, prefix="/api")
 
 
 @app.get("/")

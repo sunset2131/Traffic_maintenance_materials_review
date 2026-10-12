@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session, load_only
 from db.models import ReviewMilestoneSummary, ReviewRun
 from services.milestone_summary_service import (
     MAX_ATTEMPTS,
+    PROMPT_VERSION,
     claim_next_summary,
     ensure_milestone_summary,
     process_milestone_summary,
@@ -68,6 +70,7 @@ class MilestoneSummaryManager:
                 try:
                     self._recover_expired_claims()
                     self._backfill_batch()
+                    self._upgrade_legacy_batch()
                     summary_id = claim_next_summary(self._session_factory)
                 except Exception:
                     logger.exception("里程碑摘要队列轮询失败")
@@ -126,13 +129,53 @@ class MilestoneSummaryManager:
                 db.rollback()
                 raise
 
+    def _upgrade_legacy_batch(self, limit: int = 100) -> None:
+        with self._session_factory() as db:
+            try:
+                db.execute(text("BEGIN IMMEDIATE"))
+                now = datetime.utcnow()
+                rows = db.execute(
+                    select(ReviewMilestoneSummary, ReviewRun.merged_report_json)
+                    .join(ReviewRun, ReviewRun.id == ReviewMilestoneSummary.review_run_id)
+                    .where(
+                        (ReviewMilestoneSummary.prompt_version.is_(None))
+                        | (ReviewMilestoneSummary.prompt_version != PROMPT_VERSION),
+                        (ReviewMilestoneSummary.requested_prompt_version.is_(None))
+                        | (ReviewMilestoneSummary.requested_prompt_version != PROMPT_VERSION),
+                        (ReviewMilestoneSummary.status != "generating")
+                        | (ReviewMilestoneSummary.lease_expires_at.is_(None))
+                        | (ReviewMilestoneSummary.lease_expires_at <= now),
+                    )
+                    .order_by(ReviewMilestoneSummary.id)
+                    .limit(min(limit, 100))
+                ).all()
+                for row, report_json in rows:
+                    row.requested_prompt_version = PROMPT_VERSION
+                    row.source_report_hash = hashlib.sha256((report_json or "{}").encode("utf-8")).hexdigest()
+                    row.status = "pending"
+                    row.summary_text = None
+                    row.model_name = None
+                    row.generated_at = None
+                    row.attempt_count = 0
+                    row.error_code = None
+                    row.error_summary = None
+                    row.next_attempt_at = None
+                    row.lease_expires_at = None
+                    row.updated_at = now
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
     def _recover_expired_claims(self) -> None:
         with self._session_factory() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
             now = datetime.utcnow()
             expired = db.execute(
                 select(ReviewMilestoneSummary).where(
                     ReviewMilestoneSummary.status == "generating",
-                    ReviewMilestoneSummary.lease_expires_at < now,
+                    (ReviewMilestoneSummary.lease_expires_at.is_(None))
+                    | (ReviewMilestoneSummary.lease_expires_at <= now),
                 )
             ).scalars().all()
             if not expired:

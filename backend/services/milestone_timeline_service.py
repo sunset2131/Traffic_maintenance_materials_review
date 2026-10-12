@@ -67,7 +67,7 @@ def list_milestones(
             "processing_status": task.status if task else "succeeded",
             "review_status": run.status,
             "summary_status": summary_status_value,
-            "summary_text": summary.summary_text if summary and summary.status == "ready" else None,
+        "summary_text": summary.summary_text if summary else None,
             "passed_items": None,
             "failed_items": None,
             "error": _error(task.error_code, task.error_message) if task and task.status == "failed" else _error(summary.error_code, summary.error_summary) if summary and summary.status == "failed" else None,

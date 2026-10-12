@@ -143,6 +143,7 @@ class ReviewMilestoneSummary(Base):
     summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     model_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    requested_prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source_report_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -175,6 +176,19 @@ class ReviewItem(Base):
 
     run: Mapped["ReviewRun"] = relationship(back_populates="items")
     system: Mapped["System"] = relationship(back_populates="items")
+
+
+class AddressBookContact(Base):
+    __tablename__ = "address_book_contacts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    role: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    phone: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
 
 class SystemContact(Base):

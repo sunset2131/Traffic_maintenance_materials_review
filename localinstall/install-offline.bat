@@ -81,7 +81,7 @@ if errorlevel 1 (
 )
 
 echo [1/4] Verifying portable Python 3.11 and backend packages...
-"%PYTHON_RUNTIME%\python.exe" -c "import platform,sys; from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai; assert sys.version_info[:2] == (3,11); assert platform.machine().lower() in ('amd64','x86_64'); print(sys.version); print(ZoneInfo('Asia/Shanghai'))"
+"%PYTHON_RUNTIME%\python.exe" -c "import platform,sys; from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client; assert sys.version_info[:2] == (3,11); assert platform.machine().lower() in ('amd64','x86_64'); print(sys.version); print(ZoneInfo('Asia/Shanghai'))"
 if errorlevel 1 (
     echo [ERROR] Portable Python or backend package verification failed.
     exit /b 1

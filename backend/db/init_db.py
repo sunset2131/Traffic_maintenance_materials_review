@@ -20,6 +20,7 @@ def init_db() -> None:
     db_dir.mkdir(parents=True, exist_ok=True)
     _preserve_legacy_handover_tables()
     Base.metadata.create_all(bind=engine)
+    _migrate_milestone_requested_version()
     _migrate_system_alias()
     _migrate_continuous_handover_email()
     # create_all skips every index when a prior interrupted migration already
@@ -29,6 +30,21 @@ def init_db() -> None:
             index.create(bind=engine, checkfirst=True)
     if DATABASE_PATH is not None:
         logger.info("数据库文件: %s", DATABASE_PATH)
+
+
+def _migrate_milestone_requested_version() -> None:
+    if not str(engine.url).startswith("sqlite"):
+        return
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            columns = {column["name"] for column in inspect(connection).get_columns("review_milestone_summaries")}
+            if "requested_prompt_version" not in columns:
+                connection.execute(text("ALTER TABLE review_milestone_summaries ADD COLUMN requested_prompt_version VARCHAR(64)"))
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
 
 
 def _migrate_system_alias() -> None:
