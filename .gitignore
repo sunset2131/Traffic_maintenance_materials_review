@@ -5,7 +5,7 @@
 # 运行数据与输出
 uploads/
 outputs/
-data/
+/data/
 test_*.zip
 extracted/
 

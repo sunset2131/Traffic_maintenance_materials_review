@@ -45,7 +45,6 @@
               </div>
               <OverviewView
                 :systems="systems"
-                :recent-scores="recentScores"
                 :active-tasks="activeReviewTasks"
                 :recent-tasks="recentReviewTasks"
                 :tasks-error="reviewTasksError"
@@ -185,7 +184,7 @@
                         @open-item="openEvidence"
                         @open-fields="openFields"
                       />
-                      <TodoPlaceholder v-if="activeTab === 'extracted'" title="信息提取" :icon="ScanSearch" hint="该功能尚在建设中，敬请期待。" />
+                      <ExtractedView v-else-if="activeTab === 'extracted'" />
                       <TodoPlaceholder v-else-if="activeTab === 'monitor'" title="监控命令参考" :icon="SquareTerminal" hint="该功能尚在建设中，敬请期待。" />
                       <RectificationView v-else-if="activeTab === 'rectification'" :report="report" />
                       <ContactsView
@@ -290,6 +289,7 @@ import SystemHeader from './components/systems/SystemHeader.vue'
 import RoundStrip from './components/systems/RoundStrip.vue'
 import ReportView from './components/views/ReportView.vue'
 import TodoPlaceholder from './components/views/TodoPlaceholder.vue'
+import ExtractedView from './components/views/ExtractedView.vue'
 import RectificationView from './components/views/RectificationView.vue'
 import ContactsView from './components/views/ContactsView.vue'
 import MilestoneView from './components/views/MilestoneView.vue'

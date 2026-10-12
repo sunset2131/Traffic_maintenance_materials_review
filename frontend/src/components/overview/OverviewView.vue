@@ -122,10 +122,6 @@
         </ul>
       </AppCard>
     </div>
-
-    <AppCard v-if="barItems.length" title="各系统分数">
-      <BarChart :items="barItems" />
-    </AppCard>
   </div>
 </template>
 
@@ -134,7 +130,6 @@ import { computed } from 'vue'
 import { ArrowRight, CircleCheck, ClipboardCheck, Gauge, Layers, TriangleAlert } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import StatCard from '../ui/StatCard.vue'
-import BarChart from '../ui/BarChart.vue'
 import IconChip from '../ui/IconChip.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
@@ -144,7 +139,6 @@ import { formatDate, formatPercent, formatScore } from '../../lib/format'
 
 const props = defineProps({
   systems: { type: Array, default: () => [] },
-  recentScores: { type: Array, default: () => [] },
   activeTasks: { type: Array, default: () => [] },
   recentTasks: { type: Array, default: () => [] },
   tasksError: { type: String, default: '' },
@@ -157,17 +151,6 @@ defineEmits(['go', 'open-system', 'view-task-report', 'refresh-tasks'])
 const latestSystem = computed(() => props.systems[0] || null)
 // 列表完整交给卡片内部滚动，不再截断。
 const recentSystems = computed(() => props.systems)
-
-// 各系统分数：每个系统一条柱，平均分与最新一次对比。
-const barItems = computed(() =>
-  props.recentScores.map((row) => ({
-    label: row.systemName,
-    average: Number(row.average),
-    latest: Number(row.latest),
-    averageText: formatScore(row.average),
-    latestText: formatScore(row.latest),
-  })),
-)
 
 const stats = computed(() => {
   const systems = props.systems
