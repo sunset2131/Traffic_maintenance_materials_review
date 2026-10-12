@@ -294,7 +294,30 @@ class MilestoneSummaryTest(unittest.TestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["current"]["review_run_id"], run_id)
         self.assertEqual(result["current"]["failed_items"][0]["item_name"], "接口清单")
+        self.assertEqual(result["current"]["needs_review_items"], [])
         self.assertIsNone(result["current"]["summary_text"])
+
+    def test_milestone_facts_distinguish_needs_review_from_failure(self):
+        run_id = self._run(
+            report={
+                "system_name": "订单系统",
+                "domain": "BM",
+                "check_results": [{
+                    "item_name": "安全检查",
+                    "pass": False,
+                    "review_status": "needs_review",
+                    "reason": "AI 服务暂不可用",
+                    "missing_fields": [],
+                    "critical_missing_fields": [],
+                    "optional_missing_fields": ["检查报告"],
+                    "suggestions": [],
+                }],
+            },
+        )
+        with self.Session() as db:
+            facts = summary_service.build_milestone_facts(db.get(ReviewRun, run_id))
+        self.assertEqual(facts["failed_items"], [])
+        self.assertEqual(facts["needs_review_items"][0]["item_name"], "安全检查")
 
     def test_application_lifespan_starts_and_stops_milestone_worker(self):
         from fastapi import FastAPI

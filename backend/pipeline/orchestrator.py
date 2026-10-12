@@ -75,7 +75,8 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
         if matched_dir:
             matched.append({"rule": rule, "dir": matched_dir})
         else:
-            logger.warning(f"规则 '{rule_name}' 在压缩包中未找到对应目录，跳过")
+            logger.warning(f"规则 '{rule_name}' 在压缩包中未找到对应目录，记录材料缺失")
+            matched.append({"rule": rule, "dir": {"name": rule_name, "path": None}})
 
     return matched
 
@@ -210,6 +211,22 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
     extracted: dict = {}
     prescreen_result: dict = {}
     coverage_docs: list[dict] = []
+
+    if not check_dir.get("path"):
+        return {
+            "item_name": rule.get("name", check_dir.get("name", "未知")),
+            "pass": False,
+            "review_status": "failed",
+            "score": 0,
+            "score_level": "fail",
+            "reason": "缺少该检查项对应的材料目录。",
+            "missing_fields": list(rule.get("required_fields", [])),
+            "critical_missing_fields": list(rule.get("critical_fields", rule.get("required_fields", []))),
+            "optional_missing_fields": list(rule.get("optional_fields", [])),
+            "semantic_findings": [],
+            "suggestions": [f"请补充“{rule.get('name', check_dir.get('name', '该检查项'))}”对应的材料目录及文件。"],
+            "fields": {},
+        }, docs, coverage_docs
 
     try:
         try:

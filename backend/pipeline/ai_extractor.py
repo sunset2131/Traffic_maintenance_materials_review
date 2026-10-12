@@ -31,8 +31,8 @@ COMMON_PROMPT = """你是交维材料 AI 审核引擎的信息提取模块。请
 【信息识别原则】
 1. 不要求字段名称完全一致。允许同义词、近义词、缩写、行业惯用叫法。
 2. 信息可能出现于：Word 正文、Excel 表格、PDF 文字、图片说明、图标题、页眉页脚、备注栏、附件引用。
-3. 即使未出现标准字段名称，只要材料中存在能够证明该信息存在的内容，即判定为"发现"。
-4. 附件引用也算（如出现《XXX运维手册》即视为维护手册存在）。
+3. 字段是否发现须结合上下文和实际内容判断。只提到主题词、目录标题或计划意向，不代表内容已经提供。
+4. 附件引用只可作为引用线索，不得据此认定被引用附件已提供或内容合格。
 
 【内容优先原则】
 提取实际业务内容，不要只返回字段标题或格式占位符。
@@ -65,13 +65,14 @@ COMMON_PROMPT = """你是交维材料 AI 审核引擎的信息提取模块。请
   · "输入参数"行或"参数"表（如 token String token信息）→ 参数
   · "输出参数"行（如 Json 返回结果）→ 参数（归并）
   · "示例"行（如 http://172.16.1.87:12001/dmc/ssoAuth?token=xxx）→ URL地址（归并）
-  只要表格中出现这些行标签且有值或示例，即视为对应字段"发现"，value 填实际内容。
+  必须存在实际业务值；字段名、空白模板、示例值和占位符不算发现。
   另外识别 REST/SOAP/WebService/OpenAPI/RPC/MQ/Kafka/FTP/SFTP/ETL，以及 GET/POST 等请求方式。
 - 系统架构类：架构图/部署图/拓扑图/微服务架构/K8s 部署图/主备架构/容灾架构/数据流向图，
-  仅有图标题也视为发现。
-- 运维文档类：运维/维护/操作/部署/安装/故障处理/应急/巡检手册，文件名引用即视为存在。
+  仅有图标题不能替代实际架构图或足够的架构说明。
+- 运维文档类：运维/维护/操作/部署/安装/故障处理/应急/巡检手册，文件名仅作定位线索；应结合正文判断是否有实际、可用内容。
 - 业务连续性类：备份策略（全量/增量/差异/热备/冷备/主从同步/RPO/备份周期）、
-  演练方案（应急/容灾/主备切换/高可用演练）、演练报告（演练记录/截图/总结/结果）。
+  演练方案（应急/容灾/主备切换/高可用演练）、演练报告（演练记录/截图/总结/结果）；
+  文件名只作为定位线索，空白模板和纯示例不作为实际材料。
 
 【输出要求】
 严格使用下方"待提取字段"列表中的字段名作为 JSON 的键（不要带括号说明，不要扩展字段名）。
@@ -206,9 +207,13 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
 
 
 def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = None, material_index=None, directory: str | None = None) -> dict:
+    required = list(dict.fromkeys([
+        *check_item.get("required_fields", []),
+        *check_item.get("critical_fields", []),
+        *check_item.get("optional_fields", []),
+    ]))
     if material_index is None:
-        return _extract_fields_once(check_item, docs, synonyms)
-    required = check_item.get("required_fields", [])
+        return _extract_fields_once({**check_item, "required_fields": required}, docs, synonyms)
     result = {field: _empty_entry() for field in required}
     seen_inputs = set()
     for level in (0, 1, 2, 3):

@@ -456,6 +456,7 @@ def _report_for_display(report: dict) -> dict:
 
 
 def item_to_dict(item: ReviewItem) -> dict:
+    raw_item = _loads_json(item.raw_item_json) or {}
     return {
         "id": item.id,
         "run_id": item.run_id,
@@ -466,12 +467,17 @@ def item_to_dict(item: ReviewItem) -> dict:
         "passed": item.passed,
         "pass": item.passed,
         "score_level": item.score_level,
+        "review_status": raw_item.get("review_status", "passed" if item.passed else "failed"),
         "reason": item.reason,
         "missing_fields": _loads_json(item.missing_fields_json) or [],
+        "critical_missing_fields": raw_item.get("critical_missing_fields", []),
+        "optional_missing_fields": raw_item.get("optional_missing_fields", []),
+        "semantic_findings": raw_item.get("semantic_findings", []),
+        "critical_semantic_findings": raw_item.get("critical_semantic_findings", []),
         "suggestions": _loads_json(item.suggestions_json) or [],
         "deductions": _loads_json(item.deductions_json) or [],
         "fields": _loads_json(item.fields_json) or {},
-        "raw_item": _loads_json(item.raw_item_json) or {},
+        "raw_item": raw_item,
         "created_at": _dt(item.created_at),
     }
 

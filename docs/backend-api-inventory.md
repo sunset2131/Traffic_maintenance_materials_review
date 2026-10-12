@@ -115,7 +115,8 @@
   "summary_status": "ready",
   "summary_text": "当前材料：本次提交材料.zip，完成本轮审核。\n\n已通过项：系统架构材料完整，检查通过。\n\n未通过项：接口清单未通过，缺少调用方信息。\n\n整改要求：请补充接口清单的调用方信息后重新提交。",
   "passed_items": [{"item_name": "系统架构", "reason": "材料完整", "missing_fields": [], "suggestions": []}],
-  "failed_items": [{"item_name": "接口清单", "reason": "关键信息缺失", "missing_fields": ["调用方"], "suggestions": ["补充接口调用方"]}],
+  "failed_items": [{"item_name": "接口清单", "review_status": "failed", "reason": "关键信息缺失", "missing_fields": ["调用方"], "critical_missing_fields": ["调用方"], "optional_missing_fields": [], "critical_semantic_findings": [], "suggestions": ["补充接口调用方"]}],
+  "needs_review_items": [],
   "error": null
 }
 ```
@@ -125,7 +126,8 @@
 - `processing_status` 是任务处理状态；无上传任务但已有审核轮次时为 `succeeded`。
 - `review_status` 是审核轮次结论；无审核轮次时为 null。人工确认通过轮次为 `passed`，AI 说明必须区分人工确认与自动审核。
 - `summary_status` 是本轮 AI 说明生成状态；无审核轮次时为 null。`summary_text` 是当前版本正文，首次生成或重新生成排队、生成中、失败时为 null，仅新说明生成成功后有值。`pending`/`generating` 时继续轮询，`failed` 时显示错误及重试操作。前端保留正文换行（例如 CSS `white-space: pre-wrap`）。
-- `passed_items`、`failed_items` 是审核报告中的确定性结构化事实。说明待生成或失败时仍返回，确保所有未通过项和缺失字段可见。
+- `passed_items`、`failed_items`、`needs_review_items` 是审核报告中的确定性结构化事实。`failed_items` 表示确定未通过；`needs_review_items` 表示评分服务不可用或结果需人工复核，不等同于确定材料不合格。说明待生成或失败时仍返回，确保通过、未通过和待复核项均可见。
+- 每个进度项包含 `review_status`、`reason`、`missing_fields`、`critical_missing_fields`、`optional_missing_fields`、`critical_semantic_findings`、`suggestions`；列表字段无数据时为空数组。旧审核报告按已有 `pass` 字段兼容分类。
 - 报告前任务失败没有审核结论：`review_run_id`、`run_no`、`review_status`、`summary_status` 为 null，检查项数组为空；`error` 为 `{"code":"REVIEW_SOURCE_FILE_MISSING","message":"审核材料文件不存在或无法读取。"}` 等任务错误。
 - `error` 为摘要生成失败时的安全错误码及简短说明，或任务失败原因；成功时为 null。不会返回 AI 请求密钥、prompt 或原始材料内容。
 - AI 仅接收隐私处理后的系统/材料名称、检查项名称、结论、原因、缺失字段和整改建议，不发送证据原文、字段值或 ZIP 内容。结构化检查项为权威审核事实，AI 说明不改变结论。
@@ -269,7 +271,9 @@ Summary 全部字段：`total`、`passed`、`failed`、`unknown`、`pass_rate`�
 
 `score_distribution` 为 `{"excellent":0,"pass":0,"warning":0,"fail":0,"unknown":0}`；各值是检查项数量。
 
-CheckResult 包含检查项 `item_name`、`pass`、`score`、`pass_threshold`、`score_level`、`score_detail`、`reason`、`deductions`、`missing_fields`、`suggestions`、`fields`，以及实际可获取的时间元数据。保存后可能有 `evidence_run_id`、`review_item_id`。RectificationItem 包含 `item_name`、`priority`、`score`、`missing_fields`、`suggestions`、`deductions`、`reason`。
+CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`pass_threshold`、`score_level`、`score_detail`、`reason`、`deductions`、`missing_fields`、`critical_missing_fields`、`optional_missing_fields`、`semantic_findings`、`critical_semantic_findings`、`suggestions`、`fields`，以及实际可获取的时间元数据。`review_status` 为 `passed|failed|needs_review`；AI 评分失败时为 `needs_review` 且不会自动通过。`missing_fields` 保留所有未找到字段；关键缺失和普通提醒分别列在 `critical_missing_fields`、`optional_missing_fields`。`semantic_findings` 是有材料原文证据支持的语义不足项，每项包含 `field`、`issue`、`evidence`、`source`；语义普通提醒不阻断通过，`critical_semantic_findings` 才阻断通过。保存后可能有 `evidence_run_id`、`review_item_id`。RectificationItem 同样新增 `critical_missing_fields`、`optional_missing_fields`、`semantic_findings`、`critical_semantic_findings`，其他字段为 `item_name`、`priority`、`score`、`missing_fields`、`suggestions`、`deductions`、`reason`。
+
+检查规则按 BM/S 模板分别配置关键项、普通项和语义检查标准。普通项缺失仅用于提醒，不参与完整度得分、不降低证据质量分、不单独阻断通过，也不提高整改优先级；关键项缺失阻断通过。检查项的语义审查用于检查内容是否清楚、具体、可执行，不能仅凭关键词命中判定合格；语义问题区分普通提醒与关键阻断。AI 评分失败的检查项标记 `needs_review`，单独出现在里程碑 `needs_review_items` 中，不计作确定未通过或整改清单项。缺少整项材料目录会生成明确的失败检查结果，不再静默跳过。
 
 附加字段：`review_scope=full|partial|merged`、`target_item_names:string[]`；复审另有 `recheck_scope=partial`、`raw_review_scope`、可选 `missing_target_items`。人工确认报告额外有 `force_pass`、`force_pass_base_run_id`、`force_pass_base_run_no`。历史报告允许缺少这些字段。
 

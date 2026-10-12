@@ -124,6 +124,109 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
         self.assertIn("模块尚未实现", by_name["未实现"]["reason"])
         self.assertTrue(by_name["监控服务"]["pass"])
 
+    def test_missing_check_directory_is_included_for_failure(self):
+        rule = {"name": "巡检服务", "domains": ["BM"], "required_fields": ["巡检方案"]}
+        matched = orchestrator.match_check_items("BM", [], [rule])
+        self.assertEqual(len(matched), 1)
+        self.assertIsNone(matched[0]["dir"]["path"])
+
+    def test_missing_optional_field_does_not_block_pass(self):
+        from pipeline.ai_decision import _finalize_decision
+
+        result = _finalize_decision(
+            fields={"用户名": {"found": True}, "备注": {"found": False}},
+            critical_fields=["用户名"],
+            optional_fields=["备注"],
+            semantic_critical_fields=["用户名"],
+            semantic_findings=[],
+            score_detail={"completeness": 40, "compliance": 30, "evidence_quality": 15, "defect_risk": 15},
+            missing_fields=["备注"],
+            deductions=[],
+            reason="材料符合要求",
+            suggestions=[],
+        )
+        self.assertTrue(result["pass"])
+        self.assertEqual(result["critical_missing_fields"], [])
+        self.assertEqual(result["optional_missing_fields"], ["备注"])
+
+    def test_optional_missing_fields_do_not_lower_score_or_rectification_priority(self):
+        from pipeline.ai_decision import _fallback_decision
+
+        result = _fallback_decision(
+            fields={
+                "关键字段": {"found": True},
+                "普通字段一": {"found": False},
+                "普通字段二": {"found": False},
+            },
+            required_fields=["关键字段", "普通字段一", "普通字段二"],
+            critical_fields=["关键字段"],
+            optional_fields=["普通字段一", "普通字段二"],
+            semantic_critical_fields=["关键字段"],
+            completeness=40,
+            missing_fields=["普通字段一", "普通字段二"],
+            error="test",
+        )
+        passing_result = _fallback_decision(
+            fields={
+                "关键字段": {"found": True, "source": "清单.xlsx", "evidence": "关键字段有实际值", "confidence": "high"},
+                "普通字段一": {"found": False},
+                "普通字段二": {"found": False},
+            },
+            required_fields=["关键字段", "普通字段一", "普通字段二"],
+            critical_fields=["关键字段"],
+            optional_fields=["普通字段一", "普通字段二"],
+            semantic_critical_fields=["关键字段"],
+            completeness=40,
+            missing_fields=["普通字段一", "普通字段二"],
+            error="test",
+        )
+        self.assertEqual(result["score_detail"]["evidence_quality"], 4)
+        self.assertEqual(result["optional_missing_fields"], ["普通字段一", "普通字段二"])
+        self.assertTrue(passing_result["pass"])
+        self.assertEqual(passing_result["review_status"], "passed")
+
+    def test_nonblocking_semantic_finding_is_advisory(self):
+        from pipeline.ai_decision import _finalize_decision
+
+        result = _finalize_decision(
+            fields={"关键字段": {"found": True}},
+            critical_fields=["关键字段"],
+            optional_fields=[],
+            semantic_critical_fields=["关键字段"],
+            semantic_findings=[{"field": "普通字段", "issue": "建议补充", "blocking": False}],
+            score_detail={"completeness": 40, "compliance": 30, "evidence_quality": 15, "defect_risk": 15},
+            missing_fields=[],
+            deductions=[],
+            reason="材料符合要求",
+            suggestions=[],
+        )
+        self.assertTrue(result["pass"])
+
+    def test_needs_review_is_not_added_as_rectification(self):
+        from pipeline.report_builder import build_rectification_items
+
+        result = build_rectification_items([{
+            "item_name": "接口清单",
+            "pass": False,
+            "review_status": "needs_review",
+            "missing_fields": ["接口名称"],
+            "critical_missing_fields": ["接口名称"],
+        }])
+        self.assertEqual(result, [])
+
+    def test_review_rules_separate_critical_and_optional_fields(self):
+        rules = orchestrator.load_rules()
+        self.assertGreaterEqual(len(rules), 1)
+        for rule in rules:
+            required = set(rule["required_fields"])
+            critical = set(rule.get("critical_fields", []))
+            optional = set(rule.get("optional_fields", []))
+            with self.subTest(item=rule["name"], domains=rule["domains"]):
+                self.assertTrue(critical.issubset(required))
+                self.assertTrue(optional.issubset(required))
+                self.assertTrue(critical.isdisjoint(optional))
+                self.assertTrue(set(rule.get("semantic_critical_fields", [])).issubset(critical))
+
 
 if __name__ == "__main__":
     unittest.main()

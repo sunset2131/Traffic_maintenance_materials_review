@@ -111,16 +111,32 @@ def build_rectification_items(decisions: list[dict]) -> list[dict]:
     """
     items = []
     for decision in decisions:
-        if decision.get("pass") is True:
+        if decision.get("pass") is True or decision.get("review_status") == "needs_review":
             continue
 
         missing_fields = _ensure_list(decision.get("missing_fields"))
+        blocking_missing_fields = _ensure_list(decision.get("critical_missing_fields"))
+        blocking_semantic_findings = [
+            *_ensure_list(decision.get("critical_semantic_findings")),
+            *[
+                finding for finding in _ensure_list(decision.get("semantic_findings"))
+                if isinstance(finding, dict) and finding.get("blocking") is True
+            ],
+        ]
         score = _to_number(decision.get("score"))
         item = {
             "item_name": str(decision.get("item_name") or "未命名检查项"),
-            "priority": _rectification_priority(score, missing_fields),
+            "priority": _rectification_priority(
+                score,
+                blocking_missing_fields,
+                bool(blocking_semantic_findings),
+            ),
             "score": score,
             "missing_fields": missing_fields,
+            "critical_missing_fields": _ensure_list(decision.get("critical_missing_fields")),
+            "optional_missing_fields": _ensure_list(decision.get("optional_missing_fields")),
+            "semantic_findings": _ensure_list(decision.get("semantic_findings")),
+            "critical_semantic_findings": blocking_semantic_findings,
             "suggestions": _dedupe_text_list(_ensure_list(decision.get("suggestions"))),
             "deductions": _ensure_list(decision.get("deductions")),
             "reason": str(decision.get("reason") or ""),
@@ -192,10 +208,14 @@ def _to_number(value):
         return None
 
 
-def _rectification_priority(score: int | float | None, missing_fields: list) -> str:
-    if score is None or score < 60 or len(missing_fields) >= 3:
+def _rectification_priority(
+    score: int | float | None,
+    blocking_missing_fields: list,
+    has_blocking_semantic_findings: bool = False,
+) -> str:
+    if score is None or score < 60 or len(blocking_missing_fields) >= 3:
         return "high"
-    if score < PASS_THRESHOLD or missing_fields:
+    if score < PASS_THRESHOLD or blocking_missing_fields or has_blocking_semantic_findings:
         return "medium"
     return "low"
 

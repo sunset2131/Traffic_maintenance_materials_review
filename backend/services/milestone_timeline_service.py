@@ -67,9 +67,10 @@ def list_milestones(
             "processing_status": task.status if task else "succeeded",
             "review_status": run.status,
             "summary_status": summary_status_value,
-        "summary_text": summary.summary_text if summary else None,
+            "summary_text": summary.summary_text if summary else None,
             "passed_items": None,
             "failed_items": None,
+            "needs_review_items": None,
             "error": _error(task.error_code, task.error_message) if task and task.status == "failed" else _error(summary.error_code, summary.error_summary) if summary and summary.status == "failed" else None,
         }
         if _matches(event, processing_status, review_status, summary_status):
@@ -91,6 +92,7 @@ def list_milestones(
             "summary_text": None,
             "passed_items": [],
             "failed_items": [],
+            "needs_review_items": [],
             "error": _error(task.error_code, task.error_message) if task.status == "failed" else None,
         }
         if _matches(event, processing_status, review_status, summary_status):
@@ -104,9 +106,11 @@ def list_milestones(
             facts = build_milestone_facts(run)
             event["passed_items"] = facts["passed_items"]
             event["failed_items"] = facts["failed_items"]
+            event["needs_review_items"] = facts["needs_review_items"]
         else:
             event["passed_items"] = []
             event["failed_items"] = []
+            event["needs_review_items"] = []
         page.append(event)
     response = {"items": page, "total": total, "limit": limit, "offset": offset}
     if system_id is not None and _include_current:
