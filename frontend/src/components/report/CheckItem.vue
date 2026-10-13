@@ -9,7 +9,7 @@
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-sm font-semibold text-[color:var(--color-ink)]">{{ item.item_name || '未命名检查项' }}</span>
           <StatusBadge v-if="item.score_level" kind="level" :value="item.score_level" />
-          <StatusBadge :value="reviewStatus" />
+          <StatusBadge :value="conclusionStatus" />
           <span
             v-if="reviewStatus === 'warning'"
             class="rounded-full bg-amber-50 px-2 py-0.5 text-[0.68rem] font-medium text-amber-700 border border-amber-200/60"
@@ -174,6 +174,13 @@ function hideReason() {
 const reviewStatus = computed(() => {
   if (props.item.review_status) return props.item.review_status
   return passed.value ? 'passed' : 'failed'
+})
+
+// 结论主状态只保留通过/未通过；预警项本质仍是通过，预警信息由评级胶囊与提示条承载。
+const conclusionStatus = computed(() => {
+  if (props.item.review_status === 'failed') return 'failed'
+  if (props.item.review_status === 'passed') return 'passed'
+  return (props.item.pass ?? props.item.passed) === true ? 'passed' : 'failed'
 })
 
 const criticalMissingFields = computed(() => props.item.critical_missing_fields || [])

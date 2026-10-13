@@ -69,9 +69,6 @@
               <span class="text-emerald-700">{{ run.passed ?? 0 }}</span>
               <span class="text-slate-300">/</span>
               <span class="text-rose-700">{{ run.failed ?? 0 }}</span>
-              <span v-if="run.warning_count" class="text-xs font-medium text-amber-600 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200/60" title="预警检查项已通过但存在提醒">
-                {{ run.warning_count }} 预警
-              </span>
             </dd>
           </div>
           <div>

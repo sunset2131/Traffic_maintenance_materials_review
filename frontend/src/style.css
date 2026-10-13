@@ -308,7 +308,8 @@
     font-size: 0.875rem;
     font-weight: 500;
     color: var(--color-ink-soft);
-    transition: all var(--dur) var(--ease);
+    /* 仅过渡背景与文字色：过渡边框色会被 Chromium 画成一闪而过的黑色框框伪影 */
+    transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
   }
 
   .nav-item:hover {
@@ -320,7 +321,8 @@
     background: #eff6ff;
     color: var(--color-primary);
     font-weight: 600;
-    border: 1px solid rgba(191, 219, 254, 0.6);
+    /* 用不参与过渡的内阴影代替边框，既有描边观感又不会闪黑框 */
+    box-shadow: inset 0 0 0 1px rgba(191, 219, 254, 0.85);
   }
 
   /* 列表行 */

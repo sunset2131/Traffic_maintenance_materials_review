@@ -17,9 +17,9 @@
           v-for="item in nav"
           :key="item.key"
           type="button"
-          class="h-9 rounded-[var(--radius-ctl)] px-3 text-sm font-medium transition-colors"
+          class="h-9 rounded-[var(--radius-ctl)] px-3 text-sm font-medium transition-[background-color,color]"
           :class="active === item.key
-            ? 'bg-blue-50/90 text-blue-700 font-semibold border border-blue-200/60 shadow-xs'
+            ? 'bg-blue-50/90 text-blue-700 font-semibold shadow-[inset_0_0_0_1px_rgba(191,219,254,0.9)]'
             : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900'"
           @click="$emit('navigate', item.key)"
         >
