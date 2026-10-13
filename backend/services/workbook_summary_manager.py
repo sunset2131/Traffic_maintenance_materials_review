@@ -3,7 +3,7 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from services.workbook_extraction_service import claim_summary, process_summary
+from services.workbook_extraction_service import claim_summary, process_summary, upgrade_legacy_summaries
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ class WorkbookSummaryManager:
             while not self._stop.is_set():
                 self._wake.clear()
                 try:
+                    upgrade_legacy_summaries(self._session_factory)
                     extraction_id = claim_summary(self._session_factory)
                     if extraction_id is not None:
                         process_summary(self._session_factory, extraction_id)

@@ -1,6 +1,7 @@
 """Read-only aggregation of review tasks and review runs into milestones."""
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -9,6 +10,9 @@ from sqlalchemy.orm import Session, load_only
 from db.models import ReviewMilestoneSummary, ReviewRun, ReviewTask, System
 from services.material_privacy import redact_material_text
 from services.milestone_summary_service import build_milestone_facts
+
+
+logger = logging.getLogger(__name__)
 
 
 def list_milestones(
@@ -101,9 +105,14 @@ def list_milestones(
     page = []
     for event, run in events[offset:offset + limit]:
         if run is not None:
-            facts = build_milestone_facts(run)
-            event["passed_items"] = facts["passed_items"]
-            event["failed_items"] = facts["failed_items"]
+            try:
+                facts = build_milestone_facts(run)
+                event["passed_items"] = facts["passed_items"]
+                event["failed_items"] = facts["failed_items"]
+            except Exception:
+                logger.exception("历史里程碑事实解析失败，返回空检查项: run_id=%s", run.id)
+                event["passed_items"] = []
+                event["failed_items"] = []
         else:
             event["passed_items"] = []
             event["failed_items"] = []

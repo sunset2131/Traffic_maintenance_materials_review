@@ -347,7 +347,9 @@ def update_system_alias(db: Session, system_id: int, alias) -> dict | None:
 
 def run_to_dict(run: ReviewRun) -> dict:
     report = _loads_json(run.merged_report_json) or {}
-    summary = report.get("summary") or {}
+    summary = report.get("summary") if isinstance(report, dict) else {}
+    if not isinstance(summary, dict):
+        summary = {}
     return {
         "id": run.id,
         "system_id": run.system_id,
@@ -423,7 +425,9 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
     ).scalars().all()
 
     report = _report_for_display(_loads_json(run.merged_report_json) or {})
-    report_items = report.get("check_results") or []
+    report_items = report.get("check_results") if isinstance(report, dict) else []
+    if not isinstance(report_items, list):
+        report_items = []
     for report_item, stored_item in zip(report_items, items):
         if isinstance(report_item, dict):
             report_item["review_item_id"] = stored_item.id
@@ -463,6 +467,11 @@ def _report_for_display(report: dict) -> dict:
 
 def item_to_dict(item: ReviewItem) -> dict:
     raw_item = _loads_json(item.raw_item_json) or {}
+    if not isinstance(raw_item, dict):
+        raw_item = {}
+    fields = _loads_json(item.fields_json)
+    if not isinstance(fields, dict):
+        fields = {}
     return {
         "id": item.id,
         "run_id": item.run_id,
@@ -476,13 +485,13 @@ def item_to_dict(item: ReviewItem) -> dict:
         "review_status": raw_item.get("review_status", "passed" if item.passed else "failed"),
         "reason": item.reason,
         "missing_fields": _loads_json(item.missing_fields_json) or [],
-        "critical_missing_fields": raw_item.get("critical_missing_fields", []),
-        "optional_missing_fields": raw_item.get("optional_missing_fields", []),
-        "semantic_findings": raw_item.get("semantic_findings", []),
-        "critical_semantic_findings": raw_item.get("critical_semantic_findings", []),
+        "critical_missing_fields": _list_or_empty(raw_item.get("critical_missing_fields")),
+        "optional_missing_fields": _list_or_empty(raw_item.get("optional_missing_fields")),
+        "semantic_findings": _list_or_empty(raw_item.get("semantic_findings")),
+        "critical_semantic_findings": _list_or_empty(raw_item.get("critical_semantic_findings")),
         "suggestions": _loads_json(item.suggestions_json) or [],
         "deductions": _loads_json(item.deductions_json) or [],
-        "fields": _loads_json(item.fields_json) or {},
+        "fields": fields,
         "raw_item": raw_item,
         "created_at": _dt(item.created_at),
     }
@@ -638,6 +647,10 @@ def _loads_json(value: str | None):
         return json.loads(value)
     except json.JSONDecodeError:
         return None
+
+
+def _list_or_empty(value) -> list:
+    return value if isinstance(value, list) else []
 
 
 def _to_int(value, default: int = 0) -> int:

@@ -269,13 +269,14 @@ class WorkbookExtractionTest(unittest.TestCase):
             system_id, run_id = system.id, run.id
         summary_id = extraction.claim_summary(self.Session)
         self.assertIsNotNone(summary_id)
-        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="系统部署了 Nginx。"))])
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="系统为订单系统。\n\n系统部署了 Nginx。"))])
         with patch.object(extraction, "AI_API_KEY", "test"), patch("pipeline.ai_client.create_chat_completion", return_value=response):
             extraction.process_summary(self.Session, summary_id)
         with self.Session() as db:
             row = db.get(WorkbookExtraction, summary_id)
             self.assertEqual(row.summary_status, "ready")
-            self.assertEqual(row.summary_text, "系统部署了 Nginx。")
+            self.assertEqual(row.summary_text, "系统为订单系统。\n\n系统部署了 Nginx。")
+            self.assertEqual(row.summary_prompt_version, extraction.PROMPT_VERSION)
             self.assertEqual(extraction.enqueue_summary_retry(db, system_id, run_id).summary_status, "pending")
         self.assertEqual(extraction.claim_summary(self.Session), summary_id)
         with self.Session() as db:
@@ -291,6 +292,37 @@ class WorkbookExtractionTest(unittest.TestCase):
         self.assertNotEqual(safe[0]["rows"][0][0], "root")
         self.assertEqual(safe[0]["rows"][0][1], 1000)
         self.assertNotIn("user@example.com", safe[0]["rows"][0][2])
+
+    def test_prompt_upgrade_requeues_legacy_summary_and_preserves_v2_result(self):
+        with self.Session() as db:
+            system = System(system_key="upgrade_BM", system_name="upgrade", normalized_name="upgrade", domain="BM")
+            db.add(system)
+            db.flush()
+            legacy_run = self._run(db, system, 1)
+            current_run = self._run(db, system, 2)
+            extraction.stage_run_extractions(db, legacy_run, {"assets": {"status": "ready", "sheets": [], "summary_input": "[]"}})
+            extraction.stage_run_extractions(db, current_run, {"assets": {"status": "ready", "sheets": [], "summary_input": "[]"}})
+            db.flush()
+            legacy = db.query(WorkbookExtraction).filter_by(review_run_id=legacy_run.id, workbook_type="assets").one()
+            current = db.query(WorkbookExtraction).filter_by(review_run_id=current_run.id, workbook_type="assets").one()
+            legacy.summary_status = "ready"
+            legacy.summary_text = "旧版单段概述"
+            legacy.summary_prompt_version = "asset-workbook-summary-v1"
+            current.summary_status = "failed"
+            current.summary_text = "新版失败记录"
+            current.summary_prompt_version = extraction.PROMPT_VERSION
+            db.commit()
+            legacy_id, current_id = legacy.id, current.id
+
+        extraction.upgrade_legacy_summaries(self.Session)
+        with self.Session() as db:
+            legacy = db.get(WorkbookExtraction, legacy_id)
+            current = db.get(WorkbookExtraction, current_id)
+            self.assertEqual(legacy.summary_status, "pending")
+            self.assertIsNone(legacy.summary_text)
+            self.assertEqual(legacy.summary_prompt_version, extraction.PROMPT_VERSION)
+            self.assertEqual(current.summary_status, "failed")
+            self.assertEqual(current.summary_text, "新版失败记录")
 
     @staticmethod
     def _xlsx(workbook):
