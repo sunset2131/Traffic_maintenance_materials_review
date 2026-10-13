@@ -29,6 +29,7 @@
         @go-home="handleNav('overview')"
         @update:query="query = $event"
         @open-system="openSystem"
+        @notify="showToast"
       />
 
       <main class="min-h-0 flex-1 overflow-y-auto">

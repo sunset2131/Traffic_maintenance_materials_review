@@ -64,6 +64,57 @@
           </div>
         </div>
 
+        <div ref="templateWrap" class="relative">
+          <button
+            type="button"
+            class="btn btn-soft h-9 px-3"
+            :aria-expanded="templatesOpen"
+            aria-haspopup="menu"
+            @click="toggleTemplates"
+          >
+            <Download :size="15" />
+            <span class="hidden sm:inline">下载材料模板</span>
+            <ChevronDown :size="13" class="transition-transform" :class="templatesOpen && 'rotate-180'" />
+          </button>
+
+          <div
+            v-if="templatesOpen"
+            class="glass-panel absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-[var(--radius-card)] border border-slate-200/80 shadow-[var(--shadow-pop)]"
+            role="menu"
+          >
+            <p class="border-b border-slate-100 bg-slate-50/60 px-3.5 py-2 text-[0.68rem] font-semibold text-slate-500">
+              下载纳管材料模板
+            </p>
+            <p v-if="templatesLoading" class="flex items-center gap-2 px-3.5 py-4 text-xs text-slate-500">
+              <LoaderCircle :size="13" class="animate-spin text-blue-500" /> 正在加载模板…
+            </p>
+            <p v-else-if="templateError" class="flex items-center justify-between gap-2 px-3.5 py-3 text-xs text-rose-600">
+              <span>{{ templateError }}</span>
+              <button type="button" class="btn h-7 px-2 text-xs" @click="loadTemplates">重试</button>
+            </p>
+            <ul v-else-if="templates.length" class="max-h-80 divide-y divide-slate-100/80 overflow-y-auto">
+              <li v-for="template in templates" :key="template.id">
+                <button
+                  type="button"
+                  class="row row-hover w-full text-left"
+                  :disabled="downloadingId === template.id"
+                  role="menuitem"
+                  @click="downloadTemplate(template)"
+                >
+                  <IconChip :icon="FileArchive" :tone="downloadingId === template.id ? 'info' : 'primary'" size="sm" />
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate text-sm font-semibold text-slate-800">{{ template.name }}</span>
+                    <span class="mt-0.5 block truncate text-xs text-slate-500">{{ template.filename }}</span>
+                  </span>
+                  <LoaderCircle v-if="downloadingId === template.id" :size="14" class="shrink-0 animate-spin text-blue-500" />
+                  <Download v-else :size="15" class="shrink-0 text-slate-300" />
+                </button>
+              </li>
+            </ul>
+            <p v-else class="px-3.5 py-6 text-center text-sm text-slate-500">暂无可下载模板。</p>
+          </div>
+        </div>
+
         <button type="button" class="btn h-9 px-3" :disabled="loading" @click="$emit('upload')">
           <Plus :size="15" stroke-width="2" />
           <span class="hidden sm:inline">投递纳管材料</span>
@@ -79,9 +130,13 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { CircleCheck, Menu, Plus, RefreshCw, Search, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
+import {
+  ChevronDown, CircleCheck, Download, FileArchive, LoaderCircle,
+  Menu, Plus, RefreshCw, Search, ShieldCheck, TriangleAlert,
+} from 'lucide-vue-next'
 import IconChip from '../ui/IconChip.vue'
-import { formatScore } from '../../lib/format'
+import { downloadMaterialTemplate, fetchMaterialTemplates } from '../../api'
+import { formatScore, readBlobError, readError } from '../../lib/format'
 
 const props = defineProps({
   active: { type: String, default: 'overview' },
@@ -91,10 +146,17 @@ const props = defineProps({
   systems: { type: Array, default: () => [] },
 })
 
-const emit = defineEmits(['navigate', 'upload', 'refresh', 'toggle-nav', 'go-home', 'update:query', 'open-system'])
+const emit = defineEmits(['navigate', 'upload', 'refresh', 'toggle-nav', 'go-home', 'update:query', 'open-system', 'notify'])
 
 const searchWrap = ref(null)
 const term = ref('')
+
+const templateWrap = ref(null)
+const templatesOpen = ref(false)
+const templates = ref([])
+const templatesLoading = ref(false)
+const templateError = ref('')
+const downloadingId = ref(null)
 
 const matches = computed(() => {
   const keyword = term.value.trim().toLowerCase()
@@ -125,9 +187,58 @@ function closeResults() {
   term.value = ''
 }
 
+// 模板列表按需拉取一次，避免每次进入工作台都请求。
+async function toggleTemplates() {
+  templatesOpen.value = !templatesOpen.value
+  if (templatesOpen.value && !templates.value.length && !templatesLoading.value) {
+    await loadTemplates()
+  }
+}
+
+async function loadTemplates() {
+  templatesLoading.value = true
+  templateError.value = ''
+  try {
+    templates.value = await fetchMaterialTemplates()
+  } catch (error) {
+    templateError.value = readError(error, '模板列表加载失败。')
+  } finally {
+    templatesLoading.value = false
+  }
+}
+
+async function downloadTemplate(template) {
+  if (downloadingId.value) return
+  downloadingId.value = template.id
+  try {
+    const { blob, filename } = await downloadMaterialTemplate(template.id)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    emit('notify', { title: '模板已开始下载', message: filename, tone: 'ok' })
+  } catch (error) {
+    emit('notify', {
+      title: '模板下载失败',
+      message: await readBlobError(error, '模板下载失败，请稍后重试。'),
+      tone: 'bad',
+      icon: TriangleAlert,
+    })
+  } finally {
+    downloadingId.value = null
+  }
+}
+
 function onPointerDown(event) {
   if (!searchWrap.value?.contains(event.target)) {
     /* 点击外部仅收起结果，保留输入内容 */
+  }
+  if (templatesOpen.value && !templateWrap.value?.contains(event.target)) {
+    templatesOpen.value = false
   }
 }
 

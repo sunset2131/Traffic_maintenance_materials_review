@@ -183,6 +183,23 @@ export function downloadReviewRunXlsx(runId) {
   return downloadReviewRunFile(runId, 'xlsx')
 }
 
+// 纳管材料模板：列表只返回服务端实际存在的模板文件。
+export function fetchMaterialTemplates() {
+  return api.get('/material-templates').then((response) => response.data)
+}
+
+export function downloadMaterialTemplate(templateId) {
+  return api.get(`/material-templates/${templateId}/download`, {
+    responseType: 'blob',
+  }).then((response) => ({
+    blob: response.data,
+    filename: parseDownloadFilename(
+      response.headers?.['content-disposition'],
+      `${templateId}.zip`,
+    ),
+  }))
+}
+
 function downloadReviewRunFile(runId, extension) {
   return api.get(`/review-runs/${runId}/report.${extension}`, {
     responseType: 'blob',
