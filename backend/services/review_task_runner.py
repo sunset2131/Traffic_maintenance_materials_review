@@ -27,7 +27,7 @@ from services.review_store import (
     stage_recheck_review,
 )
 from services.review_task_service import mark_task_failed
-from services.workbook_extraction_service import extract_workbooks, stage_run_extractions
+from services.workbook_extraction_service import TEMPLATES, extract_workbooks, stage_run_extractions
 
 
 logger = logging.getLogger(__name__)
@@ -248,7 +248,7 @@ def _extract_workbooks(zip_bytes: bytes, domain: str) -> dict:
         return extract_workbooks(zip_bytes, domain)
     except Exception as exc:
         logger.error("标准清单提取失败: error_type=%s", type(exc).__name__)
-        kinds = ("interfaces", "assets", "k8s") if str(domain or "").upper() == "BM" else ("interfaces", "assets")
+        kinds = TEMPLATES.get(str(domain or "").upper(), {"interfaces": None, "assets": None})
         return {kind: {"status": "failed", "error_code": "EXTRACTION_FAILED", "error_message": "清单提取失败，不影响审核结果。"} for kind in kinds}
 
 
@@ -259,6 +259,6 @@ def _stage_extractions(db, run, parsed, inherit_from_run_id=None):
             db.flush()
     except Exception as exc:
         logger.error("标准清单保存失败: run_id=%s error_type=%s", run.id, type(exc).__name__)
-        kinds = ("interfaces", "assets", "k8s") if str(run.domain or "").upper() == "BM" else ("interfaces", "assets")
+        kinds = TEMPLATES.get(str(run.domain or "").upper(), {"interfaces": None, "assets": None})
         failed = {kind: {"status": "failed", "error_code": "EXTRACTION_PERSIST_FAILED", "error_message": "清单保存失败，审核结果已保留。"} for kind in kinds}
         stage_run_extractions(db, run, failed, inherit_from_run_id)

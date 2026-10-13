@@ -52,7 +52,7 @@ def build_report(
         完整审核报告 JSON：
         {
             "system_name": str,
-            "domain": "BM" | "S",
+            "domain": "BM" | "S" | "OS",
             "check_results": [...],
             "coverage": {...},
             "summary": { "total": int, "passed": int, "failed": int }

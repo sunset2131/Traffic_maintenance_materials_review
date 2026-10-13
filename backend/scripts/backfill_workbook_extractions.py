@@ -18,6 +18,7 @@ from db.init_db import init_db
 from db.models import ReviewRun, ReviewTask, WorkbookExtraction
 from db.session import SessionLocal
 from services.workbook_extraction_service import (
+    TEMPLATES,
     _failed,
     extract_workbooks,
     stage_inherited_extractions,
@@ -82,7 +83,7 @@ def backfill(apply: bool) -> dict:
             task = db.execute(select(ReviewTask).where(ReviewTask.review_run_id == run.id)).scalar_one_or_none()
             archive = _archive_for_task(task) if task is not None else None
             if archive is None:
-                parsed = {kind: _failed("SOURCE_ARCHIVE_MISSING", "未找到该轮审核保存的原始 ZIP，无法回填。", source_file=None) for kind in ("interfaces", "assets")}
+                parsed = {kind: _failed("SOURCE_ARCHIVE_MISSING", "未找到该轮审核保存的原始 ZIP，无法回填。", source_file=None) for kind in TEMPLATES.get(str(run.domain or "").upper(), {"interfaces": None, "assets": None})}
                 prepared.append({"run_id": run.id, "action": "archive_missing", "parsed": parsed})
                 continue
             try:
@@ -90,7 +91,7 @@ def backfill(apply: bool) -> dict:
                 prepared.append({"run_id": run.id, "action": "parsed", "parsed": parsed})
             except Exception as exc:
                 logger.error("历史清单读取失败: run_id=%s error_type=%s", run.id, type(exc).__name__)
-                parsed = {kind: _failed("BACKFILL_READ_FAILED", "原始 ZIP 读取失败，无法回填。") for kind in ("interfaces", "assets")}
+                parsed = {kind: _failed("BACKFILL_READ_FAILED", "原始 ZIP 读取失败，无法回填。") for kind in TEMPLATES.get(str(run.domain or "").upper(), {"interfaces": None, "assets": None})}
                 prepared.append({"run_id": run.id, "action": "archive_error", "parsed": parsed})
 
     backup = _backup_database() if apply else None
@@ -110,7 +111,7 @@ def backfill(apply: bool) -> dict:
                         if source_run_id is not None:
                             stage_inherited_extractions(db, source_run_id, run)
                         else:
-                            missing = {kind: {"status": "missing"} for kind in ("interfaces", "assets")}
+                            missing = {kind: {"status": "missing"} for kind in TEMPLATES.get(str(run.domain or "").upper(), {"interfaces": None, "assets": None})}
                             stage_run_extractions(db, run, missing)
                     elif "parsed" in entry:
                         previous_run_id = db.execute(select(ReviewRun.id).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()

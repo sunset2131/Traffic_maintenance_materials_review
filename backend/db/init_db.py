@@ -2,6 +2,7 @@
 Database initialization helpers.
 """
 import logging
+import re
 
 from sqlalchemy import inspect, text
 
@@ -67,7 +68,7 @@ def _migrate_system_alias() -> None:
 
 
 def _migrate_workbook_extractions() -> None:
-    """Add columns introduced after initial workbook snapshot deployments."""
+    """Upgrade workbook snapshot columns and the supported workbook types."""
     if not str(engine.url).startswith("sqlite"):
         return
     inspector = inspect(engine)
@@ -80,13 +81,39 @@ def _migrate_workbook_extractions() -> None:
         "summary_source_run_id": "INTEGER",
     }
     missing = [(name, definition) for name, definition in additions.items() if name not in columns]
-    if not missing:
-        return
     with engine.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         try:
             for name, definition in missing:
                 connection.execute(text(f'ALTER TABLE workbook_extractions ADD COLUMN "{name}" {definition}'))
+            definition = connection.exec_driver_sql(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='workbook_extractions'"
+            ).scalar_one()
+            updated = re.sub(
+                r"workbook_type\s+IN\s*\(\s*'interfaces'\s*,\s*'assets'\s*\)",
+                "workbook_type IN ('interfaces', 'assets', 'devices', 'accounts')",
+                definition,
+                flags=re.IGNORECASE,
+            )
+            if updated != definition:
+                indexes = connection.exec_driver_sql(
+                    "SELECT sql FROM sqlite_master WHERE tbl_name='workbook_extractions' "
+                    "AND type IN ('index', 'trigger') AND sql IS NOT NULL"
+                ).scalars().all()
+                temporary_definition = re.sub(
+                    r'^(CREATE TABLE\s+)(?:"workbook_extractions"|workbook_extractions)',
+                    r'\1workbook_extractions_os_migration', updated, count=1, flags=re.IGNORECASE,
+                )
+                connection.exec_driver_sql(temporary_definition)
+                column_names = ', '.join(f'"{column["name"]}"' for column in inspect(connection).get_columns("workbook_extractions"))
+                connection.exec_driver_sql(
+                    f"INSERT INTO workbook_extractions_os_migration ({column_names}) "
+                    f"SELECT {column_names} FROM workbook_extractions"
+                )
+                connection.exec_driver_sql("DROP TABLE workbook_extractions")
+                connection.exec_driver_sql("ALTER TABLE workbook_extractions_os_migration RENAME TO workbook_extractions")
+                for index_definition in indexes:
+                    connection.exec_driver_sql(index_definition)
             connection.commit()
         except Exception:
             connection.rollback()

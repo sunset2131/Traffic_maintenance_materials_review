@@ -34,6 +34,8 @@ localinstall\export-dependencies.bat
 
 ## 内网放通
 
+OS 审核和清单提取沿用已包含的 openpyxl 等依赖，无需重新导出便携运行时。增量升级时停止服务，更新 `backend` 和 `resources/material-templates/统一运维纳管文档_OS操作系统_V1.zip`，再使用 `project.bat` 启动。旧数据库会自动扩展清单类型约束并保留历史快照，无需用开发机数据库覆盖服务器数据库；更新前保留服务器数据库备份。前端自行适配 `domain=OS`、`workbooks.devices` 和 `workbooks.accounts`。
+
 项目依赖安装不需要互联网。运行审核时需要放通 `.env` 中的 `AI_BASE_URL` 对应域名、DNS 和 HTTPS 端口。启用邮件时还需放通 `SMTP_HOST`；启用远程邮件图片时还需放通对应图片域名。
 
 ## 限制

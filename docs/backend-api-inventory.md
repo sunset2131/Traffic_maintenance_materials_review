@@ -74,10 +74,38 @@
 
 #### `GET /api/systems/{system_id}/extractions?run_id={run_id}`
 
+- 新增 OS 域：返回 `workbooks.devices` 和 `workbooks.accounts`，不返回 `interfaces`、`assets`、`k8s` 或 AI `summary`。审核及系统响应的 `domain` 新增值 `OS`；BM/S 响应结构保持原有约定。
+- `devices` 精确匹配 `1.交维设备清单/1.1 交维设备清单.xlsx`，返回全部工作表，目前依次为：交维设备清单、文件系统规划、用户规划、网络映射关系。设备主表增加存储网IP、网卡、HBA卡、登陆端口等字段，前端应遍历 `sheets[].headers` 动态渲染。
+- `accounts` 精确匹配 `11.后台账号/11.1 主机账号清单.xlsx`，返回主机账号清单工作表。密码/口令/登录密码列在处理前剔除，表头与值保持对应，提取快照和变化比较均不保存密码；仅修改密码不产生变化提示。账号清单中的公式和批注也清除，避免间接复述密码。原始上传 ZIP 保留原文件，审核 AI 输入、报告证据和来源预览使用已屏蔽密码列的内容。
+- OS 不提取 `6.1 监控接入清单.xlsx`，该表仍参与监控交接审核；已删除的 1.3 表不列为检查要求。设备和账号表不调用 AI 生成概述。
+- OS 两项沿用本节状态和变化结构：本轮缺表且有可用历史时继承；没有历史返回 `missing`；新文件不可解析且有历史时返回 `stale`。复审提供新文件则重新提取并比较全部返回工作表，旧轮数据不改写。人工确认通过轮次继承快照。
+
+OS 响应示例（字段值按实际上传内容返回）：
+
+```json
+{
+  "system_id": 12, "review_run_id": 45, "run_no": 1,
+  "workbooks": {
+    "devices": {
+      "status": "ready", "source_run_id": 45,
+      "source_file": "1.交维设备清单/1.1 交维设备清单.xlsx",
+      "sheets": [{"name": "交维设备清单", "headers": ["业务IP", "操作系统类型及版本"], "rows": [{"row_number": 2, "values": ["10.1.2.3", "Redhat 7.9"]}]}],
+      "changes": {"status": "baseline", "from_run_id": null, "added": [], "removed": [], "changed": []}, "error": null
+    },
+    "accounts": {
+      "status": "ready", "source_run_id": 45,
+      "source_file": "11.后台账号/11.1 主机账号清单.xlsx",
+      "sheets": [{"name": "主机账号清单", "headers": ["主机名", "主机IP", "用户名"], "rows": [{"row_number": 2, "values": ["app-01", "10.1.2.3", "ops_admin"]}]}],
+      "changes": {"status": "baseline", "from_run_id": null, "added": [], "removed": [], "changed": []}, "error": null
+    }
+  }
+}
+```
+
 - `run_id` 可选，省略时读取最新审核轮次；轮次必须属于路径中的系统。
-- 成功 `200` 返回系统 ID、审核轮次 ID/序号，以及 `workbooks.interfaces` 和 `workbooks.assets` 两项；BM 域当轮确实提交并解析了K8S工作簿时才额外返回 `workbooks.k8s`，S域及K8S文件缺失的完整审核响应不包含该键。
+- 成功 `200` 返回系统 ID、审核轮次 ID/序号；BM/S 返回 `workbooks.interfaces` 和 `workbooks.assets`，OS 返回 `workbooks.devices` 和 `workbooks.accounts`。BM 域当轮确实提交并解析了K8S工作簿时才额外返回 `workbooks.k8s`，S/OS域及K8S文件缺失的完整审核响应不包含该键。
 - 每项含 `status`、`source_run_id`、`source_file`、`sheets`、`changes`、`error`。状态为 `ready`、`inherited`、`stale`、`missing`、`failed` 或 `ambiguous`。`stale` 与 `inherited` 仍返回来源快照的表格数据；错误结构为 `{code,message}`。
-- Sheet 按模板顺序返回 `name`、有序 `headers`、`rows`；每行含原始 Excel `row_number` 和与表头顺序对应的 `values` 数组。空单元格为 null；重复表头/行保留。无缓存值的公式为 `{"formula":"=...","cached":false}`。
+- Sheet 按上传工作簿顺序返回 `name`、有序 `headers`、`rows`；每行含原始 Excel `row_number` 和与表头顺序对应的 `values` 数组。空单元格为 null；重复表头/行保留。除 OS 账号表清除公式外，无缓存值的公式为 `{"formula":"=...","cached":false}`。
 - changes 含 `status`（`baseline|unchanged|changed|unavailable`）、`from_run_id` 及新增/删除/修改的 Sheet 名数组，不返回单元格值差异。
 - assets 额外含 `summary`：`status`（`pending|generating|ready|failed`）、`text`、`source_run_id`、`input_truncated` 和 `error`。摘要独立于 Sheet 数据，失败不影响其可读性。
 - `workbooks.k8s`（可选）与其他工作簿使用同一状态、Sheet、变化和错误结构，不含 `summary`。K8S模板的首行是分组标题，第二行是真正字段表头；返回的每个数据行保留 `row_number` 和 `values`，跳过“分类”分组行及首列标有“【示例】”的模板示例行。字段包含环境状态、集群名称、命名空间、服务名称、是否启用、映射端口、内存/CPU配额、功能用途、所属域、负责人、镜像及部署信息。压缩包未提供该可选文件时，整个 `k8s` 键省略，而非返回 `status: missing`。
@@ -295,7 +323,7 @@ Summary 字段：`total`、`passed`（通过项目数，含预警项）、`warni
 
 CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`pass_threshold`、`score_level`、`score_detail`、`reason`、`deductions`、`missing_fields`、`critical_missing_fields`、`optional_missing_fields`、`semantic_findings`、`critical_semantic_findings`、`suggestions`、`fields`，以及实际可获取的时间元数据。`review_status` 为 `passed|warning|failed`；预警项 `pass=true`。普通项默认适用，每个确认缺失普通项扣 1 分，每检查项最多扣 10 分；只有材料或模板明确标注不适用才跳过。关键缺失或关键语义问题直接阻断通过。证据来源缺失、解析失败或 AI 不可用时采用规则降级，并在规则通过时标为预警；规则不通过仍标为未通过。`optional_missing_fields` 列出普通缺项；`semantic_findings` 是有材料原文证据支持的语义不足项，每项包含 `field`、`issue`、`evidence`、`source`。保存后可能有 `evidence_run_id`、`review_item_id`。RectificationItem 同样包含缺失字段、语义问题及整改建议。
 
-检查规则按 BM/S 模板分别配置关键项、普通项和语义检查标准。普通项缺失每项扣 1 分（每检查项最多 10 分），并形成预警；关键项缺失阻断通过。检查项的语义审查用于检查内容是否清楚、具体、可执行，不能仅凭关键词命中判定合格；语义问题区分普通提醒与关键阻断。AI 评分失败时采用规则降级。缺少整项材料目录会生成明确的失败检查结果，不再静默跳过。
+检查规则按 BM/S/OS 模板分别配置关键项、普通项和语义检查标准。OS 独立检查 11 类目录，不要求 BM/S 专有材料。普通项缺失每项扣 1 分（每检查项最多 10 分），并形成预警；关键项缺失阻断通过。检查项的语义审查用于检查内容是否清楚、具体、可执行，不能仅凭关键词命中判定合格；语义问题区分普通提醒与关键阻断。AI 评分失败时采用规则降级。缺少整项材料目录会生成明确的失败检查结果，不再静默跳过。
 
 附加字段：`review_scope=full|partial|merged`、`target_item_names:string[]`；复审另有 `recheck_scope=partial`、`raw_review_scope`、可选 `missing_target_items`。人工确认报告额外有 `force_pass`、`force_pass_base_run_id`、`force_pass_base_run_no`。历史报告允许缺少这些字段。
 

@@ -269,6 +269,9 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
     text, _was_truncated = truncate_text(joined, MAX_TEXT_LENGTH)
 
     field_prompt = build_field_prompt(required_fields, synonyms or {})
+    if "OS" in check_item.get("domains", []):
+        field_prompt += "\n【OS专项证据及适用性要求】\n" + "\n".join(check_item.get("semantic_criteria", []))
+        field_prompt += "\n有明确证据说明普通项不涉及时，保留其来源和证据，value填写不适用；不能将未填写或缺失猜测为不适用。密码字段不得提取。\n"
     user_msg = COMMON_PROMPT + field_prompt + "\n\n【材料内容】\n" + text
 
     last_raw = ""

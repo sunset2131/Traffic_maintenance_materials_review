@@ -9,11 +9,61 @@ import shutil
 import tempfile
 import zipfile
 from datetime import datetime
+from io import BytesIO
+
+from openpyxl import load_workbook
 
 from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, IGNORE_FILE_SUFFIXES, ZIP_FILENAME_ENCODING
 
 logger = logging.getLogger(__name__)
 ZIP_METADATA_FILE = ".review_zip_metadata.json"
+OS_ACCOUNT_WORKBOOK = "11.1 主机账号清单.xlsx"
+
+
+def sanitize_os_account_workbook_bytes(content: bytes) -> bytes:
+    with zipfile.ZipFile(BytesIO(content)) as package:
+        entries = package.infolist()
+        if len(entries) > 5000 or any(entry.file_size > 30 * 1024 * 1024 for entry in entries) or sum(entry.file_size for entry in entries) > 100 * 1024 * 1024:
+            raise ValueError("OS account workbook exceeds parsing limits")
+    workbook = load_workbook(BytesIO(content), read_only=False, data_only=False, keep_links=False)
+    try:
+        if len(workbook.worksheets) > 40 or sum(sheet.max_row * sheet.max_column for sheet in workbook) > 500000:
+            raise ValueError("OS account workbook exceeds cell limits")
+        for sheet in workbook.worksheets:
+            password_columns = [
+                index for index, cell in enumerate(sheet[1], 1)
+                if str(cell.value or "").strip() in {"密码", "口令", "登录密码"}
+            ]
+            for column in reversed(password_columns):
+                sheet.delete_cols(column)
+            for row in sheet:
+                for cell in row:
+                    if cell.data_type == "f":
+                        cell.value = None
+                    if cell.comment is not None:
+                        cell.comment = None
+        sanitized = BytesIO()
+        workbook.save(sanitized)
+        return sanitized.getvalue()
+    finally:
+        workbook.close()
+
+
+def sanitize_os_account_workbooks(extract_dir: str) -> None:
+    """Remove OS account password columns before material indexing or AI review."""
+    for root, _dirs, files in os.walk(extract_dir):
+        for filename in files:
+            if filename.casefold() != OS_ACCOUNT_WORKBOOK.casefold():
+                continue
+            path = os.path.join(root, filename)
+            try:
+                with open(path, "rb") as source:
+                    sanitized = sanitize_os_account_workbook_bytes(source.read())
+                with open(path, "wb") as target:
+                    target.write(sanitized)
+            except Exception:
+                logger.warning("OS 账号清单密码列脱敏失败，已从审核材料索引排除: %s", filename)
+                os.remove(path)
 
 
 def _should_ignore(filename: str) -> bool:

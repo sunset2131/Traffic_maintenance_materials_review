@@ -165,7 +165,7 @@ class WorkbookExtraction(Base):
     __tablename__ = "workbook_extractions"
     __table_args__ = (
         UniqueConstraint("review_run_id", "workbook_type", name="uq_workbook_extractions_run_type"),
-        CheckConstraint("workbook_type IN ('interfaces', 'assets')", name="ck_workbook_extractions_type"),
+        CheckConstraint("workbook_type IN ('interfaces', 'assets', 'devices', 'accounts')", name="ck_workbook_extractions_type"),
         Index("ix_workbook_extractions_system_type_run", "system_id", "workbook_type", "review_run_id"),
         Index("ix_workbook_extractions_summary_status", "summary_status", "id"),
     )

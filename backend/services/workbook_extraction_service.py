@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from config import AI_API_KEY, AI_MODEL, AI_TIMEOUT, MATERIAL_PRIVACY_REDACTION_ENABLED
 from db.models import K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
-from pipeline.archive_handler import _fix_filename
+from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook_bytes
 from services.material_privacy import redact_material_payload, redact_material_text
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,12 @@ MAX_CELLS = 500000
 MAX_SUMMARY_BYTES = 60000
 MAX_SUMMARY_ROWS_PER_SHEET = 100
 PROMPT_VERSION = "asset-workbook-summary-v2"
-TEMPLATES = {"BM": {"interfaces": "1.统一服务台/1.2与其他系统的接口列表.xlsx", "assets": "8.资产配置管理/8.1 系统资产表.xlsx", "k8s": "8.资产配置管理/8.2 容器K8S资产表.xlsx"}, "S": {"interfaces": "2.系统故障处理服务/2.4 与其他系统的接口列表.xlsx", "assets": "5.资产配置管理/5.1 系统资产表.xlsx"}}
+TEMPLATES = {
+    "BM": {"interfaces": "1.统一服务台/1.2与其他系统的接口列表.xlsx", "assets": "8.资产配置管理/8.1 系统资产表.xlsx", "k8s": "8.资产配置管理/8.2 容器K8S资产表.xlsx"},
+    "S": {"interfaces": "2.系统故障处理服务/2.4 与其他系统的接口列表.xlsx", "assets": "5.资产配置管理/5.1 系统资产表.xlsx"},
+    "OS": {"devices": "1.交维设备清单/1.1 交维设备清单.xlsx", "accounts": "11.后台账号/11.1 主机账号清单.xlsx"},
+}
+PERSISTED_WORKBOOK_KINDS = ("interfaces", "assets", "devices", "accounts")
 
 
 class WorkbookExtractionError(Exception):
@@ -94,6 +99,8 @@ def parse_workbook(content: bytes, kind: str, source_file: str) -> dict:
             raise WorkbookExtractionError("WORKBOOK_EXPANSION_LIMIT", "工作簿内部解压数据超过限制。")
         if any("vbaProject" in entry.filename for entry in entries):
             raise WorkbookExtractionError("WORKBOOK_MACROS_UNSUPPORTED", "仅支持无宏 XLSX 清单。")
+    if kind == "accounts":
+        content = sanitize_os_account_workbook_bytes(content)
     formulas = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
     try:
         values_book = load_workbook(BytesIO(content), read_only=True, data_only=True, keep_links=False)
@@ -126,6 +133,16 @@ def parse_workbook(content: bytes, kind: str, source_file: str) -> dict:
             width = max((index + 1 for values in matrix for index, value in enumerate(values) if value is not None), default=0)
             matrix = [values[:width] + [None] * max(0, width - len(values)) for values in matrix]
             headers = matrix[0] if matrix else []
+            if kind == "accounts":
+                password_columns = {
+                    index for index, header in enumerate(headers)
+                    if str(header or "").strip() in {"密码", "口令", "登录密码"}
+                }
+                headers = [header for index, header in enumerate(headers) if index not in password_columns]
+                matrix = [
+                    [value for index, value in enumerate(row) if index not in password_columns]
+                    for row in matrix
+                ]
             rows = [{"row_number": number, "values": values} for number, values in enumerate(matrix[1:], 2) if any(value is not None for value in values)]
             table = {"name": sheet.title, "headers": headers, "rows": rows}
             comparison.append(table)
@@ -159,13 +176,17 @@ def stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None = Non
         prior_k8s = db.execute(select(K8SWorkbookExtraction).where(K8SWorkbookExtraction.review_run_id == inherit_from_run_id)).scalar_one_or_none()
     else:
         prior_k8s = None
-        for kind in ("interfaces", "assets"):
+        for kind in PERSISTED_WORKBOOK_KINDS:
+            if kind not in TEMPLATES.get(str(run.domain or "").upper(), {}):
+                continue
             prior = db.execute(select(WorkbookExtraction).join(ReviewRun, ReviewRun.id == WorkbookExtraction.review_run_id).where(WorkbookExtraction.system_id == run.system_id, WorkbookExtraction.workbook_type == kind, ReviewRun.run_no < run.run_no, WorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
             if prior is not None:
                 prior_rows[kind] = prior
         prior_k8s = db.execute(select(K8SWorkbookExtraction).join(ReviewRun, ReviewRun.id == K8SWorkbookExtraction.review_run_id).where(K8SWorkbookExtraction.system_id == run.system_id, ReviewRun.run_no < run.run_no, K8SWorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
     parsed = parsed or {}
-    for kind in ("interfaces", "assets"):
+    for kind in PERSISTED_WORKBOOK_KINDS:
+        if kind not in TEMPLATES.get(str(run.domain or "").upper(), {}):
+            continue
         current, prior = parsed.get(kind, {"status": "missing"}), prior_rows.get(kind)
         base_changes = {"status": "unavailable", "from_run_id": prior.source_run_id if prior else None, "added": [], "removed": [], "changed": []}
         if current["status"] == "ready":
@@ -225,11 +246,11 @@ def list_run_extractions(db: Session, system_id: int, run_id: int | None = None)
         return {"not_found": True}
     records = {r.workbook_type: r for r in db.execute(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run.id)).scalars()}
     workbooks = {}
-    for kind in ("interfaces", "assets"):
+    domain_kinds = tuple(kind for kind in PERSISTED_WORKBOOK_KINDS if kind in TEMPLATES.get(str(run.domain or system.domain or "").upper(), {}))
+    for kind in domain_kinds:
         row = records.get(kind)
         if row is None:
-            if kind != "k8s":
-                workbooks[kind] = _empty()
+            workbooks[kind] = _empty()
             continue
         sheets = _loads_json(row.sheets_json, [])
         changes = _loads_json(row.changes_json, {})

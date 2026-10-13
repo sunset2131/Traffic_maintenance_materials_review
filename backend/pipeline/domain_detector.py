@@ -1,5 +1,5 @@
 """
-目录名标准化与 BM/S 域识别
+目录名标准化与审核域识别
 """
 import logging
 import os
@@ -28,7 +28,7 @@ def normalize_dirname(name: str) -> str:
 
 def detect_domain(extract_dir: str) -> dict:
     """
-    扫描解压目录，判定 BM 域或 S 域，获取检查项目录列表。
+    扫描解压目录，判定 BM、S 或 OS 域，获取检查项目录列表。
 
     处理两种情况：
     - 压缩包内直接是检查项目录（如 1.统一服务台/ 等）
@@ -39,7 +39,7 @@ def detect_domain(extract_dir: str) -> dict:
 
     Returns:
         {
-            "domain": "BM" | "S",
+            "domain": "BM" | "S" | "OS",
             "system_name": "XX系统",
             "check_dirs": [
                 {"name": "统一服务台", "path": "/abs/path/to/1.统一服务台"},
@@ -66,6 +66,7 @@ def detect_domain(extract_dir: str) -> dict:
     # 判断是否存在包装目录（单一顶层目录，且其名称不匹配编号前缀）
     check_root = extract_dir
     system_name = "未知系统"
+    wrapper_name = ""
 
     if len(subdirs) == 1 and not _NUMBER_PREFIX_RE.match(subdirs[0]):
         # 包装目录模式：进入内部
@@ -86,7 +87,12 @@ def detect_domain(extract_dir: str) -> dict:
 
     # 标准化目录名并构建检查项列表
     check_dirs = []
-    domain = "S"  # 默认 S 域
+    domain = "S"
+    is_os = bool(re.search(r"(?:^|[_\- ])OS(?:操作系统)?(?:[_\- ]|$)", wrapper_name, re.IGNORECASE))
+    normalized_names = {normalize_dirname(name) for name in subdirs}
+    os_signatures = {"交维设备清单", "安全评估", "主机镜像配置", "高可用演练", "故障记录", "监控交接", "备份策略", "集成方案", "网络策略审核", "日志保留", "后台账号"}
+    if is_os or os_signatures & normalized_names:
+        domain = "OS"
 
     for d in sorted(subdirs):
         full_path = os.path.join(check_root, d)
@@ -98,7 +104,7 @@ def detect_domain(extract_dir: str) -> dict:
         })
 
         # 检查是否为 BM 域特有目录
-        if normalized in BM_SIGNATURE_DIRS:
+        if domain != "OS" and normalized in BM_SIGNATURE_DIRS:
             domain = "BM"
 
     logger.info(
@@ -123,8 +129,8 @@ def _extract_system_name(dirname: str) -> str:
     """
     # 去掉常见后缀
     suffixes = [
-        r"_BM域.*", r"_S域.*",
-        r"_bm域.*", r"_s域.*",
+        r"_BM域.*", r"_S域.*", r"_OS操作系统.*", r"_OS.*",
+        r"_bm域.*", r"_s域.*", r"_os操作系统.*", r"_os.*",
         r"_V\d", r"_v\d",
     ]
     for suffix in suffixes:

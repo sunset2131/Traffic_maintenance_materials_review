@@ -492,7 +492,7 @@ async def test_pipeline(file: UploadFile = File(...)):
 
     当前已实现：
     - Step 1: ZIP 解压 + 临时文件过滤
-    - Step 2: BM/S 域识别 + 目录名标准化
+    - Step 2: BM/S/OS 域识别 + 目录名标准化
     - Step 3: 规则匹配（rules.json）
     - Step 4: 文档解析（parse_directory，六格式）
     - Step 5: 完整管道（AI 提取 / 规则预判 / AI 决策 / 报告 → 待实现）
@@ -537,6 +537,9 @@ async def test_pipeline(file: UploadFile = File(...)):
     # ---- Step 2: 域识别 ----
     try:
         domain_info = detect_domain(extract_dir)
+        if domain_info["domain"] == "OS":
+            from pipeline.archive_handler import sanitize_os_account_workbooks
+            sanitize_os_account_workbooks(extract_dir)
         steps["2_domain"] = {
             "status": "ok",
             "domain": domain_info["domain"],

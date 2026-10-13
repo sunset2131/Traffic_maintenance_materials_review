@@ -19,7 +19,7 @@ from config import (
     REVIEW_ITEM_CONCURRENCY,
 )
 
-from .archive_handler import extract_and_filter
+from .archive_handler import extract_and_filter, sanitize_os_account_workbooks
 from .domain_detector import detect_domain
 from .doc_parser import parse_directory
 from .ai_extractor import extract_fields
@@ -53,7 +53,7 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
     将解压目录中的检查项目录与 rules.json 中的规则进行匹配。
 
     Args:
-        domain: "BM" 或 "S"
+        domain: "BM"、"S" 或 "OS"
         check_dirs: domain_detector 返回的检查项目录列表
         rules: load_rules() 返回的检查项规则列表
 
@@ -94,6 +94,11 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     """
     # 1. 解压 + 过滤
     extract_dir = extract_and_filter(zip_bytes)
+    domain_info = detect_domain(extract_dir)
+    domain = domain_info["domain"]
+    check_dirs = domain_info["check_dirs"]
+    if domain == "OS":
+        sanitize_os_account_workbooks(extract_dir)
     try:
         material_index = build_material_index(extract_dir, classify_ai=MATERIAL_CLASSIFICATION_ENABLED)
     except Exception:
@@ -101,10 +106,6 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
         material_index = None
     logger.info(f"解压完成: {extract_dir}")
 
-    # 2. 域识别
-    domain_info = detect_domain(extract_dir)
-    domain = domain_info["domain"]
-    check_dirs = domain_info["check_dirs"]
     logger.info(f"域识别: {domain}, 检查项目录数: {len(check_dirs)}")
 
     # 3. 加载规则并匹配
