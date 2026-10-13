@@ -25,7 +25,7 @@
       </div>
       <p class="mt-3 text-sm font-semibold text-slate-700">暂无标准清单提取数据</p>
       <p class="mx-auto mt-1 max-w-md text-xs text-slate-400">
-        本功能自动提取 BM/S 模板中的《接口清单》《系统资产表》，以及 BM 域可选的《8.2 容器K8S资产表》Sheet 数据。当前轮次尚未检测到匹配的标准 Excel 文件。
+        本功能自动提取 BM/S 模板中的《接口清单》《系统资产表》（BM 域另含可选的《8.2 容器K8S资产表》），以及 OS 模板中的《交维设备清单》《主机账号清单》。当前轮次尚未检测到匹配的标准 Excel 文件。
       </p>
     </div>
 
@@ -205,6 +205,13 @@
             <span class="rounded bg-slate-100 px-2.5 py-0.5 font-medium text-slate-700 border border-slate-200/60">
               来源：{{ currentSheet.sourceTitle }}
             </span>
+            <span
+              v-if="currentSheet.sourceType === 'accounts'"
+              class="rounded bg-slate-100 px-2.5 py-0.5 text-slate-500 border border-slate-200/60"
+              title="密码、口令、登录密码列在服务端提取前已剔除，不进入提取快照"
+            >
+              密码列已屏蔽
+            </span>
             <span class="text-sm font-bold text-slate-800">{{ currentSheet.name }}</span>
             <span>· 共 <strong class="font-semibold text-slate-700">{{ currentSheet.rows.length }}</strong> 条记录，<strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列</span>
             <span v-if="currentSheet.sourceRound" class="text-slate-400">
@@ -294,7 +301,7 @@ const loading = ref(false)
 const error = ref('')
 const extractions = ref(null)
 const retryingSummary = ref(false)
-const selectedCategory = ref('all') // 'all' | 'interfaces' | 'assets'
+const selectedCategory = ref('all') // 'all' 或 WORKBOOK_LABELS 中的工作簿类型
 const activeIdx = ref(0)
 const searchQuery = ref('')
 
@@ -302,18 +309,25 @@ let pollTimer = null
 let pollCount = 0
 const MAX_POLLS = 24
 
-const baseCategoryOptions = [
-  { label: '全部表格', value: 'all' },
-  { label: '接口清单', value: 'interfaces' },
-  { label: '系统资产表', value: 'assets' },
-]
+// 后端按审核域返回工作簿：BM/S 为接口清单与系统资产表（BM 另有可选的容器 K8S），OS 为交维设备清单与主机账号清单。
+const WORKBOOK_LABELS = {
+  interfaces: '接口清单',
+  assets: '系统资产表',
+  k8s: '容器 K8S 资产表',
+  devices: '交维设备清单',
+  accounts: '主机账号清单',
+}
 
 const workbooks = computed(() => extractions.value?.workbooks || {})
-// K8S 工作簿只在当轮确实提交并解析成功时由后端返回，缺失时整个键都不存在。
-const hasK8s = computed(() => (workbooks.value.k8s?.sheets?.length || 0) > 0)
-const categoryOptions = computed(() => (hasK8s.value
-  ? [...baseCategoryOptions, { label: '容器 K8S 资产表', value: 'k8s' }]
-  : baseCategoryOptions))
+
+// 只列出后端实际返回的工作簿；不属于当前域、或未提交的工作簿整个键都不存在。
+const categoryOptions = computed(() => [
+  { label: '全部表格', value: 'all' },
+  ...Object.entries(WORKBOOK_LABELS)
+    .filter(([kind]) => workbooks.value[kind])
+    .map(([kind, label]) => ({ label, value: kind })),
+])
+
 const currentRunNo = computed(() => extractions.value?.run_no || null)
 
 // 轮次查找映射 (id -> run_no)
@@ -327,24 +341,19 @@ const runNoMap = computed(() => {
 
 const hasAnyWorkbookData = computed(() => {
   const wb = workbooks.value
+  const kinds = Object.keys(WORKBOOK_LABELS)
   const validStatus = (s) => ['ready', 'inherited', 'stale', 'failed', 'ambiguous'].includes(s)
   return Boolean(
-    (wb.interfaces?.sheets && wb.interfaces.sheets.length > 0) ||
-    (wb.assets?.sheets && wb.assets.sheets.length > 0) ||
-    (wb.k8s?.sheets && wb.k8s.sheets.length > 0) ||
+    kinds.some((kind) => wb[kind]?.sheets?.length) ||
     wb.assets?.summary?.text ||
-    validStatus(wb.interfaces?.status) ||
-    validStatus(wb.assets?.status) ||
-    validStatus(wb.k8s?.status),
+    kinds.some((kind) => validStatus(wb[kind]?.status)),
   )
 })
 
 // 元信息栏逐项展示各工作簿来源与状态。
-const metaWorkbooks = computed(() => [
-  { key: 'interfaces', label: '接口清单', data: workbooks.value.interfaces },
-  { key: 'assets', label: '系统资产表', data: workbooks.value.assets },
-  { key: 'k8s', label: '容器 K8S 资产表', data: workbooks.value.k8s },
-].filter((item) => item.data))
+const metaWorkbooks = computed(() => Object.entries(WORKBOOK_LABELS)
+  .filter(([kind]) => workbooks.value[kind])
+  .map(([kind, label]) => ({ key: kind, label, data: workbooks.value[kind] })))
 
 const assetSummary = computed(() => workbooks.value.assets?.summary || null)
 
@@ -354,55 +363,24 @@ const assetSummarySourceRound = computed(() => {
   return runNoMap.value[sId] || null
 })
 
-// 将 interfaces 和 assets 中的 sheets 组合，并过滤掉“填写说明”
+// 将各工作簿的 sheets 组合成台账；填写说明不属于台账内容，统一过滤。
 const allSheets = computed(() => {
   const list = []
-  const ifaces = workbooks.value.interfaces
-  if (ifaces?.sheets) {
-    const changedSet = new Set([...(ifaces.changes?.changed || []), ...(ifaces.changes?.added || [])])
-    ifaces.sheets.forEach((s) => {
-      if (!s.name.includes('填写说明')) {
-        list.push({
-          ...s,
-          sourceType: 'interfaces',
-          sourceTitle: '接口清单',
-          sourceRound: ifaces.source_run_id ? runNoMap.value[ifaces.source_run_id] : null,
-          isChanged: changedSet.has(s.name),
-        })
-      }
-    })
-  }
-
-  const assets = workbooks.value.assets
-  if (assets?.sheets) {
-    const changedSet = new Set([...(assets.changes?.changed || []), ...(assets.changes?.added || [])])
-    assets.sheets.forEach((s) => {
-      if (!s.name.includes('填写说明')) {
-        list.push({
-          ...s,
-          sourceType: 'assets',
-          sourceTitle: '系统资产表',
-          sourceRound: assets.source_run_id ? runNoMap.value[assets.source_run_id] : null,
-          isChanged: changedSet.has(s.name),
-        })
-      }
-    })
-  }
-
-  const k8s = workbooks.value.k8s
-  if (k8s?.sheets) {
-    const changedSet = new Set([...(k8s.changes?.changed || []), ...(k8s.changes?.added || [])])
-    k8s.sheets.forEach((s) => {
+  Object.entries(WORKBOOK_LABELS).forEach(([kind, label]) => {
+    const workbook = workbooks.value[kind]
+    if (!workbook?.sheets) return
+    const changedSet = new Set([...(workbook.changes?.changed || []), ...(workbook.changes?.added || [])])
+    workbook.sheets.forEach((sheet) => {
+      if (sheet.name.includes('填写说明')) return
       list.push({
-        ...s,
-        sourceType: 'k8s',
-        sourceTitle: '容器 K8S 资产表',
-        sourceRound: k8s.source_run_id ? runNoMap.value[k8s.source_run_id] : null,
-        isChanged: changedSet.has(s.name),
+        ...sheet,
+        sourceType: kind,
+        sourceTitle: label,
+        sourceRound: workbook.source_run_id ? runNoMap.value[workbook.source_run_id] : null,
+        isChanged: changedSet.has(sheet.name),
       })
     })
-  }
-
+  })
   return list
 })
 
@@ -415,7 +393,7 @@ watch(selectedCategory, () => {
   activeIdx.value = 0
 })
 
-// 换轮次后 K8S 可能不再返回，回落到全部表格，避免停在空分类。
+// 换轮次后某些工作簿可能不再返回，回落到全部表格，避免停在空分类。
 watch(categoryOptions, (options) => {
   if (!options.some((option) => option.value === selectedCategory.value)) {
     selectedCategory.value = 'all'
