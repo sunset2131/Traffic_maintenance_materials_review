@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from db.models import Base, ReviewRun, System, WorkbookExtraction
+from db.models import Base, K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
 from services import workbook_extraction_service as extraction
 import workbook_extraction_router as router_module
 
@@ -45,6 +45,23 @@ class WorkbookExtractionTest(unittest.TestCase):
         self.assertEqual(result["interfaces"]["sheets"][0]["headers"], ["序号", "接口名称", "接口名称"])
         self.assertEqual(len(result["interfaces"]["sheets"][0]["rows"]), 2)
         self.assertEqual(result["assets"]["status"], "missing")
+        self.assertEqual(result["k8s"]["status"], "missing")
+
+    def test_extracts_optional_k8s_workbook_with_group_headers_and_examples(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "容器K8S资产清单"
+        sheet.append(["环境状态", "集群信息", None, "K8S服务详细信息"])
+        sheet.append([None, "集群名称", "命名空间", "服务名称"])
+        sheet.append([None, None, None, None])
+        sheet.append(["【示例】正式环境", "prod-cluster-01", "business", "example-service"])
+        sheet.append(["正式环境", "prod-cluster-02", "orders", "orders-api"])
+        path = extraction.TEMPLATES["BM"]["k8s"]
+        result = extraction.extract_workbooks(self._archive({path: self._xlsx(workbook)}), "BM")
+        self.assertEqual(result["k8s"]["status"], "ready")
+        self.assertEqual(result["k8s"]["sheets"][0]["headers"], [None, "集群名称", "命名空间", "服务名称"])
+        self.assertEqual(result["k8s"]["sheets"][0]["rows"], [{"row_number": 5, "values": ["正式环境", "prod-cluster-02", "orders", "orders-api"]}])
+        self.assertNotIn("k8s", extraction.extract_workbooks(self._archive({}), "S"))
 
     def test_asset_system_info_is_summary_input_not_render_sheet(self):
         workbook = Workbook()
@@ -107,6 +124,30 @@ class WorkbookExtractionTest(unittest.TestCase):
             self.assertEqual(inherited.status, "inherited")
             self.assertEqual(inherited.source_run_id, first.id)
             self.assertEqual(json.loads(inherited.sheets_json)[0]["rows"][0]["values"], ["A"])
+
+    def test_optional_k8s_is_not_returned_when_absent_but_is_inherited_for_recheck(self):
+        with self.Session() as db:
+            system = System(system_key="k8s_BM", system_name="k8s", normalized_name="k8s", domain="BM")
+            db.add(system)
+            db.flush()
+            first = self._run(db, system, 1)
+            parsed = {"k8s": {"status": "ready", "source_file": "8.2 容器K8S资产表.xlsx", "sheets": [{"name": "容器", "headers": ["服务名称"], "rows": [{"row_number": 3, "values": ["api"]}]}]}}
+            extraction.stage_run_extractions(db, first, parsed)
+            db.flush()
+            second = self._run(db, system, 2)
+            extraction.stage_run_extractions(db, second, {"k8s": {"status": "missing"}})
+            db.flush()
+            self.assertNotIn("k8s", extraction.list_run_extractions(db, system.id, second.id)["workbooks"])
+            explicit_missing_run = self._run(db, system, 3)
+            extraction.stage_run_extractions(db, explicit_missing_run, {"k8s": {"status": "missing"}}, inherit_from_run_id=first.id)
+            db.flush()
+            self.assertNotIn("k8s", extraction.list_run_extractions(db, system.id, explicit_missing_run.id)["workbooks"])
+            third = self._run(db, system, 4)
+            extraction.stage_run_extractions(db, third, {}, inherit_from_run_id=first.id)
+            db.flush()
+            inherited = db.query(K8SWorkbookExtraction).filter_by(review_run_id=third.id).one()
+            self.assertEqual(inherited.status, "inherited")
+            self.assertEqual(inherited.source_run_id, first.id)
 
     def test_api_hides_cross_system_run(self):
         with self.Session() as db:
@@ -235,6 +276,13 @@ class WorkbookExtractionTest(unittest.TestCase):
             self.assertEqual(len(result["interfaces"]["sheets"][0]["headers"]), 10)
             self.assertEqual(len(result["assets"]["sheets"]), 10)
             self.assertNotIn("系统信息", [sheet["name"] for sheet in result["assets"]["sheets"]])
+            if domain == "BM":
+                self.assertEqual(result["k8s"]["status"], "ready")
+                self.assertEqual(result["k8s"]["sheets"][0]["name"], "容器K8S资产清单")
+                self.assertEqual(len(result["k8s"]["sheets"][0]["headers"]), 19)
+                self.assertTrue(result["k8s"]["sheets"][0]["rows"])
+            else:
+                self.assertNotIn("k8s", result)
 
     def test_retry_endpoint_is_idempotent_and_keeps_table_data(self):
         with self.Session() as db:

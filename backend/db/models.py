@@ -200,6 +200,27 @@ class WorkbookExtraction(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
 
 
+class K8SWorkbookExtraction(Base):
+    __tablename__ = "k8s_workbook_extractions"
+    __table_args__ = (
+        UniqueConstraint("review_run_id", name="uq_k8s_workbook_extractions_run"),
+        Index("ix_k8s_workbook_extractions_system_run", "system_id", "review_run_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"), nullable=False, index=True)
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id", ondelete="SET NULL"), nullable=True)
+    source_file: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    sheets_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    comparison_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    changes_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+
+
 class ReviewItem(Base):
     __tablename__ = "review_items"
 

@@ -70,16 +70,17 @@
 
 ### 标准清单信息提取
 
-审核提交成功后，后端从 BM/S V2.1 模板指定的接口清单、系统资产表提取 Sheet 表头和单元格值；不检索其他文档，不调用 AI 进行字段提取或去重，不影响审核评分。完整审核或复审本轮未提交某工作簿时沿用最近有效快照；解析失败且存在历史数据时返回旧值并标记 `stale`。每轮历史独立保留。重复行、重复名称原样返回；变化只报告 Sheet 名，重排序不算变化、重复数量变化算变化。资产清单的 `系统信息` 不作为普通表返回，但其两组字段纳入 AI 摘要和 Sheet 级变化检测；填写说明仍返回前端。AI 摘要输入排除填写说明和示例行，只异步生成一段系统概述；状态通过下方查询读取，失败可单独重试。
+审核提交成功后，后端从 BM/S V2.1 模板指定的接口清单、系统资产表提取 Sheet 表头和单元格值；BM 域另会提取可选的 `8.资产配置管理/8.2 容器K8S资产表.xlsx`。不检索其他文档，不调用 AI 进行字段提取或去重，不影响审核评分。K8S文件只在当前审核上传压缩包中精确匹配到时才出现在响应中；完整审核或复审材料未提交该文件时，不生成/继承 `workbooks.k8s`，前端可据此不渲染。无上传材料的人工确认通过轮次仍继承快照。解析失败且存在历史数据时返回旧值并标记 `stale`。每轮历史独立保留。重复行、重复名称原样返回；变化只报告 Sheet 名，重排序不算变化、重复数量变化算变化。资产清单的 `系统信息` 不作为普通表返回，但其两组字段纳入 AI 摘要和 Sheet 级变化检测；填写说明仍返回前端。AI 摘要输入排除填写说明和示例行，只异步生成系统概述；状态通过下方查询读取，失败可单独重试。
 
 #### `GET /api/systems/{system_id}/extractions?run_id={run_id}`
 
 - `run_id` 可选，省略时读取最新审核轮次；轮次必须属于路径中的系统。
-- 成功 `200` 返回系统 ID、审核轮次 ID/序号，以及 `workbooks.interfaces` 和 `workbooks.assets` 两项。
+- 成功 `200` 返回系统 ID、审核轮次 ID/序号，以及 `workbooks.interfaces` 和 `workbooks.assets` 两项；BM 域当轮确实提交并解析了K8S工作簿时才额外返回 `workbooks.k8s`，S域及K8S文件缺失的完整审核响应不包含该键。
 - 每项含 `status`、`source_run_id`、`source_file`、`sheets`、`changes`、`error`。状态为 `ready`、`inherited`、`stale`、`missing`、`failed` 或 `ambiguous`。`stale` 与 `inherited` 仍返回来源快照的表格数据；错误结构为 `{code,message}`。
 - Sheet 按模板顺序返回 `name`、有序 `headers`、`rows`；每行含原始 Excel `row_number` 和与表头顺序对应的 `values` 数组。空单元格为 null；重复表头/行保留。无缓存值的公式为 `{"formula":"=...","cached":false}`。
 - changes 含 `status`（`baseline|unchanged|changed|unavailable`）、`from_run_id` 及新增/删除/修改的 Sheet 名数组，不返回单元格值差异。
 - assets 额外含 `summary`：`status`（`pending|generating|ready|failed`）、`text`、`source_run_id`、`input_truncated` 和 `error`。摘要独立于 Sheet 数据，失败不影响其可读性。
+- `workbooks.k8s`（可选）与其他工作簿使用同一状态、Sheet、变化和错误结构，不含 `summary`。K8S模板的首行是分组标题，第二行是真正字段表头；返回的每个数据行保留 `row_number` 和 `values`，跳过“分类”分组行及首列标有“【示例】”的模板示例行。字段包含环境状态、集群名称、命名空间、服务名称、是否启用、映射端口、内存/CPU配额、功能用途、所属域、负责人、镜像及部署信息。压缩包未提供该可选文件时，整个 `k8s` 键省略，而非返回 `status: missing`。
 - 系统不存在返回 `404 SYSTEM_NOT_FOUND`；审核轮次不存在或不属于该系统返回 `404 REVIEW_RUN_NOT_FOUND`。响应设置 `Cache-Control: no-store`。
 
 #### `POST /api/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry`
