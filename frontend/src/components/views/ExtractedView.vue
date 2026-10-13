@@ -25,7 +25,7 @@
       </div>
       <p class="mt-3 text-sm font-semibold text-slate-700">暂无标准清单提取数据</p>
       <p class="mx-auto mt-1 max-w-md text-xs text-slate-400">
-        本功能自动提取 BM/S 模板中的《接口清单》及《系统资产表》Sheet 数据。当前轮次尚未检测到匹配的标准 Excel 文件。
+        本功能自动提取 BM/S 模板中的《接口清单》《系统资产表》，以及 BM 域可选的《8.2 容器K8S资产表》Sheet 数据。当前轮次尚未检测到匹配的标准 Excel 文件。
       </p>
     </div>
 
@@ -130,52 +130,35 @@
         </template>
 
         <!-- 工作簿来源元信息栏 -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-100 bg-slate-50/40 px-5 py-3 text-xs sm:text-[0.8125rem]">
-          <!-- 接口清单元信息 -->
-          <div v-if="workbooks.interfaces" class="flex flex-col gap-1 border-b sm:border-b-0 sm:border-r border-slate-200/60 pb-2 sm:pb-0 sm:pr-4">
+        <div
+          class="grid grid-cols-1 gap-3 border-t border-slate-100 bg-slate-50/40 px-5 py-3 text-xs sm:text-[0.8125rem]"
+          :class="metaWorkbooks.length > 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'"
+        >
+          <div
+            v-for="(item, index) in metaWorkbooks"
+            :key="item.key"
+            class="flex flex-col gap-1"
+            :class="index < metaWorkbooks.length - 1 && 'border-b sm:border-b-0 sm:border-r border-slate-200/60 pb-2 sm:pb-0 sm:pr-4'"
+          >
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-1.5 min-w-0">
-                <span class="font-semibold text-slate-700">接口清单:</span>
-                <span class="truncate text-slate-500" :title="workbooks.interfaces.source_file">{{ workbooks.interfaces.source_file || '未提交' }}</span>
+                <span class="font-semibold text-slate-700">{{ item.label }}:</span>
+                <span class="truncate text-slate-500" :title="item.data.source_file">{{ item.data.source_file || '未提交' }}</span>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <span class="rounded px-2 py-0.5 text-xs font-medium border" :class="workbookStatusClass(workbooks.interfaces.status)">
-                  {{ workbookStatusText(workbooks.interfaces.status) }}
+                <span class="rounded px-2 py-0.5 text-xs font-medium border" :class="workbookStatusClass(item.data.status)">
+                  {{ workbookStatusText(item.data.status) }}
                 </span>
-                <span v-if="workbooks.interfaces.changes?.status === 'changed'" class="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700 border border-amber-200" :title="formatChangesTooltip(workbooks.interfaces.changes)">
+                <span v-if="item.data.changes?.status === 'changed'" class="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700 border border-amber-200" :title="formatChangesTooltip(item.data.changes)">
                   有变更
                 </span>
-                <span v-else-if="workbooks.interfaces.changes?.status === 'baseline'" class="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500">
+                <span v-else-if="item.data.changes?.status === 'baseline'" class="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500">
                   首轮基准
                 </span>
               </div>
             </div>
-            <p v-if="workbooks.interfaces.error?.message" class="text-xs text-rose-600">
-              {{ workbooks.interfaces.error.message }}
-            </p>
-          </div>
-
-          <!-- 系统资产表元信息 -->
-          <div v-if="workbooks.assets" class="flex flex-col gap-1">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span class="font-semibold text-slate-700">系统资产表:</span>
-                <span class="truncate text-slate-500" :title="workbooks.assets.source_file">{{ workbooks.assets.source_file || '未提交' }}</span>
-              </div>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <span class="rounded px-2 py-0.5 text-xs font-medium border" :class="workbookStatusClass(workbooks.assets.status)">
-                  {{ workbookStatusText(workbooks.assets.status) }}
-                </span>
-                <span v-if="workbooks.assets.changes?.status === 'changed'" class="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700 border border-amber-200" :title="formatChangesTooltip(workbooks.assets.changes)">
-                  有变更
-                </span>
-                <span v-else-if="workbooks.assets.changes?.status === 'baseline'" class="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500">
-                  首轮基准
-                </span>
-              </div>
-            </div>
-            <p v-if="workbooks.assets.error?.message" class="text-xs text-rose-600">
-              {{ workbooks.assets.error.message }}
+            <p v-if="item.data.error?.message" class="text-xs text-rose-600">
+              {{ item.data.error.message }}
             </p>
           </div>
         </div>
@@ -319,13 +302,18 @@ let pollTimer = null
 let pollCount = 0
 const MAX_POLLS = 24
 
-const categoryOptions = [
+const baseCategoryOptions = [
   { label: '全部表格', value: 'all' },
   { label: '接口清单', value: 'interfaces' },
   { label: '系统资产表', value: 'assets' },
 ]
 
 const workbooks = computed(() => extractions.value?.workbooks || {})
+// K8S 工作簿只在当轮确实提交并解析成功时由后端返回，缺失时整个键都不存在。
+const hasK8s = computed(() => (workbooks.value.k8s?.sheets?.length || 0) > 0)
+const categoryOptions = computed(() => (hasK8s.value
+  ? [...baseCategoryOptions, { label: '容器 K8S 资产表', value: 'k8s' }]
+  : baseCategoryOptions))
 const currentRunNo = computed(() => extractions.value?.run_no || null)
 
 // 轮次查找映射 (id -> run_no)
@@ -343,11 +331,20 @@ const hasAnyWorkbookData = computed(() => {
   return Boolean(
     (wb.interfaces?.sheets && wb.interfaces.sheets.length > 0) ||
     (wb.assets?.sheets && wb.assets.sheets.length > 0) ||
+    (wb.k8s?.sheets && wb.k8s.sheets.length > 0) ||
     wb.assets?.summary?.text ||
     validStatus(wb.interfaces?.status) ||
-    validStatus(wb.assets?.status),
+    validStatus(wb.assets?.status) ||
+    validStatus(wb.k8s?.status),
   )
 })
+
+// 元信息栏逐项展示各工作簿来源与状态。
+const metaWorkbooks = computed(() => [
+  { key: 'interfaces', label: '接口清单', data: workbooks.value.interfaces },
+  { key: 'assets', label: '系统资产表', data: workbooks.value.assets },
+  { key: 'k8s', label: '容器 K8S 资产表', data: workbooks.value.k8s },
+].filter((item) => item.data))
 
 const assetSummary = computed(() => workbooks.value.assets?.summary || null)
 
@@ -392,6 +389,20 @@ const allSheets = computed(() => {
     })
   }
 
+  const k8s = workbooks.value.k8s
+  if (k8s?.sheets) {
+    const changedSet = new Set([...(k8s.changes?.changed || []), ...(k8s.changes?.added || [])])
+    k8s.sheets.forEach((s) => {
+      list.push({
+        ...s,
+        sourceType: 'k8s',
+        sourceTitle: '容器 K8S 资产表',
+        sourceRound: k8s.source_run_id ? runNoMap.value[k8s.source_run_id] : null,
+        isChanged: changedSet.has(s.name),
+      })
+    })
+  }
+
   return list
 })
 
@@ -402,6 +413,13 @@ const displaySheets = computed(() => {
 
 watch(selectedCategory, () => {
   activeIdx.value = 0
+})
+
+// 换轮次后 K8S 可能不再返回，回落到全部表格，避免停在空分类。
+watch(categoryOptions, (options) => {
+  if (!options.some((option) => option.value === selectedCategory.value)) {
+    selectedCategory.value = 'all'
+  }
 })
 
 const currentSheet = computed(() => displaySheets.value[activeIdx.value] || null)
