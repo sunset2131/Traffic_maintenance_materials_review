@@ -67,6 +67,7 @@ from services.review_task_service import recover_interrupted_tasks, review_task_
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
 from address_book_router import router as address_book_router
 from workbook_extraction_router import router as workbook_extraction_router
+from material_template_router import router as material_template_router
 
 # 日志配置
 logging.basicConfig(
@@ -116,6 +117,7 @@ app = FastAPI(
 app.include_router(review_task_router, prefix="/api")
 app.include_router(address_book_router, prefix="/api")
 app.include_router(workbook_extraction_router, prefix="/api")
+app.include_router(material_template_router, prefix="/api")
 
 
 @app.get("/")

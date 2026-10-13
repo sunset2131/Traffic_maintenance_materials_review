@@ -327,7 +327,7 @@ AI-1/
 └── outputs/                  # 输出目录（运行时生成）
 ```
 
-`data/`、`uploads/`、`outputs/`、本地材料和真实 `.env` 均已在 `.gitignore` 中忽略。
+`data/`、`uploads/`、`outputs/`、`材料/` 和真实 `.env` 均已在 `.gitignore` 中忽略。供用户下载的正式模板存放在 `resources/material-templates/` 并随项目版本控制和部署。
 
 ## 主要 API
 
@@ -349,6 +349,8 @@ AI-1/
 | `GET` | `/api/review-runs/{run_id}/raw` | 获取原始与合并报告 |
 | `GET` | `/api/review-runs/{run_id}/report.pdf` | 下载 PDF 报告 |
 | `GET` | `/api/review-runs/{run_id}/report.xlsx` | 下载 XLSX 报告 |
+| `GET` | `/api/material-templates` | 获取可下载的纳管材料模板列表 |
+| `GET` | `/api/material-templates/{template_id}/download` | 下载指定模板 ZIP；当前 ID：`container-v1.2`、`bm-v2.1`、`s-v2.1`、`os-v1` |
 | `GET/PUT` | `/api/systems/{system_id}/contacts` | 查询或覆盖负责人 |
 `/api/review-runs/{run_id}/notifications` 和确认交维邮件相关 API 已不再注册。原审核通知记录及交维邮件历史仍保留在数据库中，但不提供应用内查询或发送入口。`POST /api/review`、`POST /api/test/raw` 和 `POST /api/test/pipeline` 是保留的调试接口。
 
