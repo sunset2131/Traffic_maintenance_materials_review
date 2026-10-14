@@ -171,6 +171,13 @@ export function fetchSystemExtractions(systemId, runId = null) {
   return api.get(`/systems/${systemId}/extractions`, { params }).then((response) => response.data)
 }
 
+// 监控命令参考：按审核轮次已提取的标准清单生成双 Shell 命令参考。
+export function fetchSystemMonitorCommands(systemId, runId = null) {
+  const params = {}
+  if (runId) params.run_id = runId
+  return api.get(`/systems/${systemId}/monitor-commands`, { params }).then((response) => response.data)
+}
+
 export function retryAssetSummary(systemId, runId) {
   return api.post(`/systems/${systemId}/runs/${runId}/extractions/assets-summary/retry`).then((response) => response.data)
 }

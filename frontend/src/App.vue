@@ -195,7 +195,12 @@
                         :run-id="runId"
                         :rounds="runs"
                       />
-                      <TodoPlaceholder v-else-if="activeTab === 'monitor'" title="监控命令参考" :icon="SquareTerminal" hint="该功能尚在建设中，敬请期待。" />
+                      <MonitorCommandsView
+                        v-else-if="activeTab === 'monitor'"
+                        :system-id="systemId"
+                        :run-id="runId"
+                        :rounds="runs"
+                      />
                       <RectificationView v-else-if="activeTab === 'rectification'" :report="report" />
                       <ContactsView
                         v-else-if="activeTab === 'contacts'"
@@ -297,7 +302,7 @@ import SystemsView from './components/systems/SystemsView.vue'
 import SystemHeader from './components/systems/SystemHeader.vue'
 import RoundStrip from './components/systems/RoundStrip.vue'
 import ReportView from './components/views/ReportView.vue'
-import TodoPlaceholder from './components/views/TodoPlaceholder.vue'
+import MonitorCommandsView from './components/views/MonitorCommandsView.vue'
 import ExtractedView from './components/views/ExtractedView.vue'
 import RectificationView from './components/views/RectificationView.vue'
 import ContactsView from './components/views/ContactsView.vue'

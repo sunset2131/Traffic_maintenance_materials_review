@@ -1,0 +1,581 @@
+<template>
+  <div class="flex flex-col gap-4">
+    <!-- 加载骨架 -->
+    <div v-if="loading && !payload" class="space-y-3">
+      <div class="loading-pulse h-28 rounded-xl bg-white" />
+      <div class="loading-pulse h-64 rounded-xl bg-white" />
+    </div>
+
+    <div v-else-if="error" class="card border border-rose-200 bg-rose-50/80 p-5 text-sm text-rose-700">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <AlertCircle :size="18" />
+          <span>{{ error }}</span>
+        </div>
+        <button type="button" class="btn h-7.5 shrink-0 border border-rose-200 bg-white px-3 text-xs text-rose-700" @click="loadData">
+          重试
+        </button>
+      </div>
+    </div>
+
+    <template v-else>
+      <AppCard body-class="p-0">
+        <template #header>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <h2 class="text-base font-bold text-slate-800">监控命令参考</h2>
+              <span class="rounded-full border border-blue-200/60 bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-600">
+                共 {{ totalItems }} 个监控项
+              </span>
+              <span v-if="payload?.run_no" class="rounded border border-slate-200/60 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                第 {{ payload.run_no }} 轮
+              </span>
+              <span
+                v-if="payload?.generator_version"
+                class="rounded border border-slate-200/60 bg-slate-100 px-2 py-0.5 font-mono text-[0.68rem] text-slate-500"
+                title="命令生成器版本；后端升级后同一历史轮次可能返回新版命令"
+              >
+                {{ payload.generator_version }}
+              </span>
+            </div>
+            <p class="mt-0.5 text-xs text-slate-500">
+              依据本轮已保存的标准清单快照生成，仅供配置参考。本页不执行、不保存任何命令，也不访问被监控目标。
+            </p>
+          </div>
+        </template>
+
+        <template #actions>
+          <div class="flex flex-wrap items-center gap-2">
+            <!-- Shell 切换：全局选择要查看/复制的命令版本 -->
+            <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
+              <button
+                v-for="opt in shellOptions"
+                :key="opt.value"
+                type="button"
+                class="h-7.5 rounded-[8px] px-3 text-xs font-medium transition-[background-color,color]"
+                :class="shell === opt.value ? 'bg-blue-600 font-semibold text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
+                @click="shell = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+
+            <button type="button" class="btn h-8 px-2.5 text-xs text-slate-600" :disabled="loading" @click="loadData()">
+              <RefreshCw :size="13" :class="loading && 'animate-spin'" /> 刷新
+            </button>
+          </div>
+        </template>
+
+        <!-- 来源工作簿状态：说明本轮命令基于哪些快照生成 -->
+        <div class="grid grid-cols-1 gap-3 border-t border-slate-100 bg-slate-50/40 px-5 py-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+          <div v-for="state in workbookStates" :key="state.key" class="flex flex-wrap items-center gap-1.5">
+            <span class="font-semibold text-slate-700">{{ state.label }}:</span>
+            <span class="rounded border px-2 py-0.5 text-xs font-medium" :class="statusClass(state.data.status)">
+              {{ statusText(state.data.status) }}
+            </span>
+            <span v-if="state.roundNo" class="text-slate-400">来自第 {{ state.roundNo }} 轮</span>
+            <span v-if="state.unused" class="text-slate-400" title="主机账号清单不参与监控命令生成，仅供信息提取查看">不参与命令生成</span>
+            <span v-if="state.data.error?.message" class="w-full text-xs text-rose-600">{{ state.data.error.message }}</span>
+          </div>
+          <p v-if="!workbookStates.length" class="text-slate-400 sm:col-span-2 lg:col-span-4">
+            该轮没有可用于生成监控命令的清单快照。
+          </p>
+        </div>
+
+        <!-- 六类监控项过滤与检索 -->
+        <div
+          v-if="totalItems"
+          class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-white px-5 py-3"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-for="cat in categoryTabs"
+              :key="cat.key"
+              type="button"
+              class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-ctl)] px-3 text-xs font-medium transition-[background-color,color]"
+              :class="activeCategory === cat.key
+                ? 'bg-blue-600 font-semibold text-white shadow-xs'
+                : 'bg-white/90 text-slate-600 shadow-[inset_0_0_0_1px_rgba(226,232,240,0.85)] hover:bg-white hover:text-slate-900'"
+              @click="activeCategory = cat.key"
+            >
+              {{ cat.name }}
+              <span
+                class="rounded-full px-1.5 py-0.5 text-[0.68rem] leading-none"
+                :class="activeCategory === cat.key ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'"
+              >
+                {{ cat.count }}
+              </span>
+            </button>
+          </div>
+
+          <div class="relative w-52 sm:w-64">
+            <Search :size="15" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              v-model="searchQuery"
+              type="search"
+              placeholder="搜索监控项、目标或来源..."
+              class="h-8.5 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pl-9 pr-2.5 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
+            >
+          </div>
+        </div>
+
+        <!-- 全部为空：六类均无可用监控项 -->
+        <div v-if="!totalItems" class="border-t border-slate-100 p-12 text-center">
+          <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+            <SquareTerminal :size="24" />
+          </div>
+          <p class="mt-3 text-sm font-semibold text-slate-700">本轮暂无可生成的监控命令</p>
+          <p class="mx-auto mt-1 max-w-lg text-xs leading-5 text-slate-400">
+            命令只从明确填写的主机、端口、挂载点、URL 与命名空间字段生成。请先提交并解析成功 BM/S《系统资产表》《接口清单》、BM 可选的《容器 K8S 资产表》，或 OS《交维设备清单》，再回到本页查看。
+          </p>
+        </div>
+
+        <div v-else-if="!filteredItems.length" class="border-t border-slate-100 p-10 text-center">
+          <p class="text-sm font-semibold text-slate-600">未找到匹配的监控项</p>
+          <p class="mt-1 text-xs text-slate-400">请清除或更换搜索关键字。</p>
+        </div>
+
+        <!-- 监控项列表 -->
+        <div v-else class="space-y-3 border-t border-slate-100 bg-slate-50/30 p-4">
+          <article
+            v-for="item in visibleItems"
+            :key="item.item_id"
+            class="rounded-xl border border-slate-100 bg-white/80 p-4 shadow-2xs"
+          >
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="rounded border border-slate-200/60 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                    {{ item.categoryName }}
+                  </span>
+                  <h3 class="text-sm font-semibold text-slate-900">{{ item.title }}</h3>
+                  <span class="rounded border border-blue-200/60 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
+                    {{ checkText(item.check_type) }}
+                  </span>
+                  <span
+                    class="rounded border px-2 py-0.5 text-xs font-medium"
+                    :class="item.readiness === 'ready'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : 'border-amber-200 bg-amber-50 text-amber-700'"
+                  >
+                    {{ item.readiness === 'ready' ? '参数完整' : '待填参数' }}
+                  </span>
+                </div>
+
+                <!-- 监控目标 -->
+                <div v-if="targetEntries(item).length" class="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span
+                    v-for="entry in targetEntries(item)"
+                    :key="entry.key"
+                    class="inline-flex items-center gap-1.5 rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700"
+                  >
+                    <span class="font-sans text-slate-400">{{ entry.label }}</span>
+                    <span class="font-mono">{{ entry.value }}</span>
+                  </span>
+                </div>
+              </div>
+
+              <!-- 两种 Shell 的独立就绪状态 -->
+              <div class="flex shrink-0 items-center gap-1.5">
+                <span
+                  v-for="s in shells"
+                  :key="s"
+                  class="rounded-full px-2 py-0.5 text-[0.68rem] font-medium"
+                  :class="shellReadiness(item, s) === 'ready'
+                    ? 'bg-emerald-50 text-emerald-700 shadow-[inset_0_0_0_1px_rgba(167,243,208,0.85)]'
+                    : 'bg-amber-50 text-amber-700 shadow-[inset_0_0_0_1px_rgba(253,230,138,0.9)]'"
+                  :title="shellReadiness(item, s) === 'ready' ? '参数完整，仍需确认目标可达' : '存在待填占位符'"
+                >
+                  {{ shellLabel(s) }} {{ shellReadiness(item, s) === 'ready' ? '就绪' : '待填' }}
+                </span>
+              </div>
+            </div>
+
+            <!-- 警告：来源过期、绑定不唯一、方法未测等 -->
+            <div v-if="item.warnings?.length" class="mt-2.5 space-y-1">
+              <p
+                v-for="(warn, wi) in item.warnings"
+                :key="wi"
+                class="flex items-start gap-1.5 rounded-[var(--radius-ctl)] bg-amber-50/70 px-2.5 py-1.5 text-xs leading-5 text-amber-800"
+              >
+                <TriangleAlert :size="13" class="mt-0.5 shrink-0" />
+                <span class="min-w-0">{{ warn.message }}</span>
+              </p>
+            </div>
+
+            <!-- 缺失参数清单 -->
+            <div v-if="item.missing_parameters?.length" class="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <span class="text-xs font-semibold text-slate-500">待填参数:</span>
+              <span
+                v-for="(param, pi) in item.missing_parameters"
+                :key="pi"
+                class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs text-amber-800"
+              >
+                <span>{{ parameterText(param.name) }}</span>
+                <span class="text-amber-500">({{ reasonText(param.reason) }})</span>
+              </span>
+            </div>
+
+            <!-- 命令正文：按全局 Shell 选择展示 -->
+            <div class="mt-3 overflow-hidden rounded-[var(--radius-ctl)] bg-slate-900/95">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-1.5">
+                <div class="flex flex-wrap items-center gap-2 text-[0.68rem] text-slate-300">
+                  <span class="font-semibold text-white">{{ shellLabel(shell) }}</span>
+                  <span>{{ executionText(currentCommand(item)) }}</span>
+                  <span v-if="currentCommand(item)?.dependencies?.length" class="text-slate-400">
+                    依赖: {{ currentCommand(item).dependencies.join('、') }}
+                  </span>
+                  <span class="text-slate-400">{{ outputText(currentCommand(item)?.output) }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="inline-flex h-6 shrink-0 items-center gap-1 rounded px-2 text-[0.68rem] font-medium text-slate-200 transition-[background-color,color] hover:bg-white/10 hover:text-white"
+                  @click="copyCommand(item)"
+                >
+                  <component :is="copiedId === item.item_id ? Check : Copy" :size="12" />
+                  {{ copiedId === item.item_id ? '已复制' : '复制命令' }}
+                </button>
+              </div>
+              <pre class="max-h-72 overflow-auto px-3 py-2.5 font-mono text-[0.72rem] leading-5 whitespace-pre-wrap break-all text-slate-100"><template v-for="(seg, si) in commandSegments(currentCommand(item)?.command)" :key="si"><span v-if="seg.placeholder" class="rounded bg-amber-400/25 px-0.5 font-semibold text-amber-200">{{ seg.text }}</span><span v-else>{{ seg.text }}</span></template></pre>
+            </div>
+
+            <!-- 来源可追溯信息 -->
+            <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+              <span>来源: {{ sourceText(item.source) }}</span>
+              <span v-if="sourceRoundNo(item.source)">第 {{ sourceRoundNo(item.source) }} 轮快照</span>
+              <span v-if="sourceFieldsText(item.source)">字段: {{ sourceFieldsText(item.source) }}</span>
+              <span v-if="item.source?.extraction_status === 'stale'" class="text-amber-600">提取状态: 沿用旧值</span>
+              <span v-else-if="item.source?.extraction_status === 'inherited'" class="text-blue-600">提取状态: 继承历史</span>
+            </div>
+
+            <!-- 未选中的 Shell 提示 -->
+            <p v-if="otherShellReadiness(item) === 'template'" class="mt-1.5 text-xs text-slate-400">
+              {{ shellLabel(otherShell) }} 版本当前为待填模板，切换到 {{ shellLabel(otherShell) }} 可查看占位符。
+            </p>
+          </article>
+
+          <!-- 分批展开剩余监控项 -->
+          <div v-if="hiddenCount" class="flex justify-center pt-1">
+            <button
+              type="button"
+              class="btn h-8 px-4 text-xs text-slate-600"
+              @click="visibleCount += PAGE_SIZE"
+            >
+              显示更多（剩余 {{ hiddenCount }} 项）
+            </button>
+          </div>
+        </div>
+      </AppCard>
+
+      <p class="px-1 text-xs leading-5 text-slate-400">
+        ready 仅表示命令参数齐全，不代表目标可达、依赖已安装或审核合格。命令交由受控的监控平台审核后配置执行；本页不会执行任何命令。
+      </p>
+    </template>
+  </div>
+</template>
+
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { AlertCircle, Check, Copy, RefreshCw, Search, SquareTerminal, TriangleAlert } from 'lucide-vue-next'
+import AppCard from '../ui/AppCard.vue'
+import { fetchSystemMonitorCommands } from '../../api'
+import { readError } from '../../lib/format'
+
+const props = defineProps({
+  systemId: { type: [Number, String], default: null },
+  runId: { type: [Number, String], default: null },
+  rounds: { type: Array, default: () => [] },
+})
+
+const loading = ref(false)
+const error = ref('')
+const payload = ref(null)
+const shell = ref('bash')
+const activeCategory = ref('all')
+const searchQuery = ref('')
+const copiedId = ref(null)
+
+const shells = ['bash', 'powershell']
+const shellOptions = [
+  { label: 'Bash', value: 'bash' },
+  { label: 'PowerShell', value: 'powershell' },
+]
+
+// 与后端 CHECK_NAMES 保持一致；未收录的检查类型直接回显原值。
+const CHECK_NAMES = {
+  icmp_alive: 'ICMP 存活',
+  tcp_connect_status: '端口连通状态',
+  tcp_connect_latency_ms: '端口连接耗时',
+  process_exists: '进程存在',
+  disk_total_bytes: '文件系统总容量',
+  disk_free_bytes: '文件系统可用容量',
+  disk_used_percent: '文件系统使用率',
+  http_status: 'HTTP 状态',
+  http_latency_ms: 'HTTP 响应耗时',
+  k8s_service_ready: '容器服务就绪',
+}
+
+const WORKBOOK_LABELS = {
+  assets: '资产表',
+  interfaces: '接口清单',
+  k8s: '容器 K8S 资产表',
+  devices: '交维设备清单',
+  accounts: '主机账号清单',
+}
+
+const TARGET_LABELS = {
+  host: '目标',
+  port: '端口',
+  url: 'URL',
+  mount_point: '挂载点',
+  namespace: '命名空间',
+  service_name: '服务名',
+  // 清单里的集群名只是展示元数据，不能当作 kubectl context 使用。
+  cluster_name: '集群(仅展示)',
+}
+
+const PARAMETER_LABELS = {
+  host: '主机地址',
+  port: '端口',
+  url: 'URL/地址',
+  mount_point: '挂载点/目录',
+  process_name: '进程标识',
+  context: 'kubeconfig context',
+  namespace: '命名空间',
+  service_name: '服务名称',
+  host_binding: '执行主机绑定',
+}
+
+const REASON_LABELS = {
+  missing: '缺失',
+  invalid: '无效',
+  ambiguous: '不唯一',
+  platform_mismatch: '平台不匹配',
+  unsupported_mapping: '无可用映射',
+}
+
+const EXECUTION_LABELS = {
+  remote: '监控机远程拨测',
+  local: '被监控主机本机执行',
+  kubeconfig: '需 kubeconfig 的监控机执行',
+}
+
+const runNoMap = computed(() => {
+  const map = {}
+  props.rounds.forEach((r) => {
+    if (r.id) map[r.id] = r.run_no
+  })
+  return map
+})
+
+// 后端只返回本轮实际涉及的来源工作簿状态。
+// OS 账号清单会出现在工作簿状态里，但后端明确不从账号表生成命令，需要标注避免误解。
+const workbookStates = computed(() => Object.entries(payload.value?.workbook_states || {})
+  .map(([key, data]) => ({
+    key,
+    label: WORKBOOK_LABELS[key] || key,
+    data,
+    roundNo: data?.source_run_id ? runNoMap.value[data.source_run_id] : null,
+    unused: key === 'accounts',
+  })))
+
+// 六类固定返回，此处按分类展开成条目并携带分类名。
+const categorizedItems = computed(() => {
+  const list = []
+  ;(payload.value?.categories || []).forEach((cat) => {
+    ;(cat.items || []).forEach((item) => {
+      list.push({
+        ...item,
+        categoryKey: cat.key,
+        categoryName: cat.name,
+        searchText: [
+          item.title,
+          cat.name,
+          item.check_type,
+          item.source?.sheet,
+          ...Object.values(item.target || {}).map(String),
+        ].join(' ').toLowerCase(),
+      })
+    })
+  })
+  return list
+})
+
+const totalItems = computed(() => categorizedItems.value.length)
+
+// 后端固定返回六类，但多数轮次只有其中几类有数据；计数为 0 的分类不展示，避免出现空标签页。
+const categoryTabs = computed(() => [
+  { key: 'all', name: '全部', count: totalItems.value },
+  ...(payload.value?.categories || [])
+    .map((cat) => ({ key: cat.key, name: cat.name, count: (cat.items || []).length }))
+    .filter((cat) => cat.count > 0),
+])
+
+const filteredItems = computed(() => {
+  let list = categorizedItems.value
+  if (activeCategory.value !== 'all') {
+    list = list.filter((item) => item.categoryKey === activeCategory.value)
+  }
+  const q = searchQuery.value.trim().toLowerCase()
+  if (q) list = list.filter((item) => item.searchText.includes(q))
+  return list
+})
+
+// 单轮可能产生上百个监控项（OS 主机实测可达 180 项），逐批渲染避免一次挂载过多命令块。
+const PAGE_SIZE = 40
+const visibleCount = ref(PAGE_SIZE)
+const visibleItems = computed(() => filteredItems.value.slice(0, visibleCount.value))
+const hiddenCount = computed(() => Math.max(filteredItems.value.length - visibleCount.value, 0))
+
+watch([activeCategory, searchQuery], () => {
+  visibleCount.value = PAGE_SIZE
+})
+
+const otherShell = computed(() => (shell.value === 'bash' ? 'powershell' : 'bash'))
+
+function shellLabel(value) {
+  return value === 'bash' ? 'Bash' : 'PowerShell'
+}
+
+function checkText(value) {
+  return CHECK_NAMES[value] || value || '监控项'
+}
+
+function reasonText(value) {
+  return REASON_LABELS[value] || value || '待填'
+}
+
+function parameterText(name) {
+  return PARAMETER_LABELS[name] || name || '参数'
+}
+
+function currentCommand(item) {
+  return item.commands?.[shell.value] || null
+}
+
+function shellReadiness(item, value) {
+  return item.commands?.[value]?.readiness || 'template'
+}
+
+function otherShellReadiness(item) {
+  return shellReadiness(item, otherShell.value)
+}
+
+function executionText(command) {
+  return EXECUTION_LABELS[command?.execution] || '执行位置未标注'
+}
+
+function outputText(output) {
+  if (!output) return ''
+  if (output.type === 'number') return `输出: 数值（${output.unit || '—'}），失败 ${output.failure || 'ERROR'}`
+  return `输出: ${output.success || 'OK'} / ${output.failure || 'ERROR'}`
+}
+
+// target.host 在远程拨测项里是被拨测地址，在本机执行项（磁盘、进程检查）里是执行主机绑定，
+// 因此标签按命令的执行位置区分，避免把本机绑定误写成拨测目标。
+function targetEntries(item) {
+  const execution = item.commands?.bash?.execution || item.commands?.powershell?.execution
+  const hostLabel = execution === 'remote' ? '拨测目标' : '执行主机'
+  return Object.entries(item.target || {})
+    .filter(([, value]) => value !== null && value !== undefined && value !== '')
+    .map(([key, value]) => ({
+      key,
+      label: key === 'host' ? hostLabel : (TARGET_LABELS[key] || key),
+      value,
+    }))
+}
+
+function sourceText(source) {
+  if (!source) return '—'
+  const workbook = WORKBOOK_LABELS[source.workbook] || source.workbook || '清单'
+  const parts = [workbook]
+  if (source.sheet) parts.push(`《${source.sheet}》`)
+  if (source.row_number) parts.push(`第 ${source.row_number} 行`)
+  return parts.join(' ')
+}
+
+function sourceRoundNo(source) {
+  const id = source?.source_run_id
+  return id ? runNoMap.value[id] || null : null
+}
+
+function sourceFieldsText(source) {
+  return (source?.fields || []).map((field) => field.name).filter(Boolean).join('、')
+}
+
+// 命令文本按占位符切段，便于醒目提示待填值。
+function commandSegments(command) {
+  if (!command) return []
+  const segments = []
+  const pattern = /__[A-Z_]+__/g
+  let last = 0
+  let match
+  while ((match = pattern.exec(command)) !== null) {
+    if (match.index > last) segments.push({ text: command.slice(last, match.index), placeholder: false })
+    segments.push({ text: match[0], placeholder: true })
+    last = match.index + match[0].length
+  }
+  if (last < command.length) segments.push({ text: command.slice(last), placeholder: false })
+  return segments
+}
+
+function statusText(status) {
+  const map = {
+    ready: '本轮解析',
+    inherited: '沿用历史',
+    stale: '解析异常(沿用旧值)',
+    missing: '未提交',
+    failed: '解析失败',
+    ambiguous: '路径冲突',
+  }
+  return map[status] || status || '未知'
+}
+
+function statusClass(status) {
+  if (status === 'ready') return 'border-emerald-200 bg-emerald-50 text-emerald-700'
+  if (status === 'inherited') return 'border-blue-200 bg-blue-50 text-blue-700'
+  if (status === 'stale') return 'border-amber-200 bg-amber-50 text-amber-700'
+  if (status === 'failed' || status === 'ambiguous') return 'border-rose-200 bg-rose-50 text-rose-700'
+  return 'border-slate-200 bg-slate-100 text-slate-600'
+}
+
+async function copyCommand(item) {
+  const command = currentCommand(item)?.command
+  if (!command) return
+  try {
+    await navigator.clipboard.writeText(command)
+    copiedId.value = item.item_id
+    setTimeout(() => {
+      if (copiedId.value === item.item_id) copiedId.value = null
+    }, 2500)
+  } catch (err) {
+    console.warn('Clipboard write failed', err)
+  }
+}
+
+async function loadData() {
+  if (!props.systemId) return
+  loading.value = true
+  error.value = ''
+  try {
+    payload.value = await fetchSystemMonitorCommands(props.systemId, props.runId)
+  } catch (err) {
+    error.value = readError(err, '生成监控命令参考失败。')
+  } finally {
+    loading.value = false
+  }
+}
+
+watch(
+  () => [props.systemId, props.runId],
+  () => {
+    activeCategory.value = 'all'
+    searchQuery.value = ''
+    copiedId.value = null
+    visibleCount.value = PAGE_SIZE
+    payload.value = null
+    loadData()
+  },
+  { immediate: true },
+)
+</script>
