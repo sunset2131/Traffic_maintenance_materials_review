@@ -140,32 +140,17 @@
         </div>
 
         <!-- 监控项列表 -->
-        <div v-else class="space-y-3 border-t border-slate-100 bg-slate-50/30 p-4">
+        <div v-else class="space-y-1.5 border-t border-slate-100 bg-slate-50/30 p-2.5">
           <article
             v-for="(item, idx) in visibleItems"
             :key="item.item_id"
             class="overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-2xs"
           >
-            <!-- 标题行：序号与名称做主视觉，次级属性收敛成一行浅色文字 -->
-            <div class="flex flex-wrap items-start justify-between gap-3 px-4 pt-3.5">
-              <div class="flex min-w-0 flex-1 items-start gap-2.5">
-                <span class="mt-0.5 shrink-0 font-mono text-xs text-slate-300">{{ String(idx + 1).padStart(2, '0') }}</span>
-                <div class="min-w-0">
-                  <h3 class="text-sm font-semibold leading-snug text-slate-900 sm:text-[0.9375rem]">{{ item.title }}</h3>
-                  <div class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
-                    <span class="font-medium text-slate-500">{{ item.categoryName }}</span>
-                    <span class="text-slate-200">|</span>
-                    <span>{{ checkText(item.check_type) }}</span>
-                    <template v-if="item.alarm_level">
-                      <span class="text-slate-200">|</span>
-                      <span title="参考告警级别；数值项的告警阈值仍需在监控平台配置">告警 {{ item.alarm_level }} 级</span>
-                    </template>
-                    <template v-if="intervalText(item.check_interval_seconds)">
-                      <span class="text-slate-200">|</span>
-                      <span title="参考检测间隔，不是拨测超时时间">{{ intervalText(item.check_interval_seconds) }}</span>
-                    </template>
-                  </div>
-                </div>
+            <!-- 标题行：序号与名称做主视觉 -->
+            <div class="flex flex-wrap items-start justify-between gap-2.5 px-3.5 pt-2.5">
+              <div class="flex min-w-0 flex-1 items-start gap-2">
+                <span class="mt-px shrink-0 font-mono text-xs text-slate-300">{{ String(idx + 1).padStart(2, '0') }}</span>
+                <h3 class="min-w-0 text-sm font-semibold leading-snug text-slate-900 sm:text-[0.9375rem]">{{ item.title }}</h3>
               </div>
 
               <!-- 唯一的主状态标识：待填项用暖色突出，需要人工处理的排在视觉前方 -->
@@ -179,12 +164,38 @@
               </span>
             </div>
 
-            <!-- 监控目标 -->
-            <div v-if="targetEntries(item).length" class="mt-2.5 flex flex-wrap items-center gap-1.5 px-4">
+            <!-- 属性与监控目标：逐项写全标签便于读懂，与目标同行排列 -->
+            <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 text-xs">
+              <span class="inline-flex items-center gap-1">
+                <span class="text-slate-400">监控分类</span>
+                <span class="font-medium text-slate-600">{{ item.categoryName }}</span>
+              </span>
+              <span class="inline-flex items-center gap-1">
+                <span class="text-slate-400">检查方式</span>
+                <span class="font-medium text-slate-600">{{ checkText(item.check_type) }}</span>
+              </span>
+              <span
+                v-if="item.alarm_level"
+                class="inline-flex items-center gap-1"
+                title="按检查类型给出的参考告警级别；数值项的告警阈值仍需在监控平台配置"
+              >
+                <span class="text-slate-400">参考告警级别</span>
+                <span class="font-medium text-slate-600">{{ item.alarm_level }} 级</span>
+              </span>
+              <span
+                v-if="intervalText(item.check_interval_seconds)"
+                class="inline-flex items-center gap-1"
+                title="按检查类型给出的参考检测间隔，不是拨测超时时间"
+              >
+                <span class="text-slate-400">检测间隔</span>
+                <span class="font-medium text-slate-600">{{ intervalText(item.check_interval_seconds) }}</span>
+              </span>
+
+              <!-- 监控目标：与属性同行，用边框胶囊区分出可核对的目标值 -->
               <span
                 v-for="entry in targetEntries(item)"
                 :key="entry.key"
-                class="inline-flex items-center gap-1.5 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-slate-50/80 px-2 py-0.5 text-xs"
+                class="inline-flex items-center gap-1.5 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-slate-50/80 px-2 py-0.5"
               >
                 <span class="text-slate-400">{{ entry.label }}</span>
                 <span class="font-mono font-medium text-slate-800">{{ entry.value }}</span>
@@ -192,11 +203,11 @@
             </div>
 
             <!-- 警告：来源过期、绑定不唯一、方法未测等 -->
-            <div v-if="item.warnings?.length" class="mt-2.5 space-y-1 px-4">
+            <div v-if="item.warnings?.length" class="mt-1.5 space-y-1 px-3.5">
               <p
                 v-for="(warn, wi) in item.warnings"
                 :key="wi"
-                class="flex items-start gap-1.5 rounded-[var(--radius-ctl)] bg-amber-50/70 px-2.5 py-1.5 text-xs leading-5 text-amber-800"
+                class="flex items-start gap-1.5 rounded-[var(--radius-ctl)] bg-amber-50/70 px-2.5 py-1 text-xs leading-[1.45] text-amber-800"
               >
                 <TriangleAlert :size="13" class="mt-0.5 shrink-0" />
                 <span class="min-w-0">{{ warn.message }}</span>
@@ -204,7 +215,7 @@
             </div>
 
             <!-- 缺失参数清单 -->
-            <div v-if="item.missing_parameters?.length" class="mt-2.5 flex flex-wrap items-center gap-1.5 px-4">
+            <div v-if="item.missing_parameters?.length" class="mt-1.5 flex flex-wrap items-center gap-1 px-3.5">
               <span class="text-xs font-medium text-slate-400">待填参数</span>
               <span
                 v-for="(param, pi) in item.missing_parameters"
@@ -217,9 +228,9 @@
             </div>
 
             <!-- 命令正文：按全局 Shell 选择展示 -->
-            <div class="mx-4 mt-3 overflow-hidden rounded-[var(--radius-ctl)] bg-slate-900/95">
-              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-1.5">
-                <div class="flex flex-wrap items-center gap-2 text-[0.68rem] text-slate-300">
+            <div class="mx-3.5 mt-2 overflow-hidden rounded-[var(--radius-ctl)] bg-slate-900/95">
+              <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-b border-white/10 px-3 py-1">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.68rem] text-slate-300">
                   <span class="font-semibold text-white">{{ shellLabel(shell) }}</span>
                   <span>{{ executionText(currentCommand(item)) }}</span>
                   <!-- 当前 Shell 的就绪状态贴在命令旁，比在每个监控项上并列两种 Shell 更好扫读 -->
@@ -245,12 +256,12 @@
                   {{ copiedId === item.item_id ? '已复制' : '复制命令' }}
                 </button>
               </div>
-              <pre class="max-h-72 overflow-auto px-3 py-2.5 font-mono text-[0.72rem] leading-5 whitespace-pre-wrap break-all text-slate-100"><template v-for="(seg, si) in commandSegments(currentCommand(item)?.command)" :key="si"><span v-if="seg.placeholder" class="rounded bg-amber-400/25 px-0.5 font-semibold text-amber-200">{{ seg.text }}</span><span v-else>{{ seg.text }}</span></template></pre>
+              <pre class="max-h-72 overflow-auto px-3 py-1 font-mono text-[0.72rem] leading-[1.45] whitespace-pre-wrap break-all text-slate-100"><template v-for="(seg, si) in commandSegments(currentCommand(item)?.command)" :key="si"><span v-if="seg.placeholder" class="rounded bg-amber-400/25 px-0.5 font-semibold text-amber-200">{{ seg.text }}</span><span v-else>{{ seg.text }}</span></template></pre>
 
               <!-- 输出契约：横线与命令分隔，正常输出绿色、异常输出红色 -->
               <div
                 v-if="outputMeta(currentCommand(item)?.output)"
-                class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/10 px-3 py-1.5 text-[0.68rem]"
+                class="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-white/10 px-3 py-1 text-[0.68rem]"
               >
                 <span class="text-slate-400">输出</span>
                 <span class="inline-flex items-center gap-1.5">
@@ -265,18 +276,18 @@
             </div>
 
             <!-- 未选中的 Shell 提示 -->
-            <p v-if="otherShellReadiness(item) === 'template'" class="mx-4 mt-1.5 text-[0.7rem] text-slate-400">
+            <p v-if="otherShellReadiness(item) === 'template'" class="mx-3.5 mt-1 text-[0.7rem] leading-[1.45] text-slate-400">
               {{ shellLabel(otherShell) }} 版本当前为待填模板，切换到 {{ shellLabel(otherShell) }} 可查看占位符。
             </p>
 
             <!-- 预计业务影响：后端按检查类型生成的参考说明，不代表已有故障 -->
-            <p v-if="item.expected_business_impact" class="mx-4 mt-2 flex gap-1.5 text-xs leading-5 text-slate-500">
+            <p v-if="item.expected_business_impact" class="mx-3.5 mt-1 flex gap-1.5 text-xs leading-[1.5] text-slate-500">
               <Info :size="13" class="mt-0.5 shrink-0 text-slate-300" />
               <span><span class="font-medium text-slate-600">预计业务影响</span> · {{ item.expected_business_impact }}</span>
             </p>
 
             <!-- 来源可追溯信息：整条置底并弱化，需要溯源时再看 -->
-            <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-100 bg-slate-50/60 px-4 py-2 text-[0.7rem] text-slate-400">
+            <div class="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 border-t border-slate-100 bg-slate-50/60 px-3.5 py-1 text-[0.7rem] leading-[1.45] text-slate-400">
               <span class="font-medium text-slate-500">来源</span>
               <span>{{ sourceText(item.source) }}</span>
               <span v-if="sourceRoundNo(item.source)">第 {{ sourceRoundNo(item.source) }} 轮快照</span>
@@ -500,12 +511,12 @@ function executionText(command) {
   return EXECUTION_LABELS[command?.execution] || '执行位置未标注'
 }
 
-// 检测间隔 JSON 为秒，这里折成分钟展示，与导出的 Excel 口径一致。
+// 检测间隔 JSON 为秒；标签里已写明"检测间隔"，此处只给出时长，与导出的 Excel 口径一致。
 function intervalText(seconds) {
   const value = Number(seconds)
   if (!Number.isFinite(value) || value <= 0) return ''
   const minutes = Math.round(value / 60)
-  return minutes >= 1 ? `每 ${minutes} 分钟` : `${value} 秒`
+  return minutes >= 1 ? `${minutes} 分钟` : `${value} 秒`
 }
 
 // 输出契约：status 类命令成功输出固定字面量，number 类命令输出带单位的数值。
