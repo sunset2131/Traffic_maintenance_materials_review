@@ -30,17 +30,7 @@
               <span v-if="payload?.run_no" class="rounded border border-slate-200/60 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                 第 {{ payload.run_no }} 轮
               </span>
-              <span
-                v-if="payload?.generator_version"
-                class="rounded border border-slate-200/60 bg-slate-100 px-2 py-0.5 font-mono text-[0.68rem] text-slate-500"
-                title="命令生成器版本；后端升级后同一历史轮次可能返回新版命令"
-              >
-                {{ payload.generator_version }}
-              </span>
             </div>
-            <p class="mt-0.5 text-xs text-slate-500">
-              依据本轮已保存的标准清单快照生成，仅供配置参考。本页不执行、不保存任何命令，也不访问被监控目标。
-            </p>
           </div>
         </template>
 
@@ -60,11 +50,26 @@
               </button>
             </div>
 
+            <button
+              type="button"
+              class="btn h-8 px-3 text-xs text-slate-700"
+              :disabled="downloading || !totalItems"
+              @click="downloadXlsx"
+            >
+              <Download :size="13" :class="downloading && 'animate-pulse'" />
+              {{ downloading ? '导出中…' : '下载监控表' }}
+            </button>
+
             <button type="button" class="btn h-8 px-2.5 text-xs text-slate-600" :disabled="loading" @click="loadData()">
               <RefreshCw :size="13" :class="loading && 'animate-spin'" /> 刷新
             </button>
           </div>
         </template>
+
+        <!-- 下载失败提示：错误正文是 JSON blob，需单独解析 -->
+        <p v-if="downloadError" class="border-t border-slate-100 bg-rose-50/80 px-5 py-2 text-xs text-rose-700">
+          {{ downloadError }}
+        </p>
 
         <!-- 来源工作簿状态：说明本轮命令基于哪些快照生成 -->
         <div class="grid grid-cols-1 gap-3 border-t border-slate-100 bg-slate-50/40 px-5 py-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
@@ -160,6 +165,21 @@
                   >
                     {{ item.readiness === 'ready' ? '参数完整' : '待填参数' }}
                   </span>
+                  <!-- v2 参考告警配置：数值告警阈值仍需监控平台另行设置 -->
+                  <span
+                    v-if="item.alarm_level"
+                    class="rounded border border-slate-200/60 bg-slate-50 px-2 py-0.5 text-xs text-slate-600"
+                    title="参考告警级别；数值项的告警阈值仍需在监控平台配置"
+                  >
+                    告警 {{ item.alarm_level }} 级
+                  </span>
+                  <span
+                    v-if="intervalText(item.check_interval_seconds)"
+                    class="rounded border border-slate-200/60 bg-slate-50 px-2 py-0.5 text-xs text-slate-600"
+                    title="参考检测间隔，不是拨测超时时间"
+                  >
+                    {{ intervalText(item.check_interval_seconds) }}
+                  </span>
                 </div>
 
                 <!-- 监控目标 -->
@@ -225,7 +245,6 @@
                   <span v-if="currentCommand(item)?.dependencies?.length" class="text-slate-400">
                     依赖: {{ currentCommand(item).dependencies.join('、') }}
                   </span>
-                  <span class="text-slate-400">{{ outputText(currentCommand(item)?.output) }}</span>
                 </div>
                 <button
                   type="button"
@@ -237,7 +256,28 @@
                 </button>
               </div>
               <pre class="max-h-72 overflow-auto px-3 py-2.5 font-mono text-[0.72rem] leading-5 whitespace-pre-wrap break-all text-slate-100"><template v-for="(seg, si) in commandSegments(currentCommand(item)?.command)" :key="si"><span v-if="seg.placeholder" class="rounded bg-amber-400/25 px-0.5 font-semibold text-amber-200">{{ seg.text }}</span><span v-else>{{ seg.text }}</span></template></pre>
+
+              <!-- 输出契约：横线与命令分隔，正常输出绿色、异常输出红色 -->
+              <div
+                v-if="outputMeta(currentCommand(item)?.output)"
+                class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/10 px-3 py-1.5 text-[0.68rem]"
+              >
+                <span class="text-slate-400">输出</span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="text-slate-500">正常</span>
+                  <span class="font-mono font-semibold text-emerald-400">{{ outputMeta(currentCommand(item)?.output)?.success }}</span>
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="text-slate-500">异常</span>
+                  <span class="font-mono font-semibold text-rose-400">{{ outputMeta(currentCommand(item)?.output)?.failure }}</span>
+                </span>
+              </div>
             </div>
+
+            <!-- 预计业务影响：后端按检查类型生成的参考说明，不代表已有故障 -->
+            <p v-if="item.expected_business_impact" class="mt-2 text-xs leading-5 text-slate-500">
+              <span class="font-semibold">预计业务影响:</span> {{ item.expected_business_impact }}
+            </p>
 
             <!-- 来源可追溯信息 -->
             <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
@@ -276,10 +316,10 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { AlertCircle, Check, Copy, RefreshCw, Search, SquareTerminal, TriangleAlert } from 'lucide-vue-next'
+import { AlertCircle, Check, Copy, Download, RefreshCw, Search, SquareTerminal, TriangleAlert } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
-import { fetchSystemMonitorCommands } from '../../api'
-import { readError } from '../../lib/format'
+import { downloadMonitorCommandsXlsx, fetchSystemMonitorCommands } from '../../api'
+import { readBlobError, readError, saveBlob } from '../../lib/format'
 
 const props = defineProps({
   systemId: { type: [Number, String], default: null },
@@ -289,6 +329,8 @@ const props = defineProps({
 
 const loading = ref(false)
 const error = ref('')
+const downloadError = ref('')
+const downloading = ref(false)
 const payload = ref(null)
 const shell = ref('bash')
 const activeCategory = ref('all')
@@ -461,14 +503,26 @@ function otherShellReadiness(item) {
   return shellReadiness(item, otherShell.value)
 }
 
+// v2 起由服务端下发 execution_label（本机/所有机器/需集群权限），旧响应回落到本地映射。
 function executionText(command) {
+  if (command?.execution_label) return command.execution_label
   return EXECUTION_LABELS[command?.execution] || '执行位置未标注'
 }
 
-function outputText(output) {
-  if (!output) return ''
-  if (output.type === 'number') return `输出: 数值（${output.unit || '—'}），失败 ${output.failure || 'ERROR'}`
-  return `输出: ${output.success || 'OK'} / ${output.failure || 'ERROR'}`
+// 检测间隔 JSON 为秒，这里折成分钟展示，与导出的 Excel 口径一致。
+function intervalText(seconds) {
+  const value = Number(seconds)
+  if (!Number.isFinite(value) || value <= 0) return ''
+  const minutes = Math.round(value / 60)
+  return minutes >= 1 ? `每 ${minutes} 分钟` : `${value} 秒`
+}
+
+// 输出契约：status 类命令成功输出固定字面量，number 类命令输出带单位的数值。
+function outputMeta(output) {
+  if (!output) return null
+  const failure = output.failure || 'ERROR'
+  if (output.type === 'number') return { success: `数值 (${output.unit || '—'})`, failure }
+  return { success: output.success || 'OK', failure }
 }
 
 // target.host 在远程拨测项里是被拨测地址，在本机执行项（磁盘、进程检查）里是执行主机绑定，
@@ -537,6 +591,20 @@ function statusClass(status) {
   if (status === 'stale') return 'border-amber-200 bg-amber-50 text-amber-700'
   if (status === 'failed' || status === 'ambiguous') return 'border-rose-200 bg-rose-50 text-rose-700'
   return 'border-slate-200 bg-slate-100 text-slate-600'
+}
+
+async function downloadXlsx() {
+  if (!props.systemId || downloading.value) return
+  downloading.value = true
+  downloadError.value = ''
+  try {
+    const { blob, filename } = await downloadMonitorCommandsXlsx(props.systemId, props.runId)
+    saveBlob(blob, filename)
+  } catch (err) {
+    downloadError.value = await readBlobError(err, '监控表下载失败。')
+  } finally {
+    downloading.value = false
+  }
 }
 
 async function copyCommand(item) {

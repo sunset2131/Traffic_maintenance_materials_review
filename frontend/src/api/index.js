@@ -178,6 +178,38 @@ export function fetchSystemMonitorCommands(systemId, runId = null) {
   return api.get(`/systems/${systemId}/monitor-commands`, { params }).then((response) => response.data)
 }
 
+// 监控命令参考 Excel：供人工阅读复核，不是监控平台导入文件。
+export function downloadMonitorCommandsXlsx(systemId, runId = null) {
+  const params = {}
+  if (runId) params.run_id = runId
+  return api.get(`/systems/${systemId}/monitor-commands.xlsx`, {
+    params,
+    responseType: 'blob',
+  }).then((response) => ({
+    blob: response.data,
+    filename: parseDownloadFilename(
+      response.headers?.['content-disposition'],
+      `system-${systemId}-monitor-commands.xlsx`,
+    ),
+  }))
+}
+
+// 材料提取信息 Excel：概览加各来源工作簿/Sheet，保留原字段与原值。
+export function downloadSystemExtractionsXlsx(systemId, runId = null) {
+  const params = {}
+  if (runId) params.run_id = runId
+  return api.get(`/systems/${systemId}/extractions.xlsx`, {
+    params,
+    responseType: 'blob',
+  }).then((response) => ({
+    blob: response.data,
+    filename: parseDownloadFilename(
+      response.headers?.['content-disposition'],
+      `system-${systemId}-extractions.xlsx`,
+    ),
+  }))
+}
+
 export function retryAssetSummary(systemId, runId) {
   return api.post(`/systems/${systemId}/runs/${runId}/extractions/assets-summary/retry`).then((response) => response.data)
 }

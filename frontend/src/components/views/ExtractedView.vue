@@ -102,6 +102,17 @@
 
         <template #actions>
           <div class="flex flex-wrap items-center gap-2.5">
+            <!-- 提取快照 Excel：概览加各来源工作簿/Sheet，保留原字段与原值 -->
+            <button
+              type="button"
+              class="btn h-8 px-3 text-xs text-slate-700"
+              :disabled="downloadingXlsx || !hasAnyWorkbookData"
+              @click="downloadXlsx"
+            >
+              <Download :size="13" :class="downloadingXlsx && 'animate-pulse'" />
+              {{ downloadingXlsx ? '导出中…' : '下载提取表' }}
+            </button>
+
             <!-- 工作簿分类过滤 -->
             <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
               <button
@@ -128,6 +139,11 @@
             </div>
           </div>
         </template>
+
+        <!-- 下载失败提示：错误正文是 JSON blob，需单独解析 -->
+        <p v-if="downloadError" class="border-t border-slate-100 bg-rose-50/80 px-5 py-2 text-xs text-rose-700">
+          {{ downloadError }}
+        </p>
 
         <!-- 工作簿来源元信息栏 -->
         <div
@@ -286,10 +302,10 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { AlertCircle, FileSpreadsheet, RotateCw, Search, Sparkles } from 'lucide-vue-next'
+import { AlertCircle, Download, FileSpreadsheet, RotateCw, Search, Sparkles } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
-import { fetchSystemExtractions, retryAssetSummary } from '../../api'
-import { readError } from '../../lib/format'
+import { downloadSystemExtractionsXlsx, fetchSystemExtractions, retryAssetSummary } from '../../api'
+import { readBlobError, readError, saveBlob } from '../../lib/format'
 
 const props = defineProps({
   systemId: { type: [Number, String], default: null },
@@ -301,6 +317,8 @@ const loading = ref(false)
 const error = ref('')
 const extractions = ref(null)
 const retryingSummary = ref(false)
+const downloadingXlsx = ref(false)
+const downloadError = ref('')
 const selectedCategory = ref('all') // 'all' 或 WORKBOOK_LABELS 中的工作簿类型
 const activeIdx = ref(0)
 const searchQuery = ref('')
@@ -514,6 +532,21 @@ function schedulePoll() {
   }
 }
 
+async function downloadXlsx() {
+  if (!props.systemId || downloadingXlsx.value) return
+  downloadingXlsx.value = true
+  downloadError.value = ''
+  try {
+    const { blob, filename } = await downloadSystemExtractionsXlsx(props.systemId, props.runId)
+    saveBlob(blob, filename)
+  } catch (err) {
+    // 下载失败只提示本行，避免整页被错误卡片替换掉。
+    downloadError.value = await readBlobError(err, '提取信息表下载失败。')
+  } finally {
+    downloadingXlsx.value = false
+  }
+}
+
 async function handleRetrySummary() {
   const targetRunId = props.runId || extractions.value?.review_run_id
   if (!props.systemId || !targetRunId || retryingSummary.value) return
@@ -533,6 +566,7 @@ watch(
   () => {
     activeIdx.value = 0
     searchQuery.value = ''
+    downloadError.value = ''
     loadData()
   },
   { immediate: true },

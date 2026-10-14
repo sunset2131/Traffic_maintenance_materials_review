@@ -203,6 +203,18 @@ export function readError(error, fallback) {
   return error?.message || fallback
 }
 
+// 用服务端返回的 blob 与文件名触发一次浏览器下载，用完立即释放对象 URL。
+export function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
 export async function readBlobError(error, fallback) {
   const data = error?.response?.data
   if (data instanceof Blob) {
