@@ -147,35 +147,28 @@
 
         <!-- 工作簿来源元信息栏 -->
         <div
-          class="grid grid-cols-1 gap-3 border-t border-slate-100 bg-slate-50/40 px-5 py-3 text-xs sm:text-[0.8125rem]"
-          :class="metaWorkbooks.length > 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'"
+          class="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-100 bg-slate-50/40 px-5 py-2.5 text-xs"
         >
+          <span class="font-medium text-slate-400">数据来源</span>
           <div
-            v-for="(item, index) in metaWorkbooks"
+            v-for="item in metaWorkbooks"
             :key="item.key"
-            class="flex flex-col gap-1"
-            :class="index < metaWorkbooks.length - 1 && 'border-b sm:border-b-0 sm:border-r border-slate-200/60 pb-2 sm:pb-0 sm:pr-4'"
+            class="flex flex-wrap items-center gap-1.5"
           >
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span class="font-semibold text-slate-700">{{ item.label }}:</span>
-                <span class="truncate text-slate-500" :title="item.data.source_file">{{ item.data.source_file || '未提交' }}</span>
-              </div>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <span class="rounded px-2 py-0.5 text-xs font-medium border" :class="workbookStatusClass(item.data.status)">
-                  {{ workbookStatusText(item.data.status) }}
-                </span>
-                <span v-if="item.data.changes?.status === 'changed'" class="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700 border border-amber-200" :title="formatChangesTooltip(item.data.changes)">
-                  有变更
-                </span>
-                <span v-else-if="item.data.changes?.status === 'baseline'" class="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500">
-                  首轮基准
-                </span>
-              </div>
-            </div>
-            <p v-if="item.data.error?.message" class="text-xs text-rose-600">
-              {{ item.data.error.message }}
-            </p>
+            <span class="font-semibold text-slate-700">{{ item.label }}</span>
+            <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(item.data.status)">
+              {{ workbookStatusText(item.data.status) }}
+            </span>
+            <span class="max-w-64 truncate text-slate-400" :title="item.data.source_file">{{ item.data.source_file || '未提交' }}</span>
+            <span v-if="item.data.changes?.status === 'changed'" class="rounded bg-amber-50 px-1.5 py-0.5 text-[0.7rem] text-amber-700 border border-amber-200" :title="formatChangesTooltip(item.data.changes)">
+              有变更
+            </span>
+            <span v-else-if="item.data.changes?.status === 'baseline'" class="text-[0.7rem] text-slate-400" title="本轮为该工作簿的首轮基准数据">
+              首轮基准
+            </span>
+            <span v-if="item.data.error?.message" class="text-rose-600">
+              （{{ item.data.error.message }}）
+            </span>
           </div>
         </div>
 
@@ -215,23 +208,23 @@
         <!-- 当前选中 Sheet 基础信息栏 -->
         <div
           v-if="currentSheet"
-          class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-white px-5 py-3 text-xs sm:text-[0.8125rem] text-slate-500"
+          class="flex flex-wrap items-center justify-between gap-3 border-t border-b border-slate-100 bg-white px-5 py-3 text-xs sm:text-[0.8125rem] text-slate-500"
         >
           <div class="flex flex-wrap items-center gap-2.5">
-            <span class="rounded bg-slate-100 px-2.5 py-0.5 font-medium text-slate-700 border border-slate-200/60">
-              来源：{{ currentSheet.sourceTitle }}
+            <span class="text-sm sm:text-[0.9375rem] font-bold text-slate-800">{{ currentSheet.name }}</span>
+            <span class="rounded bg-blue-50/80 px-2 py-0.5 text-xs font-medium text-blue-700 border border-blue-200/60">
+              {{ currentSheet.sourceTitle }}
             </span>
+            <span>共 <strong class="font-semibold text-slate-700">{{ currentSheet.rows.length }}</strong> 条记录 · <strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列</span>
             <span
               v-if="currentSheet.sourceType === 'accounts'"
-              class="rounded bg-slate-100 px-2.5 py-0.5 text-slate-500 border border-slate-200/60"
+              class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500 border border-slate-200/60"
               title="密码、口令、登录密码列在服务端提取前已剔除，不进入提取快照"
             >
               密码列已屏蔽
             </span>
-            <span class="text-sm font-bold text-slate-800">{{ currentSheet.name }}</span>
-            <span>· 共 <strong class="font-semibold text-slate-700">{{ currentSheet.rows.length }}</strong> 条记录，<strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列</span>
             <span v-if="currentSheet.sourceRound" class="text-slate-400">
-              （数据继承自第 {{ currentSheet.sourceRound }} 轮）
+              （继承自第 {{ currentSheet.sourceRound }} 轮）
             </span>
           </div>
 
@@ -240,48 +233,71 @@
           </div>
         </div>
 
-        <!-- 表格内容 -->
-        <div v-if="currentSheet" class="max-h-[660px] overflow-auto">
-          <table class="w-full border-collapse text-left text-xs sm:text-sm">
+        <!-- 表格内容：首列名称/标识与行号突出，长表头支持折行展示主标题与括号说明 -->
+        <div v-if="currentSheet" class="max-h-[680px] overflow-auto">
+          <table class="w-full border-separate border-spacing-0 text-left text-xs sm:text-[0.8125rem]">
             <thead>
-              <tr class="sticky top-0 z-10 border-b border-slate-200/80 bg-slate-50/95 font-semibold text-slate-700 backdrop-blur-xs">
-                <th class="w-16 px-4 py-3 text-center font-mono text-xs text-slate-400">行号</th>
+              <tr class="sticky top-0 z-20 font-semibold text-slate-700">
+                <th class="sticky left-0 z-30 w-14 border-b border-r border-slate-200/80 bg-slate-100 px-3 py-2.5 text-center font-mono text-xs text-slate-500">
+                  #
+                </th>
                 <th
                   v-for="(header, hIdx) in currentSheet.headers"
                   :key="hIdx + '-' + header"
-                  class="px-4 py-3 font-semibold whitespace-nowrap text-xs sm:text-sm"
+                  class="border-b border-r border-slate-200/70 bg-slate-100 px-3.5 py-2.5 align-top last:border-r-0"
+                  :class="isKeyColumn(header, hIdx) ? 'bg-blue-50 text-slate-900 min-w-[128px]' : 'min-w-[88px]'"
                 >
-                  {{ header }}
+                  <div class="font-semibold leading-snug text-slate-800 whitespace-nowrap">
+                    {{ splitHeader(header).title }}
+                  </div>
+                  <div
+                    v-if="splitHeader(header).sub"
+                    class="mt-0.5 text-[0.68rem] font-normal leading-tight text-slate-400 whitespace-normal max-w-[180px]"
+                  >
+                    {{ splitHeader(header).sub }}
+                  </div>
                 </th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-100">
+            <tbody>
               <tr
                 v-for="(row, rIdx) in filteredRows"
                 :key="rIdx"
-                class="row-hover transition-colors"
+                class="group transition-colors hover:bg-blue-50/40"
+                :class="rIdx % 2 === 1 ? 'bg-slate-50/45' : 'bg-white'"
               >
-                <td class="px-4 py-3 text-center font-mono text-xs text-slate-400">
+                <td
+                  class="sticky left-0 z-10 border-b border-r border-slate-100 px-3 py-2.5 text-center font-mono text-xs text-slate-400 group-hover:bg-blue-50"
+                  :class="rIdx % 2 === 1 ? 'bg-slate-50' : 'bg-white'"
+                >
                   {{ row.row_number || (rIdx + 1) }}
                 </td>
                 <td
                   v-for="(header, cIdx) in currentSheet.headers"
                   :key="cIdx + '-' + header"
-                  class="px-4 py-3 text-slate-800 leading-normal"
-                  :class="isCodeLike(header) ? 'font-mono text-xs sm:text-[0.8125rem]' : ''"
+                  class="border-b border-r border-slate-100/90 px-3.5 py-2.5 align-top leading-relaxed last:border-r-0"
+                  :class="cellClass(header, cIdx)"
                 >
                   <template v-if="isFormula(row.values[cIdx])">
                     <span class="rounded bg-amber-50 px-2 py-0.5 font-mono text-xs text-amber-700 border border-amber-200">
                       {{ row.values[cIdx].formula }}
                     </span>
                   </template>
-                  <div
-                    v-else-if="hasCellValue(row.values[cIdx])"
-                    class="max-w-[480px] whitespace-pre-wrap break-words"
-                  >
-                    {{ renderCell(row.values[cIdx]) }}
-                  </div>
-                  <span v-else class="text-slate-300">—</span>
+                  <template v-else-if="hasCellValue(row.values[cIdx])">
+                    <span
+                      v-if="isAddressColumn(header)"
+                      class="inline-block rounded bg-slate-100/90 px-2 py-0.5 font-mono text-xs font-medium text-slate-800 border border-slate-200/70 break-all"
+                    >
+                      {{ renderCell(row.values[cIdx]) }}
+                    </span>
+                    <div
+                      v-else
+                      class="max-w-[380px] whitespace-pre-wrap break-words"
+                    >
+                      {{ renderCell(row.values[cIdx]) }}
+                    </div>
+                  </template>
+                  <span v-else class="text-slate-300 select-none">—</span>
                 </td>
               </tr>
             </tbody>
@@ -438,8 +454,51 @@ const filteredRows = computed(() => {
   })
 })
 
+// 将包含换行或括号说明的长表头拆分为主标题与副标题，避免列宽被长说明撑开。
+function splitHeader(raw) {
+  const text = String(raw || '').trim()
+  if (!text) return { title: '—', sub: '' }
+  const lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  if (lines.length > 1) {
+    return { title: lines[0], sub: lines.slice(1).join(' ') }
+  }
+  const match = text.match(/^(.+?)\s*([（(][^）)]+[）)])$/)
+  if (match && match[1].length >= 2) {
+    return { title: match[1].trim(), sub: match[2].trim() }
+  }
+  return { title: text, sub: '' }
+}
+
+// 关键实体列（主机名、各类名称、模块名、用户名、网段）加粗突出，作为扫读锚点。
+// 序号只是行序不承载信息，明确排除；其余工作表首列通常也是该表的实体标识，作为兜底。
+function isKeyColumn(header, idx) {
+  const h = String(header || '')
+  if (/^(序号|编号)$/.test(h.trim())) return false
+  if (/主机名|名称|模块名|用户名|帐号名|IP网段/.test(h)) return true
+  return idx === 0
+}
+
+// IP、VIP、URL、网段等地址列以浅底胶囊等宽样式突出。
+function isAddressColumn(header) {
+  const h = String(header || '')
+  return /\bIP\b|IPV4|VIP|URL|网段|映射地址/i.test(h)
+}
+
 function isCodeLike(header) {
-  return /IP|URL|地址|端口|UUID|MDCN|ID|CPU|内存|磁盘|版本|编号|序号/i.test(header)
+  return /IP|URL|地址|端口|UUID|MDCN|ID|CPU|内存|磁盘|版本|编号|序号|目录|路径|命令|vg|lv/i.test(header)
+}
+
+function cellClass(header, idx) {
+  const classes = []
+  if (isKeyColumn(header, idx)) {
+    classes.push('font-semibold text-slate-900')
+  } else {
+    classes.push('text-slate-700')
+  }
+  if (isCodeLike(header) && !isAddressColumn(header)) {
+    classes.push('font-mono text-xs')
+  }
+  return classes.join(' ')
 }
 
 function hasCellValue(val) {

@@ -72,19 +72,18 @@
         </p>
 
         <!-- 来源工作簿状态：说明本轮命令基于哪些快照生成 -->
-        <div class="grid grid-cols-1 gap-3 border-t border-slate-100 bg-slate-50/40 px-5 py-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-100 bg-slate-50/40 px-5 py-2.5 text-xs">
+          <span class="font-medium text-slate-400">命令来源</span>
           <div v-for="state in workbookStates" :key="state.key" class="flex flex-wrap items-center gap-1.5">
-            <span class="font-semibold text-slate-700">{{ state.label }}:</span>
-            <span class="rounded border px-2 py-0.5 text-xs font-medium" :class="statusClass(state.data.status)">
+            <span class="font-semibold text-slate-700">{{ state.label }}</span>
+            <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium" :class="statusClass(state.data.status)">
               {{ statusText(state.data.status) }}
             </span>
-            <span v-if="state.roundNo" class="text-slate-400">来自第 {{ state.roundNo }} 轮</span>
+            <span v-if="state.roundNo" class="text-slate-400">第 {{ state.roundNo }} 轮</span>
             <span v-if="state.unused" class="text-slate-400" title="主机账号清单不参与监控命令生成，仅供信息提取查看">不参与命令生成</span>
-            <span v-if="state.data.error?.message" class="w-full text-xs text-rose-600">{{ state.data.error.message }}</span>
+            <span v-if="state.data.error?.message" class="text-rose-600">（{{ state.data.error.message }}）</span>
           </div>
-          <p v-if="!workbookStates.length" class="text-slate-400 sm:col-span-2 lg:col-span-4">
-            该轮没有可用于生成监控命令的清单快照。
-          </p>
+          <p v-if="!workbookStates.length" class="text-slate-400">该轮没有可用于生成监控命令的清单快照。</p>
         </div>
 
         <!-- 六类监控项过滤与检索 -->
@@ -143,76 +142,57 @@
         <!-- 监控项列表 -->
         <div v-else class="space-y-3 border-t border-slate-100 bg-slate-50/30 p-4">
           <article
-            v-for="item in visibleItems"
+            v-for="(item, idx) in visibleItems"
             :key="item.item_id"
-            class="rounded-xl border border-slate-100 bg-white/80 p-4 shadow-2xs"
+            class="overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-2xs"
           >
-            <div class="flex flex-wrap items-start justify-between gap-3">
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="rounded border border-slate-200/60 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
-                    {{ item.categoryName }}
-                  </span>
-                  <h3 class="text-sm font-semibold text-slate-900">{{ item.title }}</h3>
-                  <span class="rounded border border-blue-200/60 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
-                    {{ checkText(item.check_type) }}
-                  </span>
-                  <span
-                    class="rounded border px-2 py-0.5 text-xs font-medium"
-                    :class="item.readiness === 'ready'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                      : 'border-amber-200 bg-amber-50 text-amber-700'"
-                  >
-                    {{ item.readiness === 'ready' ? '参数完整' : '待填参数' }}
-                  </span>
-                  <!-- v2 参考告警配置：数值告警阈值仍需监控平台另行设置 -->
-                  <span
-                    v-if="item.alarm_level"
-                    class="rounded border border-slate-200/60 bg-slate-50 px-2 py-0.5 text-xs text-slate-600"
-                    title="参考告警级别；数值项的告警阈值仍需在监控平台配置"
-                  >
-                    告警 {{ item.alarm_level }} 级
-                  </span>
-                  <span
-                    v-if="intervalText(item.check_interval_seconds)"
-                    class="rounded border border-slate-200/60 bg-slate-50 px-2 py-0.5 text-xs text-slate-600"
-                    title="参考检测间隔，不是拨测超时时间"
-                  >
-                    {{ intervalText(item.check_interval_seconds) }}
-                  </span>
-                </div>
-
-                <!-- 监控目标 -->
-                <div v-if="targetEntries(item).length" class="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span
-                    v-for="entry in targetEntries(item)"
-                    :key="entry.key"
-                    class="inline-flex items-center gap-1.5 rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700"
-                  >
-                    <span class="font-sans text-slate-400">{{ entry.label }}</span>
-                    <span class="font-mono">{{ entry.value }}</span>
-                  </span>
+            <!-- 标题行：序号与名称做主视觉，次级属性收敛成一行浅色文字 -->
+            <div class="flex flex-wrap items-start justify-between gap-3 px-4 pt-3.5">
+              <div class="flex min-w-0 flex-1 items-start gap-2.5">
+                <span class="mt-0.5 shrink-0 font-mono text-xs text-slate-300">{{ String(idx + 1).padStart(2, '0') }}</span>
+                <div class="min-w-0">
+                  <h3 class="text-sm font-semibold leading-snug text-slate-900 sm:text-[0.9375rem]">{{ item.title }}</h3>
+                  <div class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
+                    <span class="font-medium text-slate-500">{{ item.categoryName }}</span>
+                    <span class="text-slate-200">|</span>
+                    <span>{{ checkText(item.check_type) }}</span>
+                    <template v-if="item.alarm_level">
+                      <span class="text-slate-200">|</span>
+                      <span title="参考告警级别；数值项的告警阈值仍需在监控平台配置">告警 {{ item.alarm_level }} 级</span>
+                    </template>
+                    <template v-if="intervalText(item.check_interval_seconds)">
+                      <span class="text-slate-200">|</span>
+                      <span title="参考检测间隔，不是拨测超时时间">{{ intervalText(item.check_interval_seconds) }}</span>
+                    </template>
+                  </div>
                 </div>
               </div>
 
-              <!-- 两种 Shell 的独立就绪状态 -->
-              <div class="flex shrink-0 items-center gap-1.5">
-                <span
-                  v-for="s in shells"
-                  :key="s"
-                  class="rounded-full px-2 py-0.5 text-[0.68rem] font-medium"
-                  :class="shellReadiness(item, s) === 'ready'
-                    ? 'bg-emerald-50 text-emerald-700 shadow-[inset_0_0_0_1px_rgba(167,243,208,0.85)]'
-                    : 'bg-amber-50 text-amber-700 shadow-[inset_0_0_0_1px_rgba(253,230,138,0.9)]'"
-                  :title="shellReadiness(item, s) === 'ready' ? '参数完整，仍需确认目标可达' : '存在待填占位符'"
-                >
-                  {{ shellLabel(s) }} {{ shellReadiness(item, s) === 'ready' ? '就绪' : '待填' }}
-                </span>
-              </div>
+              <!-- 唯一的主状态标识：待填项用暖色突出，需要人工处理的排在视觉前方 -->
+              <span
+                class="shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium"
+                :class="item.readiness === 'ready'
+                  ? 'border-emerald-200/70 bg-emerald-50 text-emerald-700'
+                  : 'border-amber-200 bg-amber-50 text-amber-700'"
+              >
+                {{ item.readiness === 'ready' ? '参数完整' : '待填参数' }}
+              </span>
+            </div>
+
+            <!-- 监控目标 -->
+            <div v-if="targetEntries(item).length" class="mt-2.5 flex flex-wrap items-center gap-1.5 px-4">
+              <span
+                v-for="entry in targetEntries(item)"
+                :key="entry.key"
+                class="inline-flex items-center gap-1.5 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-slate-50/80 px-2 py-0.5 text-xs"
+              >
+                <span class="text-slate-400">{{ entry.label }}</span>
+                <span class="font-mono font-medium text-slate-800">{{ entry.value }}</span>
+              </span>
             </div>
 
             <!-- 警告：来源过期、绑定不唯一、方法未测等 -->
-            <div v-if="item.warnings?.length" class="mt-2.5 space-y-1">
+            <div v-if="item.warnings?.length" class="mt-2.5 space-y-1 px-4">
               <p
                 v-for="(warn, wi) in item.warnings"
                 :key="wi"
@@ -224,8 +204,8 @@
             </div>
 
             <!-- 缺失参数清单 -->
-            <div v-if="item.missing_parameters?.length" class="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <span class="text-xs font-semibold text-slate-500">待填参数:</span>
+            <div v-if="item.missing_parameters?.length" class="mt-2.5 flex flex-wrap items-center gap-1.5 px-4">
+              <span class="text-xs font-medium text-slate-400">待填参数</span>
               <span
                 v-for="(param, pi) in item.missing_parameters"
                 :key="pi"
@@ -237,11 +217,21 @@
             </div>
 
             <!-- 命令正文：按全局 Shell 选择展示 -->
-            <div class="mt-3 overflow-hidden rounded-[var(--radius-ctl)] bg-slate-900/95">
+            <div class="mx-4 mt-3 overflow-hidden rounded-[var(--radius-ctl)] bg-slate-900/95">
               <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-1.5">
                 <div class="flex flex-wrap items-center gap-2 text-[0.68rem] text-slate-300">
                   <span class="font-semibold text-white">{{ shellLabel(shell) }}</span>
                   <span>{{ executionText(currentCommand(item)) }}</span>
+                  <!-- 当前 Shell 的就绪状态贴在命令旁，比在每个监控项上并列两种 Shell 更好扫读 -->
+                  <span
+                    class="rounded-full px-1.5 py-0.5 leading-none"
+                    :class="shellReadiness(item, shell) === 'ready'
+                      ? 'bg-emerald-400/15 text-emerald-300'
+                      : 'bg-amber-400/15 text-amber-300'"
+                    :title="shellReadiness(item, shell) === 'ready' ? '参数完整，仍需确认目标可达' : '存在待填占位符'"
+                  >
+                    {{ shellReadiness(item, shell) === 'ready' ? '参数完整' : '待填' }}
+                  </span>
                   <span v-if="currentCommand(item)?.dependencies?.length" class="text-slate-400">
                     依赖: {{ currentCommand(item).dependencies.join('、') }}
                   </span>
@@ -274,24 +264,26 @@
               </div>
             </div>
 
-            <!-- 预计业务影响：后端按检查类型生成的参考说明，不代表已有故障 -->
-            <p v-if="item.expected_business_impact" class="mt-2 text-xs leading-5 text-slate-500">
-              <span class="font-semibold">预计业务影响:</span> {{ item.expected_business_impact }}
+            <!-- 未选中的 Shell 提示 -->
+            <p v-if="otherShellReadiness(item) === 'template'" class="mx-4 mt-1.5 text-[0.7rem] text-slate-400">
+              {{ shellLabel(otherShell) }} 版本当前为待填模板，切换到 {{ shellLabel(otherShell) }} 可查看占位符。
             </p>
 
-            <!-- 来源可追溯信息 -->
-            <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
-              <span>来源: {{ sourceText(item.source) }}</span>
+            <!-- 预计业务影响：后端按检查类型生成的参考说明，不代表已有故障 -->
+            <p v-if="item.expected_business_impact" class="mx-4 mt-2 flex gap-1.5 text-xs leading-5 text-slate-500">
+              <Info :size="13" class="mt-0.5 shrink-0 text-slate-300" />
+              <span><span class="font-medium text-slate-600">预计业务影响</span> · {{ item.expected_business_impact }}</span>
+            </p>
+
+            <!-- 来源可追溯信息：整条置底并弱化，需要溯源时再看 -->
+            <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-100 bg-slate-50/60 px-4 py-2 text-[0.7rem] text-slate-400">
+              <span class="font-medium text-slate-500">来源</span>
+              <span>{{ sourceText(item.source) }}</span>
               <span v-if="sourceRoundNo(item.source)">第 {{ sourceRoundNo(item.source) }} 轮快照</span>
-              <span v-if="sourceFieldsText(item.source)">字段: {{ sourceFieldsText(item.source) }}</span>
+              <span v-if="sourceFieldsText(item.source)" class="min-w-0">字段: {{ sourceFieldsText(item.source) }}</span>
               <span v-if="item.source?.extraction_status === 'stale'" class="text-amber-600">提取状态: 沿用旧值</span>
               <span v-else-if="item.source?.extraction_status === 'inherited'" class="text-blue-600">提取状态: 继承历史</span>
             </div>
-
-            <!-- 未选中的 Shell 提示 -->
-            <p v-if="otherShellReadiness(item) === 'template'" class="mt-1.5 text-xs text-slate-400">
-              {{ shellLabel(otherShell) }} 版本当前为待填模板，切换到 {{ shellLabel(otherShell) }} 可查看占位符。
-            </p>
           </article>
 
           <!-- 分批展开剩余监控项 -->
@@ -316,7 +308,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { AlertCircle, Check, Copy, Download, RefreshCw, Search, SquareTerminal, TriangleAlert } from 'lucide-vue-next'
+import { AlertCircle, Check, Copy, Download, Info, RefreshCw, Search, SquareTerminal, TriangleAlert } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import { downloadMonitorCommandsXlsx, fetchSystemMonitorCommands } from '../../api'
 import { readBlobError, readError, saveBlob } from '../../lib/format'
@@ -337,7 +329,6 @@ const activeCategory = ref('all')
 const searchQuery = ref('')
 const copiedId = ref(null)
 
-const shells = ['bash', 'powershell']
 const shellOptions = [
   { label: 'Bash', value: 'bash' },
   { label: 'PowerShell', value: 'powershell' },
