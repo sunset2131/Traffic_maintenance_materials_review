@@ -184,6 +184,40 @@ export function ensureArray(value) {
   return [value]
 }
 
+// 相对时间：仅用于“多久之前”的提示，不承诺剩余耗时。
+export function formatAgo(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const seconds = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000))
+  if (seconds < 60) return `${seconds} 秒前`
+  if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟前`
+  return `${Math.round(seconds / 3600)} 小时前`
+}
+
+// 心跳约每 30 秒刷新，超过 90 秒未刷新视为可能停滞，仅作提示。
+const HEARTBEAT_STALE_SECONDS = 90
+
+// 任务进度：只按后端给的阶段与计数展示，不折算成整轮百分比。
+// 阶段不是终态判断依据，调用方仍应以 task.status 为准。
+export function taskProgress(task) {
+  if (!task || task.status === 'succeeded' || task.status === 'failed') return null
+  const counts = []
+  if (Number(task.total_files) > 0) counts.push(`${task.completed_files ?? 0}/${task.total_files} 个文件`)
+  if (Number(task.total_items) > 0) counts.push(`${task.completed_items ?? 0}/${task.total_items} 个检查项`)
+  const heartbeatAt = task.heartbeat_at ? new Date(task.heartbeat_at) : null
+  const heartbeatAge = heartbeatAt && !Number.isNaN(heartbeatAt.getTime())
+    ? Math.round((Date.now() - heartbeatAt.getTime()) / 1000)
+    : null
+  return {
+    phaseLabel: task.phase_label || '',
+    counts: counts.join(' · '),
+    currentFile: task.current_file || '',
+    heartbeatAgo: formatAgo(task.heartbeat_at),
+    heartbeatStale: task.status === 'running' && heartbeatAge !== null && heartbeatAge > HEARTBEAT_STALE_SECONDS,
+  }
+}
+
 export function dedupeTextList(values) {
   const seen = new Set()
   const result = []
@@ -196,11 +230,44 @@ export function dedupeTextList(values) {
   return result
 }
 
+// 后端 429 会带 Retry-After、5xx 会带 X-Request-ID，两者都要能取到。
+// AxiosHeaders 的 get 不区分大小写，普通对象回落到小写键名。
+function headerValue(response, name) {
+  const headers = response?.headers
+  if (!headers) return null
+  if (typeof headers.get === 'function') return headers.get(name) ?? null
+  return headers[name] ?? headers[name.toLowerCase()] ?? null
+}
+
+// 统一的错误信息读取：除文案外还带出状态码、错误码、重试等待和请求标识。
+export function readErrorInfo(error, fallback) {
+  const response = error?.response
+  const detail = response?.data?.detail
+  const message = typeof detail === 'string'
+    ? detail
+    : detail?.message || error?.message || fallback
+  const retryAfter = Number(headerValue(response, 'retry-after'))
+  return {
+    message,
+    code: typeof detail === 'object' ? detail?.code || null : null,
+    status: response?.status ?? null,
+    retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+    requestId: headerValue(response, 'x-request-id'),
+  }
+}
+
+// 429 附上等待秒数，避免用户立刻重复提交；5xx 附请求标识便于后端排查。
+function decorateError(message, info) {
+  let text = message
+  if (info.retryAfter) text += `（请等待 ${info.retryAfter} 秒后重试）`
+  if (info.requestId && info.status >= 500) text += ` 请求标识 ${info.requestId}`
+  return text
+}
+
+// 展示层统一入口：直接用返回值渲染即可，调用方无需关心 header 解析。
 export function readError(error, fallback) {
-  const detail = error?.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (detail?.message) return detail.message
-  return error?.message || fallback
+  const info = readErrorInfo(error, fallback)
+  return decorateError(info.message, info)
 }
 
 // 用服务端返回的 blob 与文件名触发一次浏览器下载，用完立即释放对象 URL。
@@ -218,13 +285,14 @@ export function saveBlob(blob, filename) {
 export async function readBlobError(error, fallback) {
   const data = error?.response?.data
   if (data instanceof Blob) {
+    const info = readErrorInfo(error, fallback)
     try {
       const parsed = JSON.parse(await data.text())
-      if (typeof parsed.detail === 'string') return parsed.detail
-      if (parsed.detail?.message) return parsed.detail.message
-      return fallback
+      const detail = parsed?.detail
+      const message = typeof detail === 'string' ? detail : detail?.message || fallback
+      return decorateError(message, info)
     } catch (_error) {
-      return fallback
+      return decorateError(fallback, info)
     }
   }
   return readError(error, fallback)

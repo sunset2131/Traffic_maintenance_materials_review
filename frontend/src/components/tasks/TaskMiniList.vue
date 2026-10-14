@@ -8,11 +8,27 @@
     <SkeletonList v-if="loading" :rows="4" height="3.25rem" />
 
     <div v-else-if="activeTasks.length" class="divide-hair">
-      <div v-for="task in activeTasks" :key="task.id" class="row">
+      <div v-for="task in activeRows" :key="task.id" class="row">
         <LoaderCircle :size="16" class="shrink-0 text-[color:var(--color-primary)]" :class="task.status === 'running' && 'animate-spin'" />
         <div class="min-w-0 flex-1">
           <p class="truncate text-sm font-medium text-[color:var(--color-ink)]" :title="task.source_file_name">{{ task.source_file_name }}</p>
-          <p class="text-xs text-[color:var(--color-muted)]">{{ taskTypeText(task.task_type) }} · {{ formatDate(task.created_at) }}</p>
+          <p class="text-xs text-[color:var(--color-muted)]">
+            {{ taskTypeText(task.task_type) }} · {{ formatDate(task.created_at) }}
+            <span v-if="task.progress?.phaseLabel" class="text-[color:var(--color-primary)]">· {{ task.progress.phaseLabel }}</span>
+          </p>
+          <p v-if="task.progress?.counts || task.progress?.currentFile" class="mt-0.5 truncate text-xs text-[color:var(--color-muted)]">
+            <template v-if="task.progress.counts">{{ task.progress.counts }}</template>
+            <template v-if="task.progress.counts && task.progress.currentFile"> · </template>
+            <template v-if="task.progress.currentFile">{{ task.progress.currentFile }}</template>
+          </p>
+          <p
+            v-if="task.progress?.heartbeatAgo"
+            class="mt-0.5 text-xs"
+            :class="task.progress.heartbeatStale ? 'text-amber-600' : 'text-[color:var(--color-faint)]'"
+            :title="task.progress.heartbeatStale ? '工作进程心跳超过 90 秒未刷新，可能已停滞' : '工作进程仍在刷新心跳，不代表剩余耗时'"
+          >
+            心跳 {{ task.progress.heartbeatAgo }}{{ task.progress.heartbeatStale ? '（可能已停滞）' : '' }}
+          </p>
         </div>
         <StatusBadge :value="task.status === 'running' ? 'running' : 'queued'" />
       </div>
@@ -56,7 +72,7 @@ import { computed } from 'vue'
 import { CircleCheck, CircleX, LoaderCircle } from 'lucide-vue-next'
 import StatusBadge from '../ui/StatusBadge.vue'
 import SkeletonList from '../ui/SkeletonList.vue'
-import { formatDate, formatScore, taskTypeText } from '../../lib/format'
+import { formatDate, formatScore, taskProgress, taskTypeText } from '../../lib/format'
 
 const props = defineProps({
   activeTasks: { type: Array, default: () => [] },
@@ -69,5 +85,10 @@ defineEmits(['view-report', 'refresh'])
 
 const terminal = computed(() =>
   props.recentTasks.filter((task) => task.status === 'succeeded' || task.status === 'failed'),
+)
+
+// 进度模型只算一次，避免模板里重复构造 Date。
+const activeRows = computed(() =>
+  props.activeTasks.map((task) => ({ ...task, progress: taskProgress(task) })),
 )
 </script>

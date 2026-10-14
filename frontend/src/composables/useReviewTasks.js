@@ -1,7 +1,15 @@
 import { onUnmounted, ref } from 'vue'
 import { fetchActiveReviewTasks, fetchRecentReviewTasks, fetchReviewTask } from '../api'
+import { readError, readErrorInfo } from '../lib/format'
 
+// 指南要求 2–5 秒轮询；后端 429 会带 Retry-After，届时按该值退避。
 const POLL_INTERVAL_MS = 3000
+const MAX_BACKOFF_MS = 60000
+
+function backoffFrom(error) {
+  const retryAfter = readErrorInfo(error).retryAfter
+  return retryAfter ? Math.min(retryAfter * 1000, MAX_BACKOFF_MS) : POLL_INTERVAL_MS
+}
 
 export function useReviewTasks({ onTaskTerminal } = {}) {
   const activeTasks = ref([])
@@ -14,6 +22,8 @@ export function useReviewTasks({ onTaskTerminal } = {}) {
   let requestSequence = 0
   let activeRequest = null
   let started = false
+  // 下一次轮询的延迟；默认按常规间隔，遇 429 时按 Retry-After 退避一次。
+  let nextDelayMs = POLL_INTERVAL_MS
 
   async function start() {
     if (started) return
@@ -53,6 +63,7 @@ export function useReviewTasks({ onTaskTerminal } = {}) {
         const nextIds = new Set(nextTasks.map((task) => task.id))
         activeTasks.value = nextTasks
         tasksError.value = ''
+        nextDelayMs = POLL_INTERVAL_MS
 
         if (detectTerminals) {
           const completedIds = [...previousIds].filter((id) => !nextIds.has(id))
@@ -62,6 +73,7 @@ export function useReviewTasks({ onTaskTerminal } = {}) {
         }
       })
       .catch((error) => {
+        nextDelayMs = backoffFrom(error)
         if (sequence === requestSequence) {
           tasksError.value = readError(error, '审核任务状态刷新失败。')
         }
@@ -100,7 +112,7 @@ export function useReviewTasks({ onTaskTerminal } = {}) {
   function schedulePoll() {
     clearTimer()
     if (!started || !activeTasks.value.length) return
-    timerId = window.setTimeout(() => refreshActive(true), POLL_INTERVAL_MS)
+    timerId = window.setTimeout(() => refreshActive(true), nextDelayMs)
   }
 
   function clearTimer() {
@@ -134,11 +146,4 @@ export function useReviewTasks({ onTaskTerminal } = {}) {
 function upsertById(items, task) {
   const next = items.filter((item) => item.id !== task.id)
   return [task, ...next]
-}
-
-function readError(error, fallback) {
-  const detail = error?.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (detail?.message) return detail.message
-  return fallback
 }

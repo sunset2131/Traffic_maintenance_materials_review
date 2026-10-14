@@ -119,30 +119,6 @@ export function useSystems() {
     return data.items || []
   }
 
-  // 各系统分数：平均分（全部轮次）与最新一次分数（用于概览柱状图）。
-  async function loadRecentScores(limit = 10) {
-    const targets = systems.value.slice(0, limit)
-    const results = await Promise.allSettled(
-      targets.map(async (system) => {
-        const data = await fetchSystemRuns(system.id)
-        const scores = (data.runs || [])
-          .map((run) => Number(run.average_score))
-          .filter((value) => Number.isFinite(value))
-        if (!scores.length) return null
-        const average = scores.reduce((sum, value) => sum + value, 0) / scores.length
-        return {
-          systemName: system.display_name || system.system_name || '未知系统',
-          average,
-          latest: Number(system.latest_score ?? scores[0]),
-          runCount: scores.length,
-        }
-      }),
-    )
-    return results
-      .filter((item) => item.status === 'fulfilled' && item.value)
-      .map((item) => item.value)
-  }
-
   // 审核任务完成后静默对齐系统列表与历史。
   async function applySystemsRefresh(affectedSystemId = null) {
     const data = await fetchSystems()
@@ -167,6 +143,6 @@ export function useSystems() {
     systemsLoading, runsLoading, reportLoading,
     systemsError, reportError, selectedSystem, selectedRun,
     loadSystems, selectSystem, selectRun, loadRuns, loadReport,
-    saveAlias, loadContacts, saveContacts, loadRecentScores, applySystemsRefresh, clearSelection,
+    saveAlias, loadContacts, saveContacts, applySystemsRefresh, clearSelection,
   }
 }

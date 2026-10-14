@@ -325,7 +325,7 @@ const {
   systems, runs, report, systemId, runId,
   systemsLoading, runsLoading, reportLoading, systemsError, reportError,
   selectedSystem, selectedRun, loadSystems, selectSystem, selectRun, loadRuns,
-  saveAlias: persistAlias, loadContacts, saveContacts, loadRecentScores, applySystemsRefresh,
+  saveAlias: persistAlias, loadContacts, saveContacts, applySystemsRefresh,
 } = useSystems()
 
 const {
@@ -361,7 +361,6 @@ const contactItems = ref([])
 const contactsLoading = ref(false)
 const evidenceItem = ref(null)
 const fieldsItem = ref(null)
-const recentScores = ref([])
 const toast = ref(null)
 let toastTimer = null
 
@@ -369,14 +368,6 @@ function showToast({ title, message, tone = 'ok', icon = CircleCheck, action = n
   clearTimeout(toastTimer)
   toast.value = { title, message, tone, icon, action }
   toastTimer = setTimeout(() => { toast.value = null }, 6000)
-}
-
-async function refreshRecentScores() {
-  try {
-    recentScores.value = await loadRecentScores(10)
-  } catch (_error) {
-    recentScores.value = []
-  }
 }
 
 const navGroups = computed(() => [
@@ -460,7 +451,6 @@ function openFields(item) {
 
 async function refreshAll() {
   await Promise.all([loadSystems(), refreshTaskLists()])
-  await refreshRecentScores()
   if (systemId.value && activeNav.value === 'system') await loadContactsTab()
 }
 
@@ -548,7 +538,6 @@ async function resubmitTask(task) {
 async function handleTaskTerminal(task) {
   try {
     await applySystemsRefresh(task.system_id)
-    await refreshRecentScores()
   } catch (error) {
     console.warn('refresh after task failed', error)
   }
@@ -650,9 +639,8 @@ watch(systemId, (value) => {
   }
 })
 
+// 系统列表与审核任务互不依赖，首屏并行发起，避免串行等待。
 onMounted(async () => {
-  await loadSystems({ selectLatest: false })
-  await startReviewTasks()
-  await refreshRecentScores()
+  await Promise.all([loadSystems({ selectLatest: false }), startReviewTasks()])
 })
 </script>
