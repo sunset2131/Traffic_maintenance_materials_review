@@ -278,6 +278,38 @@ class ReviewUploadTest(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["detail"]["context"]["review_task_id"], completed.json()["task"]["id"])
 
+    def test_disconnected_upload_allows_same_system_resubmission_without_delete(self):
+        system = System(system_key="retry-upload", system_name="重传系统", normalized_name="重传系统", domain="S")
+        self._add_system_run(system, 1)
+        content = self._zip_bytes()
+        payload = {"task_type": "existing_full", "system_id": system.id, "file_name": "retry.zip", "file_size": len(content)}
+        first = self.client.post("/api/review-uploads", json=payload)
+        self.assertEqual(first.status_code, 201)
+        upload_id = first.json()["upload"]["id"]
+
+        async def disconnected_content():
+            yield content[:20]
+            raise ConnectionError("browser refreshed")
+
+        async def disconnect():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
+                response = await client.put(f"/api/review-uploads/{upload_id}/content", content=disconnected_content())
+                self.assertEqual(response.status_code, 499)
+
+        asyncio.run(disconnect())
+        state = self.client.get(f"/api/review-uploads/{upload_id}").json()["upload"]
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["error_code"], "UPLOAD_CLIENT_DISCONNECTED")
+        self.assertFalse((self.upload_dir / "review-tasks" / ".tmp" / f"{upload_id}.upload").exists())
+        self.assertIsNone(state["review_task_id"])
+
+        retried = self.client.post("/api/review-uploads", json=payload)
+        self.assertEqual(retried.status_code, 201)
+        new_id = retried.json()["upload"]["id"]
+        completed = self.client.put(f"/api/review-uploads/{new_id}/content", content=content)
+        self.assertEqual(completed.status_code, 202)
+        self.assertEqual(completed.json()["upload"]["status"], "review_queued")
+
     def test_concurrent_creation_for_system_and_legacy_conflict(self):
         system = System(system_key="upload-system", system_name="测试", normalized_name="测试", domain="S")
         run = self._add_system_run(system, 1)

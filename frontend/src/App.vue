@@ -244,6 +244,8 @@
       :mode="uploadMode"
       :system="uploadSystem || selectedSystem"
       :loading="reviewSubmitting"
+      :preparing="uploadPreparing"
+      :recovery-required="uploadRecoveryRequired"
       :error-message="uploadError"
       :progress="uploadProgress"
       :uploaded-bytes="uploadedBytes"
@@ -252,6 +254,7 @@
       :upload-file-size="uploadFileSize"
       @submit-file="handleUpload"
       @cancel-upload="cancelUpload"
+      @cancel-previous="recoverUploadSession(true)"
     />
 
     <EvidenceDrawer
@@ -368,6 +371,8 @@ const uploadOpen = ref(false)
 const uploadMode = ref('new')
 const uploadError = ref('')
 const reviewSubmitting = ref(false)
+const uploadPreparing = ref(false)
+const uploadRecoveryRequired = ref(false)
 const uploadProgress = ref(0)
 const uploadedBytes = ref(0)
 const uploadStatus = ref('')
@@ -606,15 +611,20 @@ async function canResendContent(uploadId) {
 }
 
 async function handleUpload({ file, mode, contacts }) {
-  if (reviewSubmitting.value) return
-  if (readUploadSession()?.id) {
-    await recoverUploadSession()
-    if (readUploadSession()?.id) {
-      uploadError.value = '上次上传状态尚未确认，请先查看提示并处理上次上传。'
-      return
-    }
-  }
+  if (reviewSubmitting.value || uploadPreparing.value) return
   const targetSystemId = mode === 'new' ? null : systemId.value
+  uploadPreparing.value = true
+  try {
+    if (readUploadSession()?.id) {
+      await recoverUploadSession()
+      if (readUploadSession()?.id) {
+        uploadError.value = '上次上传尚未结束或状态未确认，请先处理上次上传，再提交材料。'
+        return
+      }
+    }
+  } finally {
+    uploadPreparing.value = false
+  }
   if (mode !== 'new' && !targetSystemId) {
     uploadError.value = '请先选择要提交的系统。'
     return
@@ -779,12 +789,8 @@ async function reportUploadFailure(attempt, error) {
       if (upload.error_message) {
         // 业务原因优先于网络层文案。
         uploadError.value = `上传失败：${upload.error_message}`
-        if (upload.error_code === 'UPLOAD_CLIENT_DISCONNECTED') {
-          attempt.awaitingCancellation = true
-          uploadStatus.value = '上传连接已断开，请取消会话后重新提交。'
-        } else {
-          forgetUploadSession(attempt.id)
-        }
+        attempt.awaitingCancellation = false
+        forgetUploadSession(attempt.id)
         return
       }
       if (ACTIVE_UPLOAD_STATUSES.includes(upload.status)) {
@@ -934,16 +940,22 @@ async function resubmitTask(task) {
   openUpload(task.task_type === 'recheck' ? 'recheck' : 'full')
 }
 
-let uploadRecovering = false
+let uploadRecoveryPromise = null
 
 async function recoverUploadSession(cancelActive = false) {
+  if (uploadRecoveryPromise) {
+    await uploadRecoveryPromise
+    if (!cancelActive) return
+  }
   const saved = readUploadSession()
-  if (!saved?.id || uploadRecovering || reviewSubmitting.value) return
-  uploadRecovering = true
+  if (!saved?.id || reviewSubmitting.value) return
+  uploadRecoveryRequired.value = true
+  uploadRecoveryPromise = restoreUploadSession(saved, cancelActive)
   try {
-    await restoreUploadSession(saved, cancelActive)
+    await uploadRecoveryPromise
   } finally {
-    uploadRecovering = false
+    uploadRecoveryPromise = null
+    uploadRecoveryRequired.value = Boolean(readUploadSession()?.id)
   }
 }
 
@@ -978,7 +990,10 @@ async function restoreUploadSession(saved, cancelActive) {
     handler: () => { toast.value = null; resumeSavedUpload(saved) },
   } : null
 
-  if (ACTIVE_UPLOAD_STATUSES.includes(upload.status) || upload.error_code === 'UPLOAD_CLIENT_DISCONNECTED') {
+  if (ACTIVE_UPLOAD_STATUSES.includes(upload.status)) {
+    uploadError.value = cancelActive
+      ? '上次上传尚未确认取消，请重试。'
+      : '上次上传仍有未完成的会话。如果其他页面仍在上传，请等待；否则请取消上次上传后重新提交。'
     showToast({
       title: cancelActive ? '取消未确认' : '发现上次上传',
       message: `《${label}》${cancelActive ? '尚未确认取消。' : '仍有未完成的会话。'}如果其他页面仍在上传，请等待；否则可取消后重新提交。`,
@@ -1021,6 +1036,7 @@ async function restoreUploadSession(saved, cancelActive) {
 
   if (upload.status === 'failed') {
     forgetUploadSession(saved.id)
+    uploadError.value = ''
     const interrupted = upload.error_code === 'UPLOAD_INTERRUPTED'
     showToast({
       title: interrupted ? '上次上传被中断' : '上次上传失败',
@@ -1034,6 +1050,7 @@ async function restoreUploadSession(saved, cancelActive) {
 
   if (upload.status === 'cancelled') {
     forgetUploadSession(saved.id)
+    uploadError.value = ''
     showToast({
       title: '上次上传没有传完',
       message: `《${label}》已取消，请重新提交。`,
@@ -1045,6 +1062,7 @@ async function restoreUploadSession(saved, cancelActive) {
 }
 
 function showUploadRecoveryError(error) {
+  uploadError.value = readError(error, '上次上传状态查询失败，请稍后重试。')
   showToast({
     title: '上次上传状态查询失败',
     message: readError(error, '请稍后重试，上传记录已保留。'),

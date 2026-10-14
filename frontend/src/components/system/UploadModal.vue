@@ -63,10 +63,11 @@
     </div>
 
     <template #footer>
+      <button v-if="recoveryRequired && !loading" type="button" class="btn" :disabled="preparing" @click="emit('cancel-previous')">取消上次上传</button>
       <button v-if="loading" type="button" class="btn" @click="emit('cancel-upload')">取消上传</button>
       <button type="button" class="btn" @click="closeModal">{{ loading ? '后台上传' : '取消' }}</button>
-      <button type="button" class="btn btn-primary" :disabled="!file || loading" @click="submit">
-        {{ loading ? '上传中…' : submitLabel }}
+      <button type="button" class="btn btn-primary" :disabled="!file || loading || preparing" @click="submit">
+        {{ preparing ? '正在检查上次上传…' : loading ? '上传中…' : submitLabel }}
       </button>
     </template>
   </AppModal>
@@ -83,6 +84,8 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   mode: { type: String, default: 'new' }, // new | full | recheck
   loading: { type: Boolean, default: false },
+  preparing: { type: Boolean, default: false },
+  recoveryRequired: { type: Boolean, default: false },
   errorMessage: { type: String, default: '' },
   progress: { type: Number, default: 0 },
   uploadedBytes: { type: Number, default: 0 },
@@ -92,7 +95,7 @@ const props = defineProps({
   system: { type: Object, default: null },
 })
 
-const emit = defineEmits(['update:modelValue', 'submit-file', 'cancel-upload'])
+const emit = defineEmits(['update:modelValue', 'submit-file', 'cancel-upload', 'cancel-previous'])
 
 const input = ref(null)
 const file = ref(null)
@@ -161,7 +164,7 @@ function onDrop(event) {
 }
 
 function submit() {
-  if (!file.value || props.loading) return
+  if (!file.value || props.loading || props.preparing) return
   let contactPayload = []
   if (props.mode === 'new') {
     const result = contactsRef.value?.validate()
