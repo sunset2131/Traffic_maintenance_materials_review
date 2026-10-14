@@ -142,6 +142,42 @@ class ReviewTask(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class ReviewUpload(Base):
+    __tablename__ = "review_uploads"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('created', 'uploading', 'validating', 'review_queued', 'failed', 'cancelled')",
+            name="ck_review_uploads_status",
+        ),
+        CheckConstraint(
+            "task_type IN ('new_full', 'existing_full', 'recheck')",
+            name="ck_review_uploads_task_type",
+        ),
+        Index("ix_review_uploads_status_created", "status", "created_at"),
+        Index("ix_review_uploads_system_status", "system_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    task_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    system_id: Mapped[int | None] = mapped_column(ForeignKey("systems.id"), nullable=True)
+    base_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="created", index=True)
+    file_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    received_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    actual_file_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    temp_file_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    source_file_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    contacts_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    review_task_id: Mapped[int | None] = mapped_column(ForeignKey("review_tasks.id"), nullable=True, unique=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_progress_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class ReviewMilestoneSummary(Base):
     __tablename__ = "review_milestone_summaries"
     __table_args__ = (

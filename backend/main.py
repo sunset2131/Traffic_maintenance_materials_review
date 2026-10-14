@@ -65,6 +65,7 @@ from services.workbook_summary_manager import WorkbookSummaryManager
 from services.milestone_summary_service import ensure_milestone_summary, retry_milestone_summary
 from services.milestone_timeline_service import list_milestones
 from services.review_task_service import recover_interrupted_tasks, review_task_counts
+from services.review_upload_service import recover_interrupted_uploads
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
 from address_book_router import router as address_book_router
 from workbook_extraction_router import router as workbook_extraction_router
@@ -95,6 +96,7 @@ async def lifespan(app: FastAPI):
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         init_db()
+        interrupted_uploads = recover_interrupted_uploads(SessionLocal)
         removed_uploads = cleanup_stale_review_uploads()
         interrupted_tasks = recover_interrupted_tasks(SessionLocal)
         milestone_summary_manager = MilestoneSummaryManager(SessionLocal)
@@ -107,7 +109,7 @@ async def lifespan(app: FastAPI):
             managers.append(manager)
             manager.start()
         logger.info("上传目录: %s；输出目录: %s", UPLOAD_DIR, OUTPUT_DIR)
-        logger.info("清理审核临时上传: %s，恢复中断任务: %s", removed_uploads, interrupted_tasks)
+        logger.info("清理审核临时上传: %s，恢复中断上传: %s，恢复中断任务: %s", removed_uploads, interrupted_uploads, interrupted_tasks)
         yield
     finally:
         stop_owned_processes()

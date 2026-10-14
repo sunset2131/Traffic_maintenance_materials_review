@@ -52,7 +52,8 @@ class RequestRuntimeMiddleware:
         request_id = incoming_id if len(incoming_id) == 32 and all(character in "0123456789abcdef" for character in incoming_id) else uuid.uuid4().hex
         path = scope.get("path", "")
         multipart = any(name == b"content-type" and b"multipart/form-data" in value.lower() for name, value in scope.get("headers", []))
-        upload = scope["method"] in {"POST", "PUT"} and multipart
+        streamed_review_upload = scope["method"] == "PUT" and path.startswith("/api/review-uploads/") and path.endswith("/content")
+        upload = (scope["method"] in {"POST", "PUT"} and multipart) or streamed_review_upload
         acquired = False
         responded = False
         received = 0

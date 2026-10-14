@@ -10,6 +10,7 @@ import httpx
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
@@ -79,6 +80,13 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         try:
             upstream_request.headers["X-Request-ID"] = request_id
             upstream = await request.app.state.proxy_client.send(upstream_request, stream=True)
+        except ClientDisconnect:
+            logger.info("proxy_client_disconnected request_id=%s method=%s path=%s elapsed_ms=%s", request_id, request.method, raw_path, round((time.monotonic() - started) * 1000))
+            return JSONResponse(
+                {"detail": {"code": "UPLOAD_CLIENT_DISCONNECTED", "message": "客户端已断开上传连接。"}},
+                status_code=499,
+                headers={"X-Request-ID": request_id},
+            )
         except httpx.RequestError as error:
             logger.warning("proxy_failed request_id=%s path=%s error_type=%s elapsed_ms=%s", request_id, raw_path, type(error).__name__, round((time.monotonic() - started) * 1000))
             return JSONResponse(

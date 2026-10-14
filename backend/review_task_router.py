@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 import uuid
 from pathlib import Path
 
+import anyio
+
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.formparsers import MultiPartException
+from starlette.requests import ClientDisconnect
 
 from config import REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR
 from db.session import SessionLocal
@@ -24,11 +29,149 @@ from services.review_task_service import (
     preflight_task_submission,
     review_task_to_dict,
 )
+from services.review_upload_service import (
+    ReviewUploadError,
+    begin_upload,
+    cancel_upload,
+    create_upload,
+    fail_upload,
+    get_upload,
+    queue_review_task,
+    set_validating,
+    update_progress,
+    upload_to_dict,
+    validate_zip_file,
+)
+from services.request_runtime import UploadLimitExceeded
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 TEMP_UPLOAD_MAX_AGE_SECONDS = 24 * 60 * 60
+
+
+@router.post("/review-uploads", status_code=201)
+async def create_review_upload(payload: dict, request: Request):
+    task_type = payload.get("task_type")
+    system_id = payload.get("system_id")
+    base_run_id = payload.get("base_run_id")
+    file_name = Path(str(payload.get("file_name") or "")).name
+    file_size = payload.get("file_size")
+    contacts = payload.get("contacts")
+    if task_type == "new_full":
+        try:
+            contacts = validate_contacts_payload(contacts or [])
+        except ContactValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    elif contacts not in (None, []):
+        raise HTTPException(status_code=400, detail="已有系统上传不允许提交负责人信息。")
+    try:
+        upload = await run_in_threadpool(
+            _create_upload,
+            task_type,
+            system_id,
+            base_run_id,
+            file_name,
+            file_size,
+            contacts,
+        )
+    except ReviewUploadError as exc:
+        _raise_upload_error(exc)
+    return JSONResponse(
+        status_code=201,
+        content={"upload": upload_to_dict(upload)},
+        headers={"Location": f"/api/review-uploads/{upload.id}", "Cache-Control": "no-store"},
+    )
+
+
+@router.put("/review-uploads/{upload_id}/content", status_code=202)
+async def receive_review_upload(upload_id: str, request: Request):
+    try:
+        upload = await run_in_threadpool(_begin_upload, upload_id)
+    except ReviewUploadError as exc:
+        _raise_upload_error(exc)
+
+    temp_path = UPLOAD_DIR / (upload.temp_file_path or "")
+    final_path = UPLOAD_DIR / "review-tasks" / f"{upload.id}.zip"
+    try:
+        logger.info("开始接收上传: upload_id=%s file=%s bytes=%s", upload.id, upload.file_name, upload.file_size)
+        await run_in_threadpool(temp_path.parent.mkdir, parents=True, exist_ok=True)
+        received = await _stream_upload(request, upload, temp_path)
+        await run_in_threadpool(_set_validating, upload_id, received)
+        logger.info("上传接收完成，开始 ZIP 校验: upload_id=%s bytes=%s", upload_id, received)
+        await run_in_threadpool(validate_zip_file, temp_path, upload.file_size)
+        await run_in_threadpool(os.replace, temp_path, final_path)
+        relative_path = final_path.relative_to(UPLOAD_DIR).as_posix()
+        task = await run_in_threadpool(_queue_upload, upload_id, relative_path, received)
+        logger.info("上传校验通过，审核已入队: upload_id=%s task_id=%s", upload_id, task.id)
+    except UploadLimitExceeded:
+        await run_in_threadpool(_fail_upload, upload_id, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过大小限制。")
+        await run_in_threadpool(_unlink_if_exists, temp_path)
+        raise HTTPException(status_code=413, detail={"code": "REVIEW_UPLOAD_TOO_LARGE", "message": "上传文件超过大小限制。"})
+    except (ClientDisconnect, MultiPartException, ConnectionError):
+        await run_in_threadpool(_fail_upload, upload_id, "UPLOAD_CLIENT_DISCONNECTED", "上传连接已断开，请重新上传。")
+        await run_in_threadpool(_unlink_if_exists, temp_path)
+        raise HTTPException(status_code=499, detail={"code": "UPLOAD_CLIENT_DISCONNECTED", "message": "上传连接已断开，请重新上传。"})
+    except ReviewUploadError as exc:
+        await run_in_threadpool(_fail_upload, upload_id, exc.code, exc.message)
+        await run_in_threadpool(_unlink_if_exists, temp_path)
+        await run_in_threadpool(_unlink_if_exists, final_path)
+        _raise_upload_error(exc)
+    except OSError as exc:
+        await run_in_threadpool(_fail_upload, upload_id, "UPLOAD_STORAGE_FAILED", "上传文件保存失败，请检查服务器磁盘空间。")
+        await run_in_threadpool(_unlink_if_exists, temp_path)
+        await run_in_threadpool(_unlink_if_exists, final_path)
+        raise HTTPException(status_code=500, detail={"code": "UPLOAD_STORAGE_FAILED", "message": "上传文件保存失败，请检查服务器磁盘空间。"}) from exc
+    except Exception as exc:
+        logger.exception("上传会话处理失败: upload_id=%s", upload_id)
+        await run_in_threadpool(_fail_upload, upload_id, "REVIEW_UPLOAD_FAILED", "上传处理失败，请重新上传。")
+        await run_in_threadpool(_unlink_if_exists, temp_path)
+        await run_in_threadpool(_unlink_if_exists, final_path)
+        raise HTTPException(status_code=500, detail={"code": "REVIEW_UPLOAD_FAILED", "message": "上传处理失败，请重新上传。"}) from exc
+
+    manager_warning = None
+    manager = _manager(request)
+    if manager is None or not manager.accepting:
+        manager_warning = {
+            "code": "REVIEW_TASK_MANAGER_UNAVAILABLE",
+            "message": "文件已上传并入队，审核服务暂未唤醒，请稍后查询任务状态。",
+        }
+        logger.error("审核管理器不可用，保留已入队上传: upload_id=%s task_id=%s", upload_id, task.id)
+    else:
+        try:
+            manager.wake()
+        except Exception:
+            manager_warning = {
+                "code": "REVIEW_TASK_MANAGER_WAKE_FAILED",
+                "message": "文件已上传并入队，审核服务暂未唤醒，请稍后查询任务状态。",
+            }
+            logger.exception("唤醒审核管理器失败: upload_id=%s task_id=%s", upload_id, task.id)
+    response_content = {"upload": await run_in_threadpool(_read_upload, upload_id), "task": review_task_to_dict(task)}
+    if manager_warning is not None:
+        response_content["warning"] = manager_warning
+    return JSONResponse(
+        status_code=202,
+        content=response_content,
+        headers={"Location": f"/api/review-tasks/{task.id}", "Cache-Control": "no-store"},
+    )
+
+
+@router.get("/review-uploads/{upload_id}")
+async def read_review_upload(upload_id: str):
+    result = await run_in_threadpool(_read_upload, upload_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail={"code": "REVIEW_UPLOAD_NOT_FOUND", "message": "上传会话不存在。"})
+    return JSONResponse(content={"upload": result}, headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/review-uploads/{upload_id}")
+async def delete_review_upload(upload_id: str):
+    try:
+        upload = await run_in_threadpool(_cancel_upload, upload_id)
+    except ReviewUploadError as exc:
+        _raise_upload_error(exc)
+    return JSONResponse(content={"upload": upload_to_dict(upload)}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/review/full")
@@ -190,6 +333,84 @@ async def _submit_task(
 
 def _manager(request: Request):
     return getattr(request.app.state, "review_task_manager", None)
+
+
+def _create_upload(task_type, system_id, base_run_id, file_name, file_size, contacts):
+    with SessionLocal() as db:
+        return create_upload(
+            db,
+            task_type=task_type,
+            system_id=system_id,
+            base_run_id=base_run_id,
+            file_name=file_name,
+            file_size=file_size,
+            contacts=contacts,
+        )
+
+
+def _begin_upload(upload_id: str):
+    with SessionLocal() as db:
+        return begin_upload(db, upload_id)
+
+
+def _set_validating(upload_id: str, received: int):
+    with SessionLocal() as db:
+        return set_validating(db, upload_id, received)
+
+
+def _fail_upload(upload_id: str, code: str, message: str):
+    with SessionLocal() as db:
+        return fail_upload(db, upload_id, code, message)
+
+
+def _queue_upload(upload_id: str, relative_path: str, received: int):
+    with SessionLocal() as db:
+        return queue_review_task(db, upload_id, relative_path, received)
+
+
+def _cancel_upload(upload_id: str):
+    with SessionLocal() as db:
+        return cancel_upload(db, upload_id)
+
+
+def _read_upload(upload_id: str) -> dict | None:
+    with SessionLocal() as db:
+        upload = get_upload(db, upload_id)
+        return upload_to_dict(upload) if upload is not None else None
+
+
+async def _stream_upload(request: Request, upload, destination: Path) -> int:
+    received = 0
+    last_persisted = 0
+    last_update = time.monotonic()
+    last_log = last_update
+    async with await anyio.open_file(destination, "wb") as output:
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            received += len(chunk)
+            if received > upload.file_size or received > REVIEW_MAX_UPLOAD_BYTES:
+                raise ReviewUploadError(413, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过声明大小或系统限制。")
+            for offset in range(0, len(chunk), UPLOAD_CHUNK_BYTES):
+                await output.write(chunk[offset:offset + UPLOAD_CHUNK_BYTES])
+            if received - last_persisted >= UPLOAD_CHUNK_BYTES or time.monotonic() - last_update >= 0.5:
+                await run_in_threadpool(_update_progress, upload.id, received)
+                last_persisted = received
+                last_update = time.monotonic()
+                if last_update - last_log >= 5:
+                    logger.info("上传接收进度: upload_id=%s bytes=%s total=%s", upload.id, received, upload.file_size)
+                    last_log = last_update
+    await run_in_threadpool(_update_progress, upload.id, received)
+    return received
+
+
+def _update_progress(upload_id: str, received: int) -> None:
+    with SessionLocal() as db:
+        update_progress(db, upload_id, received)
+
+
+def _raise_upload_error(exc: ReviewUploadError) -> None:
+    raise HTTPException(status_code=exc.status_code, detail=exc.detail(), headers=exc.headers)
 
 
 def _require_manager(manager) -> None:

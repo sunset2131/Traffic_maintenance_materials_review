@@ -4,7 +4,7 @@
     width="xl"
     :title="title"
     :subtitle="subtitle"
-    @update:model-value="$emit('update:modelValue', $event)"
+    @update:model-value="closeModal"
   >
     <div class="flex flex-col gap-4">
       <div
@@ -45,12 +45,28 @@
       <p v-if="localError || errorMessage" class="rounded-[var(--radius-ctl)] border border-rose-200 bg-rose-50/80 px-3 py-2 text-sm text-rose-700">
         {{ localError || errorMessage }}
       </p>
+
+      <!-- 上传进度：文件名、阶段说明、已上传/总大小与百分比；100% 只代表文件已发送，仍在等待校验入队。 -->
+      <div v-if="loading && uploadFileName" class="rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/70 px-3.5 py-3">
+        <div class="flex items-center justify-between gap-3 text-xs font-semibold text-blue-900">
+          <span class="min-w-0 truncate" :title="uploadFileName">{{ uploadFileName }}</span>
+          <span class="num shrink-0">{{ progress }}%</span>
+        </div>
+        <div class="mt-2 h-2 overflow-hidden rounded-full bg-blue-100">
+          <div class="h-full rounded-full bg-blue-600 transition-[width]" :style="{ width: `${progress}%` }" />
+        </div>
+        <p class="mt-1.5 flex items-center justify-between gap-3 text-xs text-blue-800/80">
+          <span class="min-w-0 truncate">{{ uploadStatus || '正在上传材料…' }}</span>
+          <span class="shrink-0 num">{{ formatBytes(uploadedBytes) }} / {{ formatBytes(uploadFileSize) }}</span>
+        </p>
+      </div>
     </div>
 
     <template #footer>
-      <button type="button" class="btn" :disabled="loading" @click="$emit('update:modelValue', false)">取消</button>
+      <button v-if="loading" type="button" class="btn" @click="emit('cancel-upload')">取消上传</button>
+      <button type="button" class="btn" @click="closeModal">{{ loading ? '后台上传' : '取消' }}</button>
       <button type="button" class="btn btn-primary" :disabled="!file || loading" @click="submit">
-        {{ loading ? '提交中…' : submitLabel }}
+        {{ loading ? '上传中…' : submitLabel }}
       </button>
     </template>
   </AppModal>
@@ -60,18 +76,23 @@
 import { computed, ref, watch } from 'vue'
 import { UploadCloud } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
-import IconChip from '../ui/IconChip.vue'
 import ContactsView from '../views/ContactsView.vue'
+import { formatBytes as formatSize } from '../../lib/format'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   mode: { type: String, default: 'new' }, // new | full | recheck
   loading: { type: Boolean, default: false },
   errorMessage: { type: String, default: '' },
+  progress: { type: Number, default: 0 },
+  uploadedBytes: { type: Number, default: 0 },
+  uploadStatus: { type: String, default: '' },
+  uploadFileName: { type: String, default: '' },
+  uploadFileSize: { type: Number, default: 0 },
   system: { type: Object, default: null },
 })
 
-const emit = defineEmits(['update:modelValue', 'submit-file'])
+const emit = defineEmits(['update:modelValue', 'submit-file', 'cancel-upload'])
 
 const input = ref(null)
 const file = ref(null)
@@ -100,7 +121,7 @@ const submitLabel = computed(() => ({
 watch(
   () => props.modelValue,
   (open) => {
-    if (open) {
+    if (open && !props.loading) {
       file.value = null
       localError.value = ''
       dragActive.value = false
@@ -114,10 +135,16 @@ function blankContact() {
 }
 
 function accept(value) {
+  if (props.loading) return
   localError.value = ''
   if (!value) return
   if (!value.name.toLowerCase().endsWith('.zip')) {
     localError.value = '仅支持 .zip 格式的压缩包。'
+    file.value = null
+    return
+  }
+  if (value.size <= 0) {
+    localError.value = '文件为空，请重新选择。'
     file.value = null
     return
   }
@@ -145,5 +172,13 @@ function submit() {
     contactPayload = result?.contacts || []
   }
   emit('submit-file', { file: file.value, mode: props.mode, contacts: contactPayload })
+}
+
+function closeModal() {
+  emit('update:modelValue', false)
+}
+
+function formatBytes(value) {
+  return Number(value) > 0 ? formatSize(value) : '0 B'
 }
 </script>

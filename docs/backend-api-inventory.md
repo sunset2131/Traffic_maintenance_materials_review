@@ -2,17 +2,19 @@
 
 更新时间：2026-10-14
 
-前端页面直接对接请先阅读 [前端接口调用指南](frontend-api-guide.md)，其中包含 `fetch` 封装、FormData 上传、任务轮询、台账/监控命令渲染、摘要刷新和文件下载示例；本文保留完整的字段、错误码和兼容约定。
+前端页面直接对接请先阅读 [前端接口调用指南](frontend-api-guide.md)，其中包含 JSON 会话创建、原始 ZIP 上传、取消与任务轮询、台账/监控命令渲染、摘要刷新和文件下载示例；本文保留完整的字段、错误码和 legacy multipart 兼容约定。
 
-本文档面向独立实现前端及对接提取数据的外部应用。除特别说明外，接口返回 JSON，错误返回 FastAPI 标准 `{"detail": ...}`。审核任务上传文件均为 `.zip`，字段名为 `file`。
+本文档面向独立实现前端及对接提取数据的外部应用。除特别说明外，接口返回 JSON，错误返回 FastAPI 标准 `{"detail": ...}`。审核任务上传文件均为 `.zip`；上传会话 PUT 使用原始二进制流，仅 legacy multipart 接口使用 `file` 字段。
 
 ## 调用顺序
 
 1. `GET /` 检查服务与任务管理器状态。
-2. 新系统调用 `POST /api/review/full`；已有系统调用 `POST /api/systems/{system_id}/review/full`。
-3. 保存返回的 `task.id`，轮询 `GET /api/review-tasks/{task_id}`，直到 `succeeded` 或 `failed`。
+2. 新前端建议调用 `POST /api/review-uploads` 创建上传会话，再用 `PUT /api/review-uploads/{upload_id}/content` 传输原始 ZIP；上传完成后服务端自动创建审核任务。
+3. 保存返回的 `task.id`，轮询 `GET /api/review-tasks/{task_id}`，直到 `succeeded` 或 `failed`；上传阶段使用 `GET /api/review-uploads/{upload_id}` 查询进度。
 4. 成功后用任务中的 `system_id`、`review_run_id` 调用审核记录、证据和报告接口。
-5. 复审先调用 `POST /api/systems/{system_id}/recheck`，重复第 3、4 步。
+5. 复审创建上传会话时提供 `task_type: recheck`、`system_id` 和该系统最新轮次的 `base_run_id`，仍然沿用同一套任务轮询；过期基准返回 `409 REVIEW_RECHECK_BASIS_STALE`。
+
+旧的三个 multipart 提交接口继续保留为 legacy 兼容入口，供旧前端和外部调用方使用；它们不提供可查询的上传会话进度。
 
 任务状态通常为 `queued`、`running`、`succeeded`、`failed`；提交成功 HTTP `202`。
 
@@ -20,11 +22,43 @@
 
 正式审核由绑定数据库的单 API 协调器串行调度独立子进程，任务队列存于 SQLite（WAL）；保持单 API worker 和 `BACKEND_RELOAD=false`。同步数据库操作移入同步路由/工作线程，报告与清单导出、证据预览使用独立重请求线程池；任务查询不占用重请求槽。
 
-上传接收在 multipart 解析前准入，`API_UPLOAD_CONCURRENCY` 默认 2；重请求 `API_HEAVY_CONCURRENCY` 默认 2。槽满立即返回 `429`，分别为 `{"detail":{"code":"UPLOAD_BUSY","message":"上传接收繁忙，请稍后重试。"}}` 和 `{"detail":{"code":"HEAVY_REQUEST_BUSY","message":"文件处理繁忙，请稍后重试。"}}`，均带 `Retry-After: 5`。这是请求准入限制，任务排队上限仍由 `REVIEW_MAX_QUEUED_TASKS` 控制，队列满的 `REVIEW_QUEUE_FULL` 保持 `Retry-After: 30`。
+原始 ZIP 内容流和 legacy multipart 上传共用接收准入，在读取请求体前限制并发，`API_UPLOAD_CONCURRENCY` 默认 2；重请求 `API_HEAVY_CONCURRENCY` 默认 2。槽满立即返回 `429`，分别为 `{"detail":{"code":"UPLOAD_BUSY","message":"上传接收繁忙，请稍后重试。"}}` 和 `{"detail":{"code":"HEAVY_REQUEST_BUSY","message":"文件处理繁忙，请稍后重试。"}}`，均带 `Retry-After: 5`。这是请求准入限制，任务排队上限仍由 `REVIEW_MAX_QUEUED_TASKS` 控制，默认 20，队列满的 `REVIEW_QUEUE_FULL` 保持 `Retry-After: 30`。
 
 ## 审核与复审
 
-### `POST /api/review/full`
+### 异步上传会话（推荐）
+
+异步上传把大 ZIP 的网络接收与审核任务创建分开，避免前端在单个长 multipart 请求中等待。上传会话创建、状态查询和取消不会占用文件接收槽；原始内容接收受 `API_UPLOAD_CONCURRENCY` 限制，默认最多同时接收 2 个文件。服务器不会把 ZIP 读入内存，使用约 1 MiB 分块写入 `uploads/review-tasks/.tmp`，校验通过后才原子归档并自动入队。
+
+#### `POST /api/review-uploads`
+
+- 请求 `application/json`：`task_type` 为 `new_full`、`existing_full` 或 `recheck`；已有系统必须提供 `system_id`，复审还必须提供该系统最新审核轮次的 `base_run_id`，创建和入队时均校验基准。完整审核的 `base_run_id` 必须为空；新系统的 `system_id` 为空并提供 `contacts` 数组，已有系统只能省略 `contacts` 或传空数组。
+- `file_name` 必须为 `.zip` 文件名，`file_size` 为正整数且不超过 `REVIEW_MAX_UPLOAD_BYTES`，默认 200 MiB（209715200 字节）。
+- 成功 `201`：`{"upload": {"id":"随机会话 ID","status":"created","file_size":41943040,"received_bytes":0,"progress":0,...}}`。会话 ID 是后续上传、查询和取消的凭证，不要把客户端本地路径发送给服务端。
+- `409` 表示同一系统已有活动审核或上传会话，或复审基准已不是最新轮次；`413` 表示超过文件大小限制；`429 REVIEW_QUEUE_FULL` 表示审核队列已满。创建会话本身不要求审核管理器已启动；如果文件已完成校验并入队但管理器暂时未唤醒，内容上传接口仍返回 `202`，同时返回 `warning`，前端应继续轮询任务，不要重复上传。
+
+#### `PUT /api/review-uploads/{upload_id}/content`
+
+- 请求头 `Content-Type: application/zip`，请求体直接放 ZIP 二进制，不使用 multipart；非浏览器客户端建议提供准确的 `Content-Length`，浏览器自行管理此头。
+- Axios/XHR 使用上传进度回调 `loaded / total` 绘制进度条，100% 只表示浏览器已发送文件，仍须等待校验和入队的 `202`。服务端同时持久化 `received_bytes`，按至少 1 MiB 或 500 ms 更新，并在接收结束时刷新；查询进度也可能在入队前达到 100%，应以 `status` 判断阶段。
+- 实际字节数必须等于会话 `file_size`；超过声明大小或配置上限返回 `413 REVIEW_UPLOAD_TOO_LARGE`，接收结束后大小不足返回 `400 REVIEW_UPLOAD_SIZE_MISMATCH`。
+- 入队前校验 ZIP 格式与元数据：最多 5000 个条目，单个条目声明解压大小最多 100 MiB，合计最多 500 MiB，拒绝越界路径和加密条目。此阶段不全量解压或校验成员 CRC，材料解压、解析和 AI 审核交给 worker；通过后自动创建原有 `ReviewTask`，返回 `202`：`{"upload":{"status":"review_queued","review_task_id":42,...},"task":{"id":42,"status":"queued",...}}`。
+- 入队成功后管理器不可用返回 `202`，附 `warning: {"code":"REVIEW_TASK_MANAGER_UNAVAILABLE","message":"..."}`；唤醒失败同样返回 `202`，警告码为 `REVIEW_TASK_MANAGER_WAKE_FAILED`。文件和任务已保存，继续查询任务，不重复上传，也不将会话改成失败。
+- 业务处理失败返回 `4xx/5xx` 的 `detail.code`、`detail.message`，可查询 `failed`、`error_code` 和 `error_message`；取消后的内容请求也可能返回状态冲突，应读取会话状态。客户端断开会记录 `UPLOAD_CLIENT_DISCONNECTED` 并清理临时文件；准入拒绝发生在进入会话处理前，可查询会话状态后再决定重试。
+
+#### `GET /api/review-uploads/{upload_id}`
+
+返回 `{"upload": UploadSession}`。字段包括 `id`、`task_type`、`system_id`、`file_name`、`file_size`、`received_bytes`、`actual_file_size`、`progress`、`error_code`、`error_message`、`review_task_id`、`created_at`、`started_at`、`last_progress_at` 和 `finished_at`；时间使用 UTC ISO 格式，未发生的时间及实际大小允许 null。`status` 为 `created`、`uploading`、`validating`、`review_queued`、`failed` 或 `cancelled`。上传会话没有自动续传能力，页面刷新后先查询状态；已入队恢复任务轮询，未完成的旧会话先取消再重新上传。
+
+#### `DELETE /api/review-uploads/{upload_id}`
+
+可取消 `created`、`uploading`、`validating`，以及 `failed` 且 `error_code: UPLOAD_CLIENT_DISCONNECTED` 的会话，返回 `200` 和 `status: cancelled`，重复取消保持幂等。`review_queued` 和其他原因的 `failed` 返回 `409 REVIEW_UPLOAD_NOT_CANCELLABLE`，不存在返回 `404 REVIEW_UPLOAD_NOT_FOUND`。
+
+推荐先 DELETE，服务端确认 `cancelled` 后再 abort Axios/XHR 控制器，避免入队已经完成时误报取消成功。POST 创建会话尚未返回时记录取消意图，等待 `upload.id` 后直接 DELETE，不开始内容 PUT。若 DELETE 返回 `409`，GET 上传会话；存在 `review_task_id` 时再 GET 审核任务并恢复轮询。只有服务端确认取消成功才展示已取消。
+
+上传会话和审核任务均写入 SQLite；`init_db()` 自动创建 `review_uploads` 表和索引，不进行上传中断恢复，回填脚本或单独调用 `init_db()` 不会中断活动上传。只有 `main` lifespan 服务启动阶段调用 `recover_interrupted_uploads`，将遗留的 `created/uploading/validating` 会话标记为 `failed/UPLOAD_INTERRUPTED`，并删除对应部分临时文件及已改名但尚未入队的正式孤立 ZIP。上传会话的 `review_queued` 状态及任务关联保留，但现有审核重启逻辑会将遗留的 `queued/running` 任务标记为 `failed/REVIEW_TASK_INTERRUPTED`，需重新提交，不承诺自动恢复执行。启动时另清理超过一天的临时上传文件；异步上传无需新增依赖。
+
+### Legacy multipart：`POST /api/review/full`
 
 - 用途：新系统完整审核。
 - 请求：`multipart/form-data`；必填 `file`（ZIP）、`contacts_json`（负责人 JSON 数组）。
@@ -33,17 +67,17 @@
 - 成功：`202`，返回 `{"task": Task}`（完整 Task 字段见后文），响应头 `Location: /api/review-tasks/{id}`、`Cache-Control: no-store`。
 - 常见错误：`400` 文件类型、空文件或负责人 JSON 无效；`413` 超过上传限制；`429` 上传接收繁忙或任务队列满；`503` 任务管理器不可用。
 
-### `POST /api/systems/{system_id}/review/full`
+### Legacy multipart：`POST /api/systems/{system_id}/review/full`
 
 - 用途：已有系统重新完整审核。
 - 请求：`multipart/form-data`；必填 `file`。
 - 成功：同上，`task_type` 为 `existing_full`。
 - 常见错误：`400` 文件无效，`404` 系统不存在，`409` 存在冲突任务，`413` 超过上传限制，`429` 上传接收繁忙或任务队列满，`503` 服务不可用。
 
-### `POST /api/systems/{system_id}/recheck`
+### Legacy multipart：`POST /api/systems/{system_id}/recheck`
 
 - 用途：只复审上一轮未通过检查项；系统已通过时不创建任务。
-- 请求：`multipart/form-data`；必填 `file`。
+- 请求：`multipart/form-data`；必填 `file`，不传 `base_run_id`，由服务端取得最新基准；这与新上传会话要求客户端提交最新 `base_run_id` 的契约不同。
 - 已通过：`200 {"status":"passed","message":"该系统最新审核已通过，无需复审","latest_run_id":1}`。
 - 成功：`202`，`task_type` 为 `recheck`，服务端固定当前最新审核记录作为复审基准。
 - 复审合并历史已通过检查项与本轮目标检查项，重新计算评分与覆盖率；不恢复旧的全材料实体提取。本页“标准清单信息提取”是独立的固定文件表格快照，不参与评分。
@@ -391,7 +425,7 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 
 隔离负载实测：42,026,867 字节 ZIP、10 个查询客户端、2 次实际 multipart 上传，同时执行文件落盘、SQLite 操作、实际解压、3 个受控解析子进程（逐文件解析含 40 MiB 媒体的 DOCX、共 7,500 个数据行的 XLSX、12 页 PDF）、XLSX 报告导出和模拟 AI 等待。597 次查询错误 0，整体查询 P95 73.59 ms；两次上传均返回 202，各约 1.20 秒；负载测试全流程 4.21 秒。接口调用使用同进程 ASGI，不经过网络或静态服务代理，未调用真实 Office/AI；该耗时不代表真实完整审核耗时，也不保证服务器指标。结果记录在 `outputs/review-load-check.json`，场景见 `backend/tests/review_load_check.py`。
 
-增量部署保留生产 `.env`、数据库和 `uploads/`，仅更新代码及所需离线依赖。后端启动自动给旧 SQLite 表补充可空任务进度字段、审核汇总缓存及摘要通知字段，保留历史记录。Windows 必须具备 pywin32 的 Office COM、Job Object、Mutex 模块，即使禁用 Office 自动化也需要 Job/Mutex；启动器和离线脚本均检查这些依赖。
+增量部署保留生产 `.env`、`data/`、`uploads/` 和 `outputs/`，仅更新代码及所需离线依赖；本次异步上传没有新增依赖。后端启动自动创建 `review_uploads` 表和索引，并给旧 SQLite 表补充可空任务进度字段、审核汇总缓存及摘要通知字段，保留历史记录。Windows 必须具备 pywin32 的 Office COM、Job Object、Mutex 模块，即使禁用 Office 自动化也需要 Job/Mutex；启动器和离线脚本均检查这些依赖。
 
 ## 调试接口
 
@@ -467,7 +501,7 @@ CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`
 - 参数类型、缺少 multipart 字段：`422 {"detail":[{"loc":["body","file"],"msg":"Field required","type":"missing"}]}`（校验项可能有 input 等附加属性）。
 - 一般业务错误：`400/404/500 {"detail":"说明"}`；查询参数、ID 类型错误 422。
 - 任务业务错误：`{"detail":{"code":"REVIEW_TASK_ALREADY_ACTIVE","message":"说明","context":{"task_id":1}}}`，实际 code 由服务端返回。
-- `409` 同系统已存在排队/运行任务；`429` 队列满（`REVIEW_QUEUE_FULL`，`Retry-After: 30`）；`413` 上传大小超限（默认 200 MiB，受 `REVIEW_MAX_UPLOAD_BYTES` 配置影响）；`503` 管理器不可用。
+- `409` 同系统已存在排队/运行任务、活动上传或复审基准过期；`429` 队列满（`REVIEW_QUEUE_FULL`，默认 20，`Retry-After: 30`）；`413` 上传大小超限（默认 200 MiB，受 `REVIEW_MAX_UPLOAD_BYTES` 配置影响）。legacy multipart 的管理器不可用返回 `503`；新会话内容入队后管理器不可用或唤醒失败返回 `202` 和 `warning`。
 - `429 UPLOAD_BUSY` / `HEAVY_REQUEST_BUSY` 为上传接收/重请求槽已满，均带 `Retry-After: 5`；调用方等待后再重试。上传请求体另允许约 1 MiB multipart 开销，正式提交仍检查 ZIP 文件本身的大小。预览、报告下载及两种清单 XLSX 下载也可能返回重请求繁忙的 JSON，下载方应先检查状态再处理 blob。
 - 任务在后台失败仍通过任务查询 HTTP 200 返回，检查 `status`，不要只检查 HTTP 状态。
 - 下载用二进制响应（fetch 后 blob）；先判断 HTTP 状态，错误 JSON 不能作为 PDF 保存。所有路径参数 ID 原样使用服务端返回值。
@@ -475,7 +509,16 @@ CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`
 
 ## 请求示例
 
-以下为 Bash 风格的 curl 示例；PowerShell 可使用 `curl.exe` 并按当前终端调整 JSON 引号。替换 ID 与文件路径后使用；未声明请求体的 GET、force-pass 不需要 body。负责人 PUT 和别名 PUT 使用 `application/json`，ZIP 提交使用 multipart，不手工指定 multipart boundary。
+以下为 Bash 风格的 curl 示例；PowerShell 可使用 `curl.exe` 并按当前终端调整 JSON 引号。替换 ID 与文件路径后使用；未声明请求体的 GET、force-pass 不需要 body。负责人 PUT、别名 PUT 和上传会话 POST 使用 `application/json`，内容 PUT 使用 `application/zip` 原始二进制；仅下方标明 legacy 的调用使用 multipart。
+
+```bash
+curl -X POST http://localhost:8000/api/review-uploads -H 'Content-Type: application/json' -d '{"task_type":"recheck","system_id":1,"base_run_id":14,"file_name":"supplement.zip","file_size":41943040}'
+curl -X PUT http://localhost:8000/api/review-uploads/UPLOAD_ID/content -H 'Content-Type: application/zip' --data-binary @supplement.zip
+curl http://localhost:8000/api/review-uploads/UPLOAD_ID
+curl -X DELETE http://localhost:8000/api/review-uploads/UPLOAD_ID
+```
+
+上例 `base_run_id` 必须是系统 1 的最新轮次，`file_size` 替换为实际 ZIP 字节数。DELETE 仅用于取消，不能在入队成功后取消审核；`409` 时按会话中的 `review_task_id` 查询任务。其余查询/维护接口与 legacy multipart 示例：
 
 ```bash
 curl http://localhost:8000/api/systems

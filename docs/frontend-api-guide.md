@@ -2,7 +2,7 @@
 
 更新时间：2026-10-14
 
-本文给前端页面直接对接使用。完整字段定义、错误码和历史兼容说明见 [后端接口清单](backend-api-inventory.md)。下面示例使用 TypeScript `fetch`，不要求前端增加第三方 HTTP 库。
+本文给前端页面直接对接使用。完整字段定义、错误码和历史兼容说明见 [后端接口清单](backend-api-inventory.md)。下面 JSON/下载示例使用 TypeScript `fetch`，上传进度示例沿用项目已有 Axios，不需要新增依赖。
 
 ## 1. 基本约定
 
@@ -20,7 +20,7 @@ const API_PREFIX = "/api";
 
 ### 统一请求封装
 
-JSON 请求统一设置 `Content-Type: application/json`；`FormData` 请求不要手动设置 `Content-Type`，浏览器会自动生成 multipart boundary。下载接口使用 `blob`，不能调用 `response.json()`。
+JSON 请求统一设置 `Content-Type: application/json`；新上传会话的内容 PUT 使用 `Content-Type: application/zip` 和原始文件，不通过 `apiJson` 发送。仅 legacy multipart 的 `FormData` 请求不手动设置 `Content-Type`，由浏览器生成 boundary。下载接口使用 `blob`，不能调用 `response.json()`。
 
 ```ts
 export class ApiError extends Error {
@@ -123,7 +123,139 @@ const systems = await apiJson<{ items: System[] }>("/systems");
 
 ## 3. 投递新材料、完整审核与复审
 
-### 新系统完整审核
+### 大文件异步上传（推荐）
+
+新前端使用四步流程：POST 创建上传会话、PUT 上传原始 ZIP 二进制、等待 `202` 中的审核任务、轮询任务状态。上传接口不是 `multipart/form-data`，请求体就是文件内容；服务端按约 1 MiB 分块写盘，不会把整个 ZIP 读入内存。请求出错或响应丢失时先 GET 上传会话：若已存在 `review_task_id`，GET 审核任务并恢复轮询；确认失败后再重新创建会话，不重复写入已结束的会话。
+
+`new_full` 提交 `contacts` 数组并令 `system_id/base_run_id` 为空；`existing_full` 提交 `system_id` 并令 `base_run_id` 为空；`recheck` 必须提交 `system_id` 和该系统最新轮次的 `base_run_id`（来自系统列表的 `latest_run_id` 或最新轮次详情）。创建和入队时均检查基准，`409 REVIEW_RECHECK_BASIS_STALE` 时刷新轮次后重新提交；legacy multipart 复审才由服务端自动取得基准。
+
+默认同时接收 2 个内容流，上传 ZIP 最大 200 MiB，审核排队最多 20 个。入队前仅检查 ZIP 格式与元数据：最多 5000 个条目、单条目声明解压大小最多 100 MiB、总声明解压大小最多 500 MiB，拒绝越界路径和加密条目；不进行全量解压或 CRC 校验，完整处理交给审核 worker。
+
+```ts
+type UploadSession = {
+  id: string;
+  status: "created" | "uploading" | "validating" | "review_queued" | "failed" | "cancelled";
+  file_size: number;
+  received_bytes: number;
+  progress: number;
+  review_task_id: number | null;
+  error_code: string | null;
+  error_message: string | null;
+};
+
+async function createReviewUpload(
+  file: File,
+  options: {
+    taskType: "new_full" | "existing_full" | "recheck";
+    systemId?: number;
+    baseRunId?: number;
+    contacts?: object[];
+  },
+) {
+  const { taskType, systemId = null, baseRunId = null, contacts = [] } = options;
+  return apiJson<{ upload: UploadSession }>("/review-uploads", {
+    method: "POST",
+    body: JSON.stringify({
+      task_type: taskType,
+      system_id: systemId,
+      base_run_id: baseRunId,
+      file_name: file.name,
+      file_size: file.size,
+      contacts: taskType === "new_full" ? contacts : [],
+    }),
+  });
+}
+
+async function uploadReviewZip(uploadId: string, file: File, signal?: AbortSignal) {
+  const response = await fetch(`/api/review-uploads/${encodeURIComponent(uploadId)}/content`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/zip" },
+    body: file,
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseError(response);
+    throw new ApiError(response.status, detail);
+  }
+  const result = await response.json() as {
+    upload: UploadSession;
+    task: ReviewTask;
+    warning?: { code: string; message: string };
+  };
+  return result;
+}
+```
+
+浏览器原生 `fetch` 不能可靠地报告请求体上传进度；需要进度条时使用已有 Axios/XHR，文件仍然作为原始二进制传递。进度回调的 100% 仅表示浏览器已发送文件，此时显示“正在校验并创建审核任务”，等待 PUT 的 `202` 后才显示“审核已排队”；服务端 `progress: 100` 也必须结合 `status` 判断是否入队。浏览器自行管理 `Content-Length`，页面不要手动设置。
+
+```ts
+async function uploadWithAxios(uploadId: string, file: File, onProgress: (percent: number) => void, signal?: AbortSignal) {
+  const response = await axios.put(`/api/review-uploads/${encodeURIComponent(uploadId)}/content`, file, {
+    headers: { "Content-Type": "application/zip" },
+    signal,
+    onUploadProgress: (event) => {
+      const total = event.total || file.size;
+      onProgress(Math.min(100, Math.round((event.loaded * 100) / total)));
+    },
+  });
+  return response.data as { upload: UploadSession; task: ReviewTask; warning?: unknown };
+}
+```
+
+上传成功响应是 HTTP `202`，其中 `task.id` 立即可用于任务轮询。已入队后管理器不可用的 `warning.code` 为 `REVIEW_TASK_MANAGER_UNAVAILABLE`，唤醒失败为 `REVIEW_TASK_MANAGER_WAKE_FAILED`；文件和任务已经保存，继续轮询，不显示上传失败或要求重新上传。上传失败时优先展示 `detail.code` 和 `detail.message`。常见错误为 `400 REVIEW_UPLOAD_SIZE_MISMATCH`（实际字节数不足）或 `REVIEW_UPLOAD_ARCHIVE_INVALID`（ZIP 格式/元数据无效）、`409`（同一系统已有活动任务或复审基准过期）、`413`（超过声明大小或文件上限）和 `429`（上传槽或审核队列繁忙）。
+
+取消时先 DELETE，服务器返回 `200` 和 `status: cancelled` 后再 abort 控制器并显示取消成功。可取消 `created`、`uploading`、`validating`，以及 `failed` 且错误码为 `UPLOAD_CLIENT_DISCONNECTED` 的会话，重复取消幂等。其他失败状态和已入队会话返回 `409`；已入队时应 GET 上传会话/审核任务恢复轮询，不能误报取消成功：
+
+```ts
+async function cancelReviewUpload(uploadId: string, controller: AbortController) {
+  try {
+    const result = await apiJson<{ upload: UploadSession }>(`/review-uploads/${encodeURIComponent(uploadId)}`, {
+      method: "DELETE",
+    });
+    if (result.upload.status !== "cancelled") throw new Error("服务端未确认取消。");
+    controller.abort();
+    return result;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      const { upload } = await apiJson<{ upload: UploadSession }>(`/review-uploads/${encodeURIComponent(uploadId)}`);
+      if (upload.review_task_id !== null) {
+        const { task } = await apiJson<{ task: ReviewTask }>(`/review-tasks/${upload.review_task_id}`);
+        return { upload, task };
+      }
+    }
+    throw error;
+  }
+}
+```
+
+调用方收到 `task` 时恢复任务视图和轮询，只有 `upload.status === "cancelled"` 才显示已取消。若取消 DELETE 自身出错，保留当前状态并查询服务端，不因点击按钮或 abort 就宣称取消成功。
+
+POST 创建会话尚未返回时，记录取消意图，等待创建结果取得 ID 再 DELETE，不中止创建请求或开始内容 PUT。调用流程示例（`file`、`contacts`、`onProgress` 来自当前弹窗）：
+
+```ts
+const controller = new AbortController();
+let cancelRequested = false;
+let cancellation: ReturnType<typeof cancelReviewUpload> | undefined;
+const creation = createReviewUpload(file, { taskType: "new_full", contacts });
+
+async function cancelCurrentUpload() {
+  cancelRequested = true;
+  cancellation ??= creation.then(({ upload }) => cancelReviewUpload(upload.id, controller));
+  return cancellation;
+}
+
+async function sendCurrentUpload() {
+  const { upload } = await creation;
+  if (cancelRequested) return cancelCurrentUpload();
+  return uploadWithAxios(upload.id, file, onProgress, controller.signal);
+}
+```
+
+取消按钮绑定 `cancelCurrentUpload`，提交路径等待 `sendCurrentUpload`；界面根据返回的会话/任务状态更新。上传请求在取消期间被中止或返回冲突时，应等待正在进行的 DELETE 结果，避免同时显示失败和已取消。
+
+`GET /api/review-uploads/{upload_id}` 可在页面刷新后查询已持久化进度，但不支持断点续传。`validating`、`review_queued`、`failed` 和 `cancelled` 会话不能继续写入；未完成旧会话先取消再新建上传。`init_db()` 自动创建 `review_uploads` 表和索引，不改变活动会话；回填脚本或单独调用 `init_db()` 不会中断上传。只有 `main` lifespan 服务启动阶段调用 `recover_interrupted_uploads`，将遗留的 `created/uploading/validating` 会话置为 `failed/UPLOAD_INTERRUPTED`，并删除对应部分临时文件及已改名但尚未入队的正式孤立 ZIP。上传会话的 `review_queued` 和任务关联保留，但现有审核重启逻辑将遗留的 `queued/running` 任务置为 `failed/REVIEW_TASK_INTERRUPTED`，需重新提交，不承诺恢复执行。
+
+### Legacy multipart：新系统完整审核
 
 新系统至少需要一个负责人。`contacts_json` 必须是 JSON 字符串，而不是直接传数组。
 
@@ -139,7 +271,7 @@ async function submitNewReview(file: File, contacts: object[]) {
 }
 ```
 
-### 已有系统完整审核
+### Legacy multipart：已有系统完整审核
 
 ```ts
 async function submitFullReview(systemId: number, file: File) {
@@ -152,9 +284,9 @@ async function submitFullReview(systemId: number, file: File) {
 }
 ```
 
-### 复审
+### Legacy multipart：复审
 
-复审以服务端收到请求时的最新轮次为基准，只复审上一轮未通过项。即使用户界面已经读取过旧轮次，也不要把 `base_run_id` 放入请求体。
+仅 legacy multipart 复审以服务端收到请求时的最新轮次为基准，不传 `base_run_id`，只复审上一轮未通过项。新前端上传会话必须在 JSON 中提交该系统最新的 `base_run_id`，不能沿用下面的 legacy 示例。
 
 ```ts
 async function submitRecheck(systemId: number, file: File) {
@@ -399,7 +531,7 @@ await apiJson<Contact>(`/address-book/contacts/${contactId}`, {
 await fetch(`${API_PREFIX}/address-book/contacts/${contactId}`, { method: "DELETE" });
 ```
 
-负责人邮箱必须合法且不重复。保存新系统材料时，使用负责人对象的可编辑字段组装 `contacts_json`，不要将列表 `id` 或时间字段传给审核接口。
+负责人邮箱必须合法且不重复。新系统上传会话使用负责人对象的可编辑字段组装 JSON `contacts` 数组，不传列表 `id` 或时间字段；仅 legacy multipart 使用 `contacts_json` 字符串。
 
 ## 9. 报告、证据与文件下载
 
@@ -477,7 +609,7 @@ await apiJson(`/systems/${systemId}/force-pass`, { method: "POST" });
 | 页面或组件 | 首次加载 | 用户操作 | 操作后刷新 |
 |---|---|---|---|
 | 系统登记簿 | `GET /api/systems` | 修改名称：`PUT /api/systems/{id}/alias` | 系统列表、当前系统名称 |
-| 投递纳管材料 | `GET /api/address-book/contacts?enabled=true`、`GET /api/material-templates` | 新系统：`POST /api/review/full`；已有系统：`POST /api/systems/{id}/review/full`；复审：`POST /api/systems/{id}/recheck` | 任务详情、系统列表、进度 |
+| 投递纳管材料 | `GET /api/address-book/contacts?enabled=true`、`GET /api/material-templates`；复审读取系统最新轮次 ID | `POST /api/review-uploads`（JSON 含任务类型，复审含最新 `base_run_id`）→ `PUT /api/review-uploads/{uploadId}/content`（原始 ZIP）；查询/取消：`GET/DELETE /api/review-uploads/{uploadId}` | 等待内容 PUT 的 `202` 后读取任务详情；终态后刷新系统列表、进度 |
 | 审核任务 | `GET /api/review-tasks?active=true` | `GET /api/review-tasks/{taskId}` | 任务终态后跳转系统详情 |
 | 系统详情/审核报告 | `GET /api/systems/{id}/runs`、`GET /api/review-runs/{runId}` | 证据、报告 PDF/XLSX、人工确认通过 | 系统列表、审核历史、进度 |
 | 信息提取 | `GET /api/systems/{id}/extractions?run_id={runId}` | 资产摘要重试、提取 XLSX 下载 | 当前台账；摘要重试后轮询摘要状态 |
@@ -494,9 +626,19 @@ await apiJson(`/systems/${systemId}/force-pass`, { method: "POST" });
 
 ## 13. 联调检查清单
 
+当前页面上传交互：关闭弹窗或点击“后台上传”只收起窗口，上传继续进行，页面上方显示文件名、百分比和状态，可点击“查看上传”重新打开。只有“取消上传”按钮会请求取消会话。后台上传仅指页面仍打开时继续上传；刷新、关闭页面不能续传。
+
+刷新或复制标签页后，先查询保存的会话：已入队则恢复任务跟踪，未完成则保留记录并提示用户确认是否取消，不自动 DELETE。`sessionStorage` 在复制标签页或存在 opener 时可能被复制，因此不能把其中的 ID 当作旧页面已经停止上传的证据。取消失败、查询失败以及关联任务读取失败都保留记录并提供重试入口；只有确认取消、明确失败（连接断开仍可取消的会话除外）、会话不存在或成功恢复任务跟踪后清理记录。
+
+等待 429 重试时可立即取消等待；创建 POST 已发出时继续等待返回 ID 后取消。前端不写死文件大小上限，创建会话阶段即由后端检查 `file_size`，413 时尚未传输 ZIP 内容。会话查询、取消和任务查询请求设为 15 秒超时，ZIP 内容上传不设置固定超时。
+
 - 页面只使用 `/api` 相对路径，检查开发服务器代理和生产静态服务代理是否正常。
-- 上传使用 `FormData`，不手动设置 multipart `Content-Type`。
-- `202` 审核提交后持续读取任务，不能把 `202` 当成审核通过。
+- 新上传使用 JSON POST 创建会话，再 PUT 原始 ZIP（`Content-Type: application/zip`）；`FormData` 只用于 legacy multipart 兼容接口。
+- 复审 JSON 提供该系统最新 `base_run_id`；基准过期刷新后重建会话，legacy multipart 才由服务端取得基准。
+- 浏览器进度 100% 只表示已发送，等待 PUT 的 `202` 后持续读取任务；`warning` 不表示上传失败，`202` 不表示审核通过。
+- DELETE 确认 `cancelled` 后再 abort；创建 POST 未完成时等待会话 ID 后 DELETE；取消 `409` 时 GET 上传会话和关联任务，已入队不能显示取消成功。
+- 检查默认 2 个内容流、200 MiB ZIP、20 个排队任务，以及 ZIP 元数据的 5000 条目/100 MiB 单条目/500 MiB 总量限制和加密拒绝；入队前不做全量 CRC 校验。
+- 重启后未完成会话为 `UPLOAD_INTERRUPTED`，遗留排队/运行审核任务为 `REVIEW_TASK_INTERRUPTED`；查询失败原因后重新提交，不显示自动恢复执行。
 - 任务终态后使用 `review_run_id`，不要把 `run_no` 当成接口参数。
 - 读取台账时按 `headers` 动态映射列，正确处理可选的 `k8s` 和 OS 域。
 - 摘要和进度正文按换行显示，等待异步 AI 状态，不阻塞台账展示。

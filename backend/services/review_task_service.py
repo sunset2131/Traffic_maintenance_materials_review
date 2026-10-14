@@ -9,7 +9,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, defer
 
 from config import REVIEW_MAX_QUEUED_TASKS
-from db.models import ReviewRun, ReviewTask, System
+from db.models import ReviewRun, ReviewTask, ReviewUpload, System
 
 
 TASK_TYPES = {"new_full", "existing_full", "recheck"}
@@ -309,7 +309,7 @@ def ensure_system_has_no_active_task(db: Session, system_id: int | None) -> None
     _ensure_no_system_activity(db, system_id)
 
 
-def _ensure_no_system_activity(db: Session, system_id: int | None) -> None:
+def _ensure_no_system_activity(db: Session, system_id: int | None, *, exclude_upload_id: str | None = None) -> None:
     if system_id is None:
         return
     task_id = db.execute(
@@ -326,6 +326,15 @@ def _ensure_no_system_activity(db: Session, system_id: int | None) -> None:
             "该系统已有未完成的审核任务。",
             {"task_id": task_id},
         )
+    upload_query = select(ReviewUpload.id).where(
+        ReviewUpload.system_id == system_id,
+        ReviewUpload.status.in_(("created", "uploading", "validating")),
+    )
+    if exclude_upload_id is not None:
+        upload_query = upload_query.where(ReviewUpload.id != exclude_upload_id)
+    upload_id = db.scalar(upload_query.limit(1))
+    if upload_id is not None:
+        raise ReviewTaskError(409, "REVIEW_UPLOAD_ALREADY_ACTIVE", "该系统已有未完成的上传会话。", {"upload_id": upload_id})
 
 
 def _ensure_queue_capacity(db: Session) -> None:

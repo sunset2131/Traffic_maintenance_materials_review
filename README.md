@@ -19,7 +19,7 @@
 当前版本已经具备可用的完整业务链路：
 
 - 完整审核：上传 ZIP、识别系统与域、解析材料、执行双阶段 AI 审核并保存结果。
-- 后台任务：正式审核提交后立即返回任务 ID，由绑定数据库的单 API 协调器串行调度独立审核子进程；审核期间可以继续查看其他系统和历史报告。
+- 异步上传与后台任务：先创建上传会话，再传输原始 ZIP 并展示进度；完整接收、校验及入队后返回任务 ID，由绑定数据库的单 API 协调器串行调度独立审核子进程；上传和审核期间可以继续查看其他系统和历史报告。
 - 审核复查：只复审上一轮未通过项，再与上一轮已通过结果合并。
 - 审核证据检索：共用全文与章节／表格索引，按检查项逐步扩大检索范围，保留原文证据和位置。
 - 审核工作台：系统列表、别名管理、审核历史、报告详情、整改清单、原始 JSON 和 PDF 导出；原信息提取页面尚待前端移除。
@@ -190,7 +190,7 @@ PowerShell 执行策略不影响 npm 时，也可以使用 `npm run dev`。
 | 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL` | 双阶段审核使用的 OpenAI 兼容接口 |
 | 思考模式 | `AI_THINKING_TYPE`、`AI_REASONING_EFFORT` | GLM 深度思考开关与推理强度；默认 `enabled` + `low` |
 | 审核限制 | `AI_TIMEOUT`、`AI_TOTAL_TIMEOUT`、`AI_MAX_RETRIES`、`MAX_TEXT_LENGTH` | SDK 请求超时、单次 AI 请求整体响应时限（默认 600 秒）、提取/评分请求次数预算和输入长度限制 |
-| 审核任务 | `REVIEW_MAX_UPLOAD_BYTES`、`REVIEW_MAX_QUEUED_TASKS`、`REVIEW_ITEM_CONCURRENCY`、`DEBUG_REVIEW_ENDPOINTS_ENABLED` | 上传大小、排队上限、一次审核内检查项并发数（默认 3，最大 8）和同步调试接口开关 |
+| 审核任务 | `REVIEW_MAX_UPLOAD_BYTES`、`REVIEW_MAX_QUEUED_TASKS`、`REVIEW_ITEM_CONCURRENCY`、`DEBUG_REVIEW_ENDPOINTS_ENABLED` | ZIP 上传默认 200 MiB、排队上限默认 20、一次审核内检查项并发数（默认 3，最大 8）和同步调试接口开关 |
 | 执行时限 | `REVIEW_TASK_TIMEOUT`、`REVIEW_FILE_TIMEOUT` | 正式审核整体默认 3600 秒，单个材料解析默认 300 秒 |
 | 请求并发 | `API_UPLOAD_CONCURRENCY`、`API_HEAVY_CONCURRENCY` | 上传接收与重请求各默认 2；槽满返回 429 和 `Retry-After: 5` |
 | 审核材料分类 | `MATERIAL_CLASSIFICATION_ENABLED`、`MATERIAL_CLASSIFICATION_CONCURRENCY`、`MATERIAL_CLASSIFICATION_CHUNK_SIZE`、`MATERIAL_CLASSIFICATION_MAX_CHUNKS` | 控制审核证据索引的 AI 分类及批次限制，不生成实体列表 |
@@ -232,6 +232,16 @@ SMTP_USE_SSL=true
 | 审核结果邮件 | Python `smtplib`、MIME 邮件 |
 
 ## 核心流程
+
+### 异步上传与自动入队
+
+前后端已接入上传会话接口，页面展示上传进度，支持收起弹窗继续上传与显式取消。刷新或复制标签页后先查询保存的会话，未完成会话由用户确认取消，已入队则恢复审核任务跟踪；后台上传需要页面保持打开，不支持刷新后的断点续传。原有 multipart 提交接口保留用于兼容旧调用方。以下为接口接入方式。
+
+新前端先调用 `POST /api/review-uploads`，提交 `task_type`、文件名和字节数；新系统提交 `contacts` 数组，已有系统提交 `system_id`，复审还必须提交该系统最新轮次的 `base_run_id`。收到 `201` 和 `upload.id` 后，用 `PUT /api/review-uploads/{upload_id}/content` 发送原始 ZIP，`Content-Type: application/zip`，不使用 `FormData`。Axios/XHR 的进度回调达到 100% 只表示浏览器已发送文件，仍需等待服务端校验、原子归档和入队后的 `202`，再轮询 `GET /api/review-tasks/{task_id}`。上传阶段可用 `GET /api/review-uploads/{upload_id}` 查询状态；不支持断点续传。
+
+取消时先发送 `DELETE /api/review-uploads/{upload_id}`，服务器确认 `cancelled` 后再中止上传控制器。可取消 `created`、`uploading`、`validating`，以及错误码为 `UPLOAD_CLIENT_DISCONNECTED` 的 `failed` 会话；重复取消幂等。创建会话的 POST 尚未返回时，记录取消意图，等待会话 ID 后直接 DELETE，不开始 PUT。已入队返回 `409`，应 GET 上传会话，再用 `review_task_id` GET 审核任务并恢复轮询，不能显示为取消成功。任务已保存后审核管理器不可用或唤醒失败，PUT 仍返回 `202` 和 `warning`，继续查询任务，不要求重新上传。
+
+内容流默认最多同时接收 2 个，ZIP 上传上限默认 200 MiB，审核排队上限默认 20。入队前按 ZIP 元数据检查最多 5000 个条目、单个条目声明解压大小不超过 100 MiB、总声明解压大小不超过 500 MiB，并拒绝越界路径和加密条目；此阶段不进行全量解压或 CRC 校验，完整材料处理由审核 worker 执行。旧三个 multipart 提交接口作为 legacy 兼容入口保留，详见 [后端接口清单](docs/backend-api-inventory.md) 和 [前端接口调用指南](docs/frontend-api-guide.md)。
 
 ### 完整审核
 
@@ -350,9 +360,13 @@ AI-1/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/api/review/full` | 上传新系统材料，创建后台完整审核任务并返回 `202` |
-| `POST` | `/api/systems/{system_id}/review/full` | 为已有系统创建后台完整审核任务 |
-| `POST` | `/api/systems/{system_id}/recheck` | 创建未通过项复审任务；最新轮次已通过时不创建任务 |
+| `POST` | `/api/review-uploads` | 创建异步 ZIP 上传会话，返回随机 `upload_id` |
+| `PUT` | `/api/review-uploads/{upload_id}/content` | 以原始二进制流上传 ZIP，完成后自动创建审核任务并返回 `202` |
+| `GET` | `/api/review-uploads/{upload_id}` | 查询上传字节数、百分比、阶段和错误 |
+| `DELETE` | `/api/review-uploads/{upload_id}` | 取消 `created/uploading/validating` 或因客户端断开失败的会话；已入队返回 `409` |
+| `POST` | `/api/review/full` | legacy multipart：新系统完整审核，返回 `202` |
+| `POST` | `/api/systems/{system_id}/review/full` | legacy multipart：已有系统完整审核 |
+| `POST` | `/api/systems/{system_id}/recheck` | legacy multipart：服务端取得最新复审基准；已通过时不创建任务 |
 | `POST` | `/api/systems/{system_id}/force-pass` | 基于最新未通过轮次人工确认通过，并按配置发送负责人邮件 |
 | `GET` | `/api/review-tasks/{task_id}` | 查询单个审核任务状态 |
 | `GET` | `/api/review-tasks?active=true` | 查询排队中和审核中的任务 |
@@ -373,10 +387,12 @@ AI-1/
 
 默认数据库为 `data/ai_review.db`，主要保存以下数据：
 
-- 系统、系统别名、审核轮次、审核单项、负责人和审核通知记录；历史信息提取数据不迁移删除。
+- 系统、系统别名、上传会话、审核任务、审核轮次、审核单项、负责人和审核通知记录；历史信息提取数据不迁移删除。
 - 已有的系统信息档案、交维邮件、附件引用和发送审计历史（保留，不再由应用访问）。
 
 SQLite 已启用 WAL。即使交维邮件功能已关闭，已有数据库和附件仍会保留；请继续备份数据库及既有 `data/handover_attachments` 目录。运行中应使用 SQLite Online Backup，或停服并完成 checkpoint 后再复制，不能只复制正在写入的 `.db` 主文件。
+
+异步上传沿用现有依赖，无需新增 Python 或前端依赖。`init_db()` 自动创建 `review_uploads` 表和索引，不改变活动上传状态；回填脚本或单独调用 `init_db()` 不会中断正在上传的会话。中断恢复仅在 `main` 的 lifespan 服务启动阶段调用 `recover_interrupted_uploads`：将遗留的 `created/uploading/validating` 会话标记为 `failed/UPLOAD_INTERRUPTED`，删除这些会话的部分临时文件及已改名但尚未入队的正式孤立 ZIP；启动时另清理超过一天的临时上传文件。`review_queued` 上传会话保留任务关联，但现有审核任务重启逻辑会将遗留的 `queued/running` 任务标记为 `failed/REVIEW_TASK_INTERRUPTED`，需重新提交，不承诺恢复执行。部署时保留生产 `.env`、`data/`、`uploads/` 和 `outputs/`。
 
 多人访问时，数据库读写接口通过同步路由或工作线程执行，报告/清单导出和源文件预览使用独立重请求线程池。正式审核在独立进程中执行，材料解析和 AI 请求也使用受控子进程；Windows 通过 pywin32 Job Object 管理本次进程树，Mutex 防止同库重复启动协调器。审核任务仍逐个运行，并未增加并行审核数量。SQLite 连接设置 `busy_timeout=5000`，WAL 不代表可以部署多个 API 协调器。
 

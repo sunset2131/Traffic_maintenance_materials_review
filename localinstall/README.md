@@ -32,6 +32,8 @@ localinstall\export-dependencies.bat
 
 安装脚本无论成功还是失败都会停留在窗口中，并在 `localinstall/install-offline.log` 写入最终结果。
 
+异步上传接口沿用现有 FastAPI/AnyIO 和 SQLAlchemy，无需新增离线依赖。前端已接入上传进度、收起弹窗继续上传、取消与会话恢复提示。增量升级时停止服务，更新 `backend`、前端代码和接口文档，重新构建前端或替换完整的 `frontend/dist` 构建产物，再通过 `project.bat` 启动；后端自动创建 `review_uploads` 表。保留服务器 `.env`、`data` 和 `uploads`，不需要替换生产数据库。默认同时接收 2 个文件，每个 ZIP 最多 200 MiB，上传完成自动排队审核；详见 `docs/frontend-api-guide.md` 的异步上传调用示例。
+
 ## 内网放通
 
 OS 审核和清单提取沿用已包含的 openpyxl 等依赖，无需重新导出便携运行时。增量升级时停止服务，更新 `backend` 和 `resources/material-templates/统一运维纳管文档_OS操作系统_V1.zip`，再使用 `project.bat` 启动。旧数据库会自动扩展清单类型约束并保留历史快照，无需用开发机数据库覆盖服务器数据库；更新前保留服务器数据库备份。前端自行适配 `domain=OS`、`workbooks.devices` 和 `workbooks.accounts`。

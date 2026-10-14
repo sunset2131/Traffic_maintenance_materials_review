@@ -1,0 +1,422 @@
+import asyncio
+import io
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import zipfile
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import httpx
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from db.models import Base, ReviewRun, ReviewTask, ReviewUpload, System
+import review_task_router as router_module
+import services.review_upload_service as upload_service
+import services.request_runtime as request_runtime
+
+
+class ReviewUploadTest(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        root = Path(self.temp_dir.name)
+        self.upload_dir = root / "uploads"
+        self.upload_dir.mkdir()
+        self.engine = create_engine(
+            f"sqlite:///{(root / 'uploads.db').as_posix()}",
+            connect_args={"check_same_thread": False},
+        )
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(self.engine)
+
+        class Manager:
+            accepting = True
+
+            def wake(self):
+                return None
+
+        self.app = FastAPI()
+        self.app.state.review_task_manager = Manager()
+        self.app.include_router(router_module.router, prefix="/api")
+        self.patches = [
+            patch.object(router_module, "SessionLocal", self.Session),
+            patch.object(router_module, "UPLOAD_DIR", self.upload_dir),
+            patch.object(upload_service, "UPLOAD_DIR", self.upload_dir),
+        ]
+        for active_patch in self.patches:
+            active_patch.start()
+        self.client = TestClient(self.app)
+
+    def tearDown(self):
+        self.client.close()
+        for active_patch in reversed(self.patches):
+            active_patch.stop()
+        self.engine.dispose()
+        self.temp_dir.cleanup()
+
+    def test_streamed_zip_upload_creates_task_and_reports_progress(self):
+        content = self._zip_bytes()
+        created = self.client.post(
+            "/api/review-uploads",
+            json={
+                "task_type": "new_full",
+                "file_name": "材料.zip",
+                "file_size": len(content),
+                "contacts": [{"name": "负责人", "email": "owner@example.com"}],
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        upload_id = created.json()["upload"]["id"]
+        self.assertEqual(created.json()["upload"]["status"], "created")
+
+        completed = self.client.put(
+            f"/api/review-uploads/{upload_id}/content",
+            content=content,
+            headers={"Content-Type": "application/zip", "Content-Length": str(len(content))},
+        )
+        self.assertEqual(completed.status_code, 202)
+        self.assertEqual(completed.json()["upload"]["status"], "review_queued")
+        task_id = completed.json()["task"]["id"]
+        with self.Session() as db:
+            task = db.get(ReviewTask, task_id)
+            self.assertEqual(json.loads(task.request_payload_json)["contacts"][0]["email"], "owner@example.com")
+            upload = db.get(ReviewUpload, upload_id)
+            self.assertEqual(upload.review_task_id, task_id)
+            self.assertEqual(upload.received_bytes, len(content))
+        progress = self.client.get(f"/api/review-uploads/{upload_id}")
+        self.assertEqual(progress.status_code, 200)
+        self.assertEqual(progress.json()["upload"]["progress"], 100)
+
+        duplicate = self.client.put(
+            f"/api/review-uploads/{upload_id}/content",
+            content=content,
+            headers={"Content-Type": "application/zip"},
+        )
+        self.assertEqual(duplicate.status_code, 409)
+
+    def test_cancel_upload_is_idempotent_and_removes_session_file(self):
+        content = self._zip_bytes()
+        created = self.client.post(
+            "/api/review-uploads",
+            json={
+                "task_type": "new_full",
+                "file_name": "cancel.zip",
+                "file_size": len(content),
+                "contacts": [{"email": "owner@example.com"}],
+            },
+        )
+        upload_id = created.json()["upload"]["id"]
+        with self.Session() as db:
+            upload = db.get(ReviewUpload, upload_id)
+            temp_path = self.upload_dir / upload.temp_file_path
+        temp_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path.write_bytes(b"partial content")
+        cancelled = self.client.delete(f"/api/review-uploads/{upload_id}")
+        self.assertEqual(cancelled.status_code, 200)
+        self.assertEqual(cancelled.json()["upload"]["status"], "cancelled")
+        self.assertFalse(temp_path.exists())
+        repeated = self.client.delete(f"/api/review-uploads/{upload_id}")
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(repeated.json()["upload"]["status"], "cancelled")
+
+    def test_manager_wakeup_failure_keeps_queued_task(self):
+        class UnavailableManager:
+            accepting = True
+
+            def wake(self):
+                raise RuntimeError("manager stopped")
+
+        self.app.state.review_task_manager = UnavailableManager()
+        content = self._zip_bytes()
+        created = self.client.post(
+            "/api/review-uploads",
+            json={
+                "task_type": "new_full",
+                "file_name": "wake-failure.zip",
+                "file_size": len(content),
+                "contacts": [{"email": "owner@example.com"}],
+            },
+        )
+        upload_id = created.json()["upload"]["id"]
+        completed = self.client.put(f"/api/review-uploads/{upload_id}/content", content=content)
+        self.assertEqual(completed.status_code, 202)
+        self.assertEqual(completed.json()["upload"]["status"], "review_queued")
+        self.assertEqual(completed.json()["task"]["status"], "queued")
+        self.assertEqual(completed.json()["warning"]["code"], "REVIEW_TASK_MANAGER_WAKE_FAILED")
+
+    def test_recheck_rejects_stale_base_run(self):
+        system = System(
+            system_key="recheck-system",
+            system_name="复审系统",
+            normalized_name="复审系统",
+            domain="S",
+        )
+        first_run = self._add_system_run(system, 1)
+        latest_run = self._add_system_run(system, 2)
+        with self.Session() as db:
+            system.latest_run_id = latest_run.id
+            db.merge(system)
+            db.commit()
+
+        response = self.client.post(
+            "/api/review-uploads",
+            json={
+                "task_type": "recheck",
+                "system_id": system.id,
+                "base_run_id": first_run.id,
+                "file_name": "stale.zip",
+                "file_size": 10,
+                "contacts": [],
+            },
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["code"], "REVIEW_RECHECK_BASIS_STALE")
+
+    def test_invalid_archive_and_short_upload_fail_without_task(self):
+        for content, declared_size, error_code in (
+            (b"not a zip", 9, "REVIEW_UPLOAD_ARCHIVE_INVALID"),
+            (self._zip_bytes(), len(self._zip_bytes()) + 10, "REVIEW_UPLOAD_SIZE_MISMATCH"),
+        ):
+            with self.subTest(error_code=error_code):
+                upload_id = self._create_session(declared_size)
+                response = self.client.put(f"/api/review-uploads/{upload_id}/content", content=content)
+                self.assertEqual(response.status_code, 400)
+                upload = self.client.get(f"/api/review-uploads/{upload_id}").json()["upload"]
+                self.assertEqual(upload["status"], "failed")
+                self.assertEqual(upload["error_code"], error_code)
+                self.assertIsNone(upload["review_task_id"])
+                self.assertFalse((self.upload_dir / "review-tasks" / ".tmp" / f"{upload_id}.upload").exists())
+
+    def test_queue_full_has_retry_header(self):
+        with patch.object(upload_service, "REVIEW_MAX_QUEUED_TASKS", 0):
+            response = self.client.post("/api/review-uploads", json=self._session_payload(10))
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers["Retry-After"], "30")
+
+    def test_malformed_identity_returns_client_error(self):
+        for field, value in (("task_type", []), ("system_id", {}), ("file_size", True)):
+            payload = self._session_payload(10)
+            payload[field] = value
+            response = self.client.post("/api/review-uploads", json=payload)
+            self.assertEqual(response.status_code, 400)
+
+    def test_only_one_receiver_can_claim_session(self):
+        upload_id = self._create_session(10)
+
+        def claim():
+            with self.Session() as db:
+                try:
+                    return upload_service.begin_upload(db, upload_id).status
+                except upload_service.ReviewUploadError as error:
+                    return error.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda unused: claim(), range(2)))
+        self.assertCountEqual(results, ["uploading", 409])
+
+    def test_queries_and_cancellation_work_during_stream(self):
+        content = self._zip_bytes()
+        upload_id = self._create_session(len(content))
+
+        async def scenario():
+            first_chunk_sent = asyncio.Event()
+            continue_upload = asyncio.Event()
+
+            async def stream():
+                yield content[:20]
+                first_chunk_sent.set()
+                await continue_upload.wait()
+                yield content[20:]
+
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
+                receiving = asyncio.create_task(client.put(f"/api/review-uploads/{upload_id}/content", content=stream()))
+                await asyncio.wait_for(first_chunk_sent.wait(), timeout=3)
+                try:
+                    progress = await asyncio.wait_for(client.get(f"/api/review-uploads/{upload_id}"), timeout=2)
+                    self.assertEqual(progress.json()["upload"]["status"], "uploading")
+                    tasks = await asyncio.wait_for(client.get("/api/review-tasks?active=true"), timeout=2)
+                    self.assertEqual(tasks.status_code, 200)
+                    cancelled = await client.delete(f"/api/review-uploads/{upload_id}")
+                    self.assertEqual(cancelled.json()["upload"]["status"], "cancelled")
+                finally:
+                    continue_upload.set()
+                response = await receiving
+                self.assertEqual(response.status_code, 409)
+                final = await client.get(f"/api/review-uploads/{upload_id}")
+                self.assertEqual(final.json()["upload"]["status"], "cancelled")
+                self.assertIsNone(final.json()["upload"]["review_task_id"])
+
+        asyncio.run(scenario())
+        self.assertFalse((self.upload_dir / "review-tasks" / ".tmp" / f"{upload_id}.upload").exists())
+
+    def test_cancel_validating_and_disconnected_upload(self):
+        for status in ("validating", "failed"):
+            upload_id = self._create_session(10)
+            with self.Session() as db:
+                upload = db.get(ReviewUpload, upload_id)
+                upload.status = status
+                upload.error_code = "UPLOAD_CLIENT_DISCONNECTED" if status == "failed" else None
+                db.commit()
+            response = self.client.delete(f"/api/review-uploads/{upload_id}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["upload"]["status"], "cancelled")
+            self.assertIsNone(response.json()["upload"]["error_code"])
+
+    def test_queued_upload_cannot_be_cancelled(self):
+        content = self._zip_bytes()
+        upload_id = self._create_session(len(content))
+        completed = self.client.put(f"/api/review-uploads/{upload_id}/content", content=content)
+        response = self.client.delete(f"/api/review-uploads/{upload_id}")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["context"]["review_task_id"], completed.json()["task"]["id"])
+
+    def test_concurrent_creation_for_system_and_legacy_conflict(self):
+        system = System(system_key="upload-system", system_name="测试", normalized_name="测试", domain="S")
+        run = self._add_system_run(system, 1)
+        payload = {"task_type": "existing_full", "system_id": system.id, "file_name": "test.zip", "file_size": 10}
+
+        def create(unused):
+            return self.client.post("/api/review-uploads", json=payload).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(create, range(2)))
+        self.assertCountEqual(results, [201, 409])
+        response = self.client.post(f"/api/systems/{run.system_id}/review/full", files={"file": ("legacy.zip", self._zip_bytes())})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["code"], "REVIEW_UPLOAD_ALREADY_ACTIVE")
+
+    def test_startup_recovery_cleans_incomplete_upload_without_affecting_cancelled(self):
+        upload_id = self._create_session(10)
+        cancelled_id = self._create_session(10)
+        self.client.delete(f"/api/review-uploads/{cancelled_id}")
+        with self.Session() as db:
+            upload = db.get(ReviewUpload, upload_id)
+            path = self.upload_dir / upload.temp_file_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"partial")
+        self.assertEqual(upload_service.recover_interrupted_uploads(self.Session), 1)
+        self.assertEqual(upload_service.recover_interrupted_uploads(self.Session), 0)
+        self.assertFalse(path.exists())
+        state = self.client.get(f"/api/review-uploads/{upload_id}").json()["upload"]
+        self.assertEqual(state["error_code"], "UPLOAD_INTERRUPTED")
+        self.assertEqual(self.client.get(f"/api/review-uploads/{cancelled_id}").json()["upload"]["status"], "cancelled")
+
+    def test_slow_disk_write_does_not_block_queries(self):
+        content = self._zip_bytes()
+        upload_id = self._create_session(len(content))
+        write_entered = threading.Event()
+        release_write = threading.Event()
+        original_write = router_module.anyio.AsyncFile.write
+
+        async def slow_write(output, data):
+            def wait_for_disk():
+                write_entered.set()
+                if not release_write.wait(5):
+                    raise TimeoutError("query did not complete while writing")
+
+            await router_module.anyio.to_thread.run_sync(wait_for_disk)
+            return await original_write(output, data)
+
+        async def scenario():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
+                receiving = asyncio.create_task(client.put(f"/api/review-uploads/{upload_id}/content", content=content))
+                try:
+                    entered = await asyncio.to_thread(write_entered.wait, 3)
+                    self.assertTrue(entered)
+                    response = await asyncio.wait_for(client.get("/api/review-tasks?active=true"), timeout=1)
+                    self.assertEqual(response.status_code, 200)
+                finally:
+                    release_write.set()
+                self.assertEqual((await receiving).status_code, 202)
+
+        with patch.object(router_module.anyio.AsyncFile, "write", slow_write):
+            asyncio.run(scenario())
+
+    def test_raw_upload_admission_does_not_limit_queries(self):
+        content = self._zip_bytes()
+        first_id = self._create_session(len(content))
+        second_id = self._create_session(len(content))
+        app = FastAPI()
+        app.state.review_task_manager = self.app.state.review_task_manager
+        app.include_router(router_module.router, prefix="/api")
+        app.add_middleware(request_runtime.RequestRuntimeMiddleware)
+
+        async def scenario():
+            entered = asyncio.Event()
+            release = asyncio.Event()
+
+            async def slow_stream():
+                yield content[:20]
+                entered.set()
+                await release.wait()
+                yield content[20:]
+
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                receiving = asyncio.create_task(client.put(f"/api/review-uploads/{first_id}/content", content=slow_stream()))
+                await asyncio.wait_for(entered.wait(), timeout=3)
+                try:
+                    rejected = await client.put(f"/api/review-uploads/{second_id}/content", content=content)
+                    self.assertEqual(rejected.status_code, 429)
+                    self.assertEqual(rejected.headers["Retry-After"], "5")
+                    queried = await client.get(f"/api/review-uploads/{second_id}")
+                    self.assertEqual(queried.json()["upload"]["status"], "created")
+                finally:
+                    release.set()
+                self.assertEqual((await receiving).status_code, 202)
+                self.assertEqual((await client.put(f"/api/review-uploads/{second_id}/content", content=content)).status_code, 202)
+
+        with patch.object(request_runtime, "API_UPLOAD_CONCURRENCY", 1):
+            asyncio.run(scenario())
+
+    def _create_session(self, file_size):
+        response = self.client.post("/api/review-uploads", json=self._session_payload(file_size))
+        self.assertEqual(response.status_code, 201)
+        return response.json()["upload"]["id"]
+
+    @staticmethod
+    def _session_payload(file_size):
+        return {"task_type": "new_full", "file_name": "test.zip", "file_size": file_size, "contacts": [{"email": "owner@example.com"}]}
+
+    def _add_system_run(self, system, run_no):
+        with self.Session() as db:
+            if system.id is None:
+                db.add(system)
+                db.flush()
+            else:
+                db.add(system)
+            run = ReviewRun(
+                system_id=system.id,
+                run_no=run_no,
+                review_type="full",
+                status="failed",
+                result_message="测试",
+                domain=system.domain,
+                system_name=system.system_name,
+                merged_report_json="{}",
+                raw_report_json="{}",
+            )
+            db.add(run)
+            db.flush()
+            db.commit()
+            db.refresh(run)
+            db.refresh(system)
+            return run
+
+    @staticmethod
+    def _zip_bytes() -> bytes:
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr("材料/说明.txt", "测试材料")
+        return stream.getvalue()
+
+
+if __name__ == "__main__":
+    unittest.main()

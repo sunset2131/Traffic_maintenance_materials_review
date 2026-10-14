@@ -32,6 +32,14 @@
         @notify="showToast"
       />
 
+      <div v-if="reviewSubmitting && !uploadOpen" class="mx-4 mt-3 flex items-center justify-between gap-3 rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 lg:mx-7" role="status">
+        <div class="min-w-0">
+          <p class="truncate text-sm font-semibold text-blue-900">{{ uploadFileName }} · {{ uploadProgress }}%</p>
+          <p class="truncate text-xs text-blue-800/80">{{ uploadError || uploadStatus }}</p>
+        </div>
+        <button type="button" class="btn h-8 shrink-0 px-3 text-xs" @click="uploadOpen = true">查看上传</button>
+      </div>
+
       <main class="min-h-0 flex-1 overflow-y-auto">
         <div class="mx-auto w-full max-w-[1600px] px-4 py-5 lg:px-7">
         <Transition :name="transitionName" mode="out-in">
@@ -234,10 +242,16 @@
     <UploadModal
       v-model="uploadOpen"
       :mode="uploadMode"
-      :system="selectedSystem"
+      :system="uploadSystem || selectedSystem"
       :loading="reviewSubmitting"
       :error-message="uploadError"
+      :progress="uploadProgress"
+      :uploaded-bytes="uploadedBytes"
+      :upload-status="uploadStatus"
+      :upload-file-name="uploadFileName"
+      :upload-file-size="uploadFileSize"
       @submit-file="handleUpload"
+      @cancel-upload="cancelUpload"
     />
 
     <EvidenceDrawer
@@ -317,9 +331,11 @@ import { useSystems } from './composables/useSystems'
 import { useReviewTasks } from './composables/useReviewTasks'
 import {
   downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
-  recheckSystem, reviewExistingSystemFull, uploadFullReview,
+  createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload,
+  fetchReviewTask,
 } from './api'
-import { readBlobError, readError, toneClass } from './lib/format'
+import { readBlobError, readError, readErrorInfo, toneClass } from './lib/format'
+import { rememberUploadSession, readUploadSession, forgetUploadSession } from './lib/uploadSession'
 
 const {
   systems, runs, report, systemId, runId,
@@ -352,6 +368,14 @@ const uploadOpen = ref(false)
 const uploadMode = ref('new')
 const uploadError = ref('')
 const reviewSubmitting = ref(false)
+const uploadProgress = ref(0)
+const uploadedBytes = ref(0)
+const uploadStatus = ref('')
+const uploadFileName = ref('')
+const uploadFileSize = ref(0)
+const uploadSystem = ref(null)
+// 一次上传会话的运行态；同一时刻只有一次上传，重试复用同一个对象。
+let uploadAttempt = null
 const forcePassConfirming = ref(false)
 const forcePassSubmitting = ref(false)
 const forcePassError = ref('')
@@ -452,6 +476,7 @@ function openFields(item) {
 async function refreshAll() {
   await Promise.all([loadSystems(), refreshTaskLists()])
   if (systemId.value && activeNav.value === 'system') await loadContactsTab()
+  await recoverUploadSession()
 }
 
 async function refreshTaskLists() {
@@ -487,33 +512,407 @@ async function saveContactsHandler(contacts) {
 }
 
 function openUpload(mode) {
+  // 上传进行中再次点投递：只把弹窗弹回来展示进度，不重置状态。
+  if (reviewSubmitting.value) {
+    uploadOpen.value = true
+    return
+  }
   uploadMode.value = mode
   uploadError.value = ''
-  reviewSubmitting.value = false
+  uploadProgress.value = 0
+  uploadedBytes.value = 0
+  uploadStatus.value = ''
+  uploadSystem.value = mode === 'new' ? null : selectedSystem.value
+  uploadFileName.value = ''
+  uploadFileSize.value = 0
   uploadOpen.value = true
 }
 
-async function handleUpload({ file, mode, contacts }) {
-  uploadError.value = ''
-  reviewSubmitting.value = true
-  try {
-    let response
-    if (mode === 'recheck') response = await recheckSystem(systemId.value, file)
-    else if (mode === 'full') response = await reviewExistingSystemFull(systemId.value, file)
-    else response = await uploadFullReview(file, contacts || [])
+// 上传会话的生命周期状态：这些状态下服务端还没有审核任务，可以被取消。
+const ACTIVE_UPLOAD_STATUSES = ['created', 'uploading', 'validating']
+// 服务端在“还没开始接收/还没入队”阶段拒绝的两种繁忙：可按 Retry-After 自动重试一次。
+const ADMISSION_CODES = new Set(['UPLOAD_BUSY', 'REVIEW_QUEUE_FULL'])
 
-    if (response.status === 'passed' && response.message && !response.task) {
-      uploadError.value = response.message
+function isAdmissionError(info) {
+  return info.status === 429 && ADMISSION_CODES.has(info.code)
+}
+
+// 取消期间的等待与重试用它跳出流程，避免被当成上传失败。
+function cancelledError() {
+  const error = new Error('上传已取消')
+  error.cancelled = true
+  return error
+}
+
+function isCancelledError(error) {
+  return Boolean(error?.cancelled)
+}
+
+// 可被取消打断的等待：AbortController 一旦中止立即返回，不等满整个 Retry-After。
+function waitFor(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve()
       return
     }
-    if (!response.task?.id) throw new Error('服务端未返回审核任务。')
-    await registerReviewTask(response.task)
-    uploadOpen.value = false
-  } catch (error) {
-    uploadError.value = readError(error, '提交失败，请稍后重试。')
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener('abort', done, { once: true })
+  })
+}
+
+function assertNotCancelled(attempt) {
+  if (attempt.cancelRequested || attempt.cancelled || attempt.controller.signal.aborted) {
+    throw cancelledError()
+  }
+}
+
+// 429 按服务端给的 Retry-After 等待后重试一次；等待期间用户取消要立刻停。
+async function waitBeforeRetry(attempt, info) {
+  const seconds = info.retryAfter || 5
+  const reason = info.code === 'REVIEW_QUEUE_FULL' ? '审核队列已满' : '上传接收繁忙'
+  uploadStatus.value = `${reason}，${seconds} 秒后自动重试…`
+  attempt.retryController = new AbortController()
+  try {
+    assertNotCancelled(attempt)
+    await waitFor(seconds * 1000, attempt.retryController.signal)
   } finally {
+    attempt.retryController = null
+  }
+  assertNotCancelled(attempt)
+}
+
+// 复审基准过期说明该系统已经有更新的一轮：刷新轮次并选中最新一轮，
+// 让下一次提交带上正确的 base_run_id（同时更新页面上的轮次条）。
+async function refreshRecheckBasis(id) {
+  await loadRuns(id, true)
+  return selectedRun.value?.id ?? null
+}
+
+// 内容 PUT 的 429 重发前先确认会话还能写。
+// UPLOAD_BUSY 由请求准入中间件拒绝，会话仍是 created，可以重发；
+// 入队阶段才发现的队列已满会把会话标记为 failed，重发等于白传一次整包，只能让用户稍后手动重试。
+async function canResendContent(uploadId) {
+  try {
+    const { upload } = await fetchReviewUpload(uploadId)
+    return upload.status === 'created'
+  } catch (_error) {
+    return false
+  }
+}
+
+async function handleUpload({ file, mode, contacts }) {
+  if (reviewSubmitting.value) return
+  if (readUploadSession()?.id) {
+    await recoverUploadSession()
+    if (readUploadSession()?.id) {
+      uploadError.value = '上次上传状态尚未确认，请先查看提示并处理上次上传。'
+      return
+    }
+  }
+  const targetSystemId = mode === 'new' ? null : systemId.value
+  if (mode !== 'new' && !targetSystemId) {
+    uploadError.value = '请先选择要提交的系统。'
+    return
+  }
+  uploadError.value = ''
+  reviewSubmitting.value = true
+  uploadProgress.value = 0
+  uploadedBytes.value = 0
+  uploadStatus.value = '正在创建上传会话…'
+  uploadFileName.value = file.name
+  uploadFileSize.value = file.size
+  const attempt = { controller: new AbortController(), id: '', systemId: targetSystemId, cancelRequested: false, cancelled: false, cancelling: null, retryController: null, running: true, awaitingCancellation: false, queued: false }
+  uploadAttempt = attempt
+  try {
+    await runUpload(attempt, { file, mode, contacts, systemId: targetSystemId })
+  } catch (error) {
+    if (isCancelledError(error)) return
+    // 取消期间内容请求必然报错，先等取消结果，只有确认取消成功才不显示上传失败。
+    if (attempt.cancelling) await attempt.cancelling
+    if (attempt.cancelled || attempt.queued) return
+    await reportUploadFailure(attempt, error)
+    if (uploadError.value && !uploadOpen.value) {
+      showToast({
+        title: '上传失败或状态未确认',
+        message: uploadError.value,
+        tone: 'bad',
+        icon: CircleX,
+        action: { label: '查看上传', handler: () => { toast.value = null; uploadOpen.value = true } },
+      })
+    }
+  } finally {
+    if (attempt.cancelling) await attempt.cancelling
+    attempt.running = false
+    if (uploadAttempt === attempt && !attempt.awaitingCancellation) {
+      uploadAttempt = null
+      reviewSubmitting.value = false
+    }
+  }
+}
+
+// 创建会话 → 上传内容 → 自动入队。整个过程复用同一个 attempt，
+// 否则前一次请求的 finally 会把新一次的状态提前清掉。
+async function runUpload(attempt, { file, mode, contacts, systemId: targetSystemId }) {
+  const taskType = mode === 'recheck' ? 'recheck' : mode === 'full' ? 'existing_full' : 'new_full'
+  const payload = { task_type: taskType, system_id: targetSystemId, file_name: file.name, file_size: file.size }
+  let baseRunId = mode === 'recheck' ? (selectedRun.value?.id ?? null) : null
+  let basisRebuilds = mode === 'recheck' ? 1 : 0
+  let retriesLeft = 1
+
+  let session = null
+  while (!session) {
+    assertNotCancelled(attempt)
+    try {
+      session = await createReviewUpload({
+        ...payload,
+        base_run_id: baseRunId,
+        contacts: mode === 'new' ? (contacts || []) : [],
+      })
+    } catch (error) {
+      const info = readErrorInfo(error)
+      if (info.code === 'REVIEW_RECHECK_BASIS_STALE' && basisRebuilds > 0) {
+        basisRebuilds -= 1
+        uploadStatus.value = '复审基准已更新，正在用最新轮次重试…'
+        baseRunId = await refreshRecheckBasis(targetSystemId)
+        if (!baseRunId) throw error
+        continue
+      }
+      if (retriesLeft > 0 && isAdmissionError(info)) {
+        retriesLeft -= 1
+        await waitBeforeRetry(attempt, info)
+        continue
+      }
+      throw error
+    }
+  }
+
+  attempt.id = session.upload?.id || ''
+  if (!attempt.id) throw new Error('服务端未返回上传会话。')
+  rememberUploadSession({
+    id: attempt.id,
+    mode,
+    systemId: targetSystemId,
+    systemName: mode === 'new' ? '' : (selectedSystem.value?.display_name || selectedSystem.value?.system_name || ''),
+    fileName: file.name,
+    fileSize: file.size,
+  })
+  if (attempt.cancelRequested) {
+    await cancelUpload()
+    attempt.awaitingCancellation = !attempt.cancelled && !attempt.queued
+    if (attempt.awaitingCancellation) uploadStatus.value = '取消未确认，请重试取消上传。'
+    return
+  }
+
+  uploadStatus.value = '正在上传材料…'
+  const response = await putUploadContent(attempt, file)
+  if (attempt.cancelling) await attempt.cancelling
+  if (attempt.cancelled || attempt.queued) return
+  if (!response.task?.id) throw new Error('服务端未返回审核任务。')
+  uploadStatus.value = '上传完成，审核已排队。'
+  await registerReviewTask(response.task)
+  attempt.queued = true
+  forgetUploadSession(attempt.id)
+  uploadOpen.value = false
+  showUploadQueuedToast(response.warning)
+}
+
+async function putUploadContent(attempt, file) {
+  let retriesLeft = 1
+  for (;;) {
+    assertNotCancelled(attempt)
+    try {
+      return await uploadReviewContent(attempt.id, file, {
+        signal: attempt.controller.signal,
+        onProgress: ({ loaded, total }) => {
+          uploadedBytes.value = loaded
+          uploadProgress.value = total ? Math.min(100, Math.round((loaded * 100) / total)) : 0
+          // 浏览器发完 ≠ 已入队：后面还要等校验和创建审核任务。
+          if (total && loaded >= total) uploadStatus.value = '上传完成，正在校验并创建审核任务…'
+        },
+      })
+    } catch (error) {
+      if (isCancelledError(error)) throw error
+      const info = readErrorInfo(error)
+      if (info.code === 'REVIEW_RECHECK_BASIS_STALE') {
+        // 入队前才发现基准过期：服务端已把这个会话置为失败并清掉临时文件，
+        // 只能刷新轮次、由用户确认后重新提交，不自动重传整包。
+        try {
+          await refreshRecheckBasis(attempt.systemId)
+        } catch (_error) {
+          // 刷新失败不影响展示服务端给的失败原因。
+        }
+        throw error
+      }
+      if (retriesLeft > 0 && info.code === 'UPLOAD_BUSY' && await canResendContent(attempt.id)) {
+        retriesLeft -= 1
+        await waitBeforeRetry(attempt, info)
+        continue
+      }
+      throw error
+    }
+  }
+}
+
+// 请求失败后的收尾：先查会话，能入队的接着跟踪，有业务原因的优先展示业务原因。
+async function reportUploadFailure(attempt, error) {
+  if (attempt.id) {
+    try {
+      const { upload } = await fetchReviewUpload(attempt.id)
+      if (upload.review_task_id) {
+        const { task } = await fetchReviewTask(upload.review_task_id)
+        await registerReviewTask(task)
+        forgetUploadSession(attempt.id)
+        uploadOpen.value = false
+        showToast({
+          title: '材料已上传，审核已排队',
+          message: '响应丢失但服务端已入队，正在跟踪审核进度。',
+          tone: 'ok',
+          icon: CircleCheck,
+        })
+        return
+      }
+      if (upload.error_message) {
+        // 业务原因优先于网络层文案。
+        uploadError.value = `上传失败：${upload.error_message}`
+        if (upload.error_code === 'UPLOAD_CLIENT_DISCONNECTED') {
+          attempt.awaitingCancellation = true
+          uploadStatus.value = '上传连接已断开，请取消会话后重新提交。'
+        } else {
+          forgetUploadSession(attempt.id)
+        }
+        return
+      }
+      if (ACTIVE_UPLOAD_STATUSES.includes(upload.status)) {
+        attempt.awaitingCancellation = true
+        const wasOpen = uploadOpen.value
+        await cancelUpload()
+        if (attempt.cancelled) {
+          uploadError.value = readError(error, '上传失败，请稍后重试。')
+          uploadStatus.value = '上传失败，未完成的会话已清理。'
+          uploadOpen.value = wasOpen
+        }
+        return
+      }
+      forgetUploadSession(attempt.id)
+    } catch (_error) {
+      if (readErrorInfo(_error).status === 404) {
+        forgetUploadSession(attempt.id)
+      } else {
+        attempt.awaitingCancellation = true
+        uploadStatus.value = '上传状态未确认，请重试取消上传。'
+      }
+    }
+  }
+  uploadError.value = readError(error, '上传失败，请稍后重试。')
+}
+
+function showUploadQueuedToast(warning) {
+  if (warning?.message) {
+    // 202 带 warning 不是上传失败：文件和任务都已保存，只是审核服务暂未唤醒。
+    showToast({
+      title: '材料已上传，审核服务稍后唤醒',
+      message: warning.message,
+      tone: 'warn',
+      icon: Clock3,
+      action: { label: '查看任务', handler: () => { toast.value = null; handleNav('tasks') } },
+    })
+    return
+  }
+  showToast({
+    title: '材料已上传，审核已排队',
+    message: '审核在后台执行，完成后会自动提示结果。',
+    tone: 'ok',
+    icon: CircleCheck,
+    action: { label: '查看任务', handler: () => { toast.value = null; handleNav('tasks') } },
+  })
+}
+
+async function cancelUpload() {
+  if (!reviewSubmitting.value) {
+    uploadOpen.value = false
+    return
+  }
+  const attempt = uploadAttempt
+  if (!attempt) return false
+  if (attempt.cancelling) return attempt.cancelling
+  attempt.cancelRequested = true
+  uploadStatus.value = '正在取消上传…'
+  if (!attempt.id) {
+    if (attempt.retryController) {
+      attempt.cancelled = true
+      attempt.retryController.abort()
+      uploadOpen.value = false
+    }
+    return attempt.cancelled
+  }
+  attempt.cancelling = (async () => {
+    try {
+      // 先让服务端确认取消，再中止内容请求；重复取消是幂等的。
+      const { upload } = await cancelReviewUpload(attempt.id)
+      if (upload?.status !== 'cancelled') throw new Error('服务端未确认取消。')
+      attempt.cancelled = true
+      attempt.awaitingCancellation = false
+      forgetUploadSession(attempt.id)
+      attempt.controller.abort()
+      attempt.retryController?.abort()
+      uploadOpen.value = false
+    } catch (error) {
+      uploadError.value = readError(error, '取消上传失败，请重试。')
+      try {
+        const { upload } = await fetchReviewUpload(attempt.id)
+        if (upload.review_task_id) {
+          const { task } = await fetchReviewTask(upload.review_task_id)
+          await registerReviewTask(task)
+          attempt.queued = true
+          attempt.awaitingCancellation = false
+          attempt.controller.abort()
+          attempt.retryController?.abort()
+          forgetUploadSession(attempt.id)
+          uploadOpen.value = false
+          showUploadQueuedToast()
+        } else if (upload.status === 'cancelled' || (upload.status === 'failed' && upload.error_code !== 'UPLOAD_CLIENT_DISCONNECTED')) {
+          attempt.cancelled = true
+          attempt.awaitingCancellation = false
+          forgetUploadSession(attempt.id)
+          attempt.controller.abort()
+          attempt.retryController?.abort()
+          if (upload.status === 'cancelled') uploadOpen.value = false
+          else {
+            uploadError.value = `上传失败：${upload.error_message || '请重新提交材料。'}`
+            uploadOpen.value = true
+          }
+        }
+      } catch (lookupError) {
+        if (readErrorInfo(lookupError).status === 404) {
+          attempt.cancelled = true
+          attempt.awaitingCancellation = false
+          forgetUploadSession(attempt.id)
+          attempt.controller.abort()
+          attempt.retryController?.abort()
+          uploadError.value = '上传会话已不存在，请重新提交材料。'
+          uploadOpen.value = true
+        }
+      }
+      attempt.cancelRequested = false
+      if (!attempt.cancelled && !attempt.queued) {
+        uploadStatus.value = attempt.running && !attempt.awaitingCancellation
+          ? '取消未确认，正在等待上传结果…'
+          : '取消未确认，请重试取消上传。'
+      }
+    }
+  })()
+  await attempt.cancelling
+  attempt.cancelling = null
+  if (!attempt.running && (attempt.cancelled || attempt.queued) && uploadAttempt === attempt) {
+    uploadAttempt = null
     reviewSubmitting.value = false
   }
+  return attempt.cancelled || attempt.queued
 }
 
 async function viewTaskReport(task) {
@@ -533,6 +932,140 @@ async function resubmitTask(task) {
   activeNav.value = 'system'
   await selectSystem(task.system_id)
   openUpload(task.task_type === 'recheck' ? 'recheck' : 'full')
+}
+
+let uploadRecovering = false
+
+async function recoverUploadSession(cancelActive = false) {
+  const saved = readUploadSession()
+  if (!saved?.id || uploadRecovering || reviewSubmitting.value) return
+  uploadRecovering = true
+  try {
+    await restoreUploadSession(saved, cancelActive)
+  } finally {
+    uploadRecovering = false
+  }
+}
+
+async function restoreUploadSession(saved, cancelActive) {
+  let upload = null
+  try {
+    ({ upload } = await fetchReviewUpload(saved.id))
+  } catch (error) {
+    // 会话已不存在：清掉记录。其它错误（网络、服务未就绪）保留记录，下次进页面再试。
+    if (readErrorInfo(error).status === 404) forgetUploadSession(saved.id)
+    else showUploadRecoveryError(error)
+    return
+  }
+
+  if (cancelActive && (ACTIVE_UPLOAD_STATUSES.includes(upload.status) || upload.error_code === 'UPLOAD_CLIENT_DISCONNECTED')) {
+    try {
+      ({ upload } = await cancelReviewUpload(saved.id))
+    } catch (_error) {
+      // 多半是已经入队：重新查一次，以服务端状态为准，只重试这一次，不循环。
+      try {
+        ({ upload } = await fetchReviewUpload(saved.id))
+      } catch (_error2) {
+        showUploadRecoveryError(_error2)
+        return
+      }
+    }
+  }
+
+  const label = saved.fileName || upload.file_name || '材料'
+  const retryAction = saved.mode ? {
+    label: '重新提交',
+    handler: () => { toast.value = null; resumeSavedUpload(saved) },
+  } : null
+
+  if (ACTIVE_UPLOAD_STATUSES.includes(upload.status) || upload.error_code === 'UPLOAD_CLIENT_DISCONNECTED') {
+    showToast({
+      title: cancelActive ? '取消未确认' : '发现上次上传',
+      message: `《${label}》${cancelActive ? '尚未确认取消。' : '仍有未完成的会话。'}如果其他页面仍在上传，请等待；否则可取消后重新提交。`,
+      tone: 'warn',
+      icon: Clock3,
+      action: { label: '取消上次上传', handler: () => recoverUploadSession(true) },
+    })
+    return
+  }
+
+  if (upload.review_task_id) {
+    try {
+      const { task } = await fetchReviewTask(upload.review_task_id)
+      if (task.status === 'succeeded' || task.status === 'failed') {
+        // 页面关着的时候已经跑完：复用终态提示与“重新提交”入口。
+        // 不放进活动任务列表，否则下一轮轮询会把它当成刚刚结束的任务再提示一次。
+        await handleTaskTerminal(task)
+      } else {
+        await registerReviewTask(task)
+        showToast({
+          title: '已恢复上次上传',
+          message: `《${label}》已进入审核队列，正在跟踪进度。`,
+          tone: 'ok',
+          icon: CircleCheck,
+          action: { label: '查看任务', handler: () => { toast.value = null; handleNav('tasks') } },
+        })
+      }
+      forgetUploadSession(saved.id)
+    } catch (_error) {
+      showToast({
+        title: '材料已入队',
+        message: `《${label}》的审核任务暂时查询失败，请重试查看。`,
+        tone: 'warn',
+        icon: Clock3,
+        action: { label: '重试查看', handler: () => recoverUploadSession() },
+      })
+    }
+    return
+  }
+
+  if (upload.status === 'failed') {
+    forgetUploadSession(saved.id)
+    const interrupted = upload.error_code === 'UPLOAD_INTERRUPTED'
+    showToast({
+      title: interrupted ? '上次上传被中断' : '上次上传失败',
+      message: `《${label}》：${upload.error_message || '请重新提交材料。'}`,
+      tone: 'bad',
+      icon: CircleX,
+      action: retryAction,
+    })
+    return
+  }
+
+  if (upload.status === 'cancelled') {
+    forgetUploadSession(saved.id)
+    showToast({
+      title: '上次上传没有传完',
+      message: `《${label}》已取消，请重新提交。`,
+      tone: 'warn',
+      icon: Clock3,
+      action: retryAction,
+    })
+  }
+}
+
+function showUploadRecoveryError(error) {
+  showToast({
+    title: '上次上传状态查询失败',
+    message: readError(error, '请稍后重试，上传记录已保留。'),
+    tone: 'warn',
+    icon: Clock3,
+    action: { label: '重试查看', handler: () => recoverUploadSession() },
+  })
+}
+
+// 恢复提示里的“重新提交”：先把系统选回来，复审才能取到最新基准。
+async function resumeSavedUpload(saved) {
+  if (saved.mode === 'new' || !saved.systemId) {
+    openUpload('new')
+    return
+  }
+  try {
+    await selectSystem(saved.systemId)
+  } catch (_error) {
+    // 系统已不存在时仍按原类型打开弹窗，由提交时的校验给出提示。
+  }
+  openUpload(saved.mode)
 }
 
 async function handleTaskTerminal(task) {
@@ -642,5 +1175,8 @@ watch(systemId, (value) => {
 // 系统列表与审核任务互不依赖，首屏并行发起，避免串行等待。
 onMounted(async () => {
   await Promise.all([loadSystems({ selectLatest: false }), startReviewTasks()])
+  // 首屏数据就绪后再处理上次没走完的上传：注册任务会刷新活动任务列表，
+  // 与首刷并行会互相覆盖。
+  await recoverUploadSession()
 })
 </script>

@@ -13,24 +13,30 @@ api.interceptors.request.use((config) => {
   return config
 })
 
-// 上传与审核提交：FormData 交给浏览器生成 multipart boundary，不手动设置 Content-Type。
-export function uploadFullReview(file, contacts = []) {
-  const formData = new FormData()
-  formData.append('file', file, file.name)
-  formData.append('contacts_json', JSON.stringify(contacts))
-  return api.post('/review/full', formData).then((response) => response.data)
+// 材料投递走上传会话：先创建会话，再以原始 ZIP 二进制上传内容，校验通过后服务端自动创建审核任务。
+// 内容请求不是 multipart，也不要把整个文件读进 JSON；进度只能取 Axios/XHR 的上传回调。
+export function createReviewUpload(payload) {
+  return api.post('/review-uploads', payload).then((response) => response.data)
 }
 
-export function reviewExistingSystemFull(systemId, file) {
-  const formData = new FormData()
-  formData.append('file', file, file.name)
-  return api.post(`/systems/${systemId}/review/full`, formData).then((response) => response.data)
+// 浏览器自行管理 Content-Length，这里不手动设置；signal 用于取消上传。
+export function uploadReviewContent(uploadId, file, { onProgress, signal } = {}) {
+  return api.put(`/review-uploads/${encodeURIComponent(uploadId)}/content`, file, {
+    headers: { 'Content-Type': 'application/zip' },
+    signal,
+    onUploadProgress: (event) => {
+      if (typeof onProgress !== 'function') return
+      onProgress({ loaded: event.loaded || 0, total: event.total || file.size || 0 })
+    },
+  }).then((response) => response.data)
 }
 
-export function recheckSystem(systemId, file) {
-  const formData = new FormData()
-  formData.append('file', file, file.name)
-  return api.post(`/systems/${systemId}/recheck`, formData).then((response) => response.data)
+export function fetchReviewUpload(uploadId) {
+  return api.get(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000 }).then((response) => response.data)
+}
+
+export function cancelReviewUpload(uploadId) {
+  return api.delete(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000 }).then((response) => response.data)
 }
 
 export function forcePassSystem(systemId) {
@@ -46,7 +52,7 @@ export function fetchSystemRuns(systemId) {
 }
 
 export function fetchReviewTask(taskId) {
-  return api.get(`/review-tasks/${taskId}`).then((response) => response.data)
+  return api.get(`/review-tasks/${taskId}`, { timeout: 15000 }).then((response) => response.data)
 }
 
 export function fetchActiveReviewTasks() {

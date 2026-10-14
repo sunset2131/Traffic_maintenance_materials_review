@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 import sys
 import tempfile
@@ -115,6 +116,22 @@ class FrontendServerTests(unittest.TestCase):
         self.assertEqual(response.headers["content-disposition"], 'attachment; filename="report.pdf"')
         self.assertTrue(body.closed)
 
+    def test_raw_zip_put_and_cancel_delete_are_forwarded(self):
+        observed = []
+
+        async def backend(request):
+            observed.append((request.method, request.url.path, await request.aread(), request.headers.get("content-type")))
+            return httpx.Response(202 if request.method == "PUT" else 200, stream=ProxyBody(b'{"upload":{"id":"session"}}'), headers={"content-type": "application/json"})
+
+        app = create_frontend_app(self.dist, "http://backend:8005", httpx.MockTransport(backend))
+        with TestClient(app) as client:
+            uploaded = client.put("/api/review-uploads/session/content", content=b"ZIP bytes", headers={"Content-Type": "application/zip"})
+            cancelled = client.delete("/api/review-uploads/session")
+        self.assertEqual(uploaded.status_code, 202)
+        self.assertEqual(cancelled.status_code, 200)
+        self.assertEqual(observed[0], ("PUT", "/api/review-uploads/session/content", b"ZIP bytes", "application/zip"))
+        self.assertEqual(observed[1][:3], ("DELETE", "/api/review-uploads/session", b""))
+
     def test_backend_errors_are_not_replaced_with_html(self):
         async def backend(request):
             return httpx.Response(404, stream=ProxyBody(b'{"detail":"missing"}'), headers={"content-type": "application/json"})
@@ -134,6 +151,49 @@ class FrontendServerTests(unittest.TestCase):
             response = client.get("/api/systems")
         self.assertEqual(response.status_code, 502)
         self.assertIn("后端连接失败", response.json()["detail"])
+
+    def test_disconnected_upload_is_handled_and_proxy_remains_available(self):
+        completed_requests = []
+
+        async def backend(request):
+            await request.aread()
+            completed_requests.append(request.method)
+            return httpx.Response(200, stream=ProxyBody(b'{"upload":{"status":"cancelled"}}'), headers={"content-type": "application/json"})
+
+        app = create_frontend_app(self.dist, "http://backend:8005", httpx.MockTransport(backend))
+
+        async def exercise_disconnect():
+            messages = iter([
+                {"type": "http.request", "body": b"partial ZIP", "more_body": True},
+                {"type": "http.disconnect"},
+            ])
+            sent = []
+
+            async def receive():
+                return next(messages)
+
+            async def send(message):
+                sent.append(message)
+
+            scope = {
+                "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+                "http_version": "1.1", "method": "PUT", "scheme": "http",
+                "path": "/api/review-uploads/session/content",
+                "raw_path": b"/api/review-uploads/session/content", "query_string": b"",
+                "root_path": "", "headers": [(b"content-type", b"application/zip")],
+                "client": ("127.0.0.1", 12345), "server": ("frontend", 9089),
+            }
+            async with app.router.lifespan_context(app):
+                await app(scope, receive, send)
+                self.assertEqual(sent[0]["status"], 499)
+                self.assertIn(b"UPLOAD_CLIENT_DISCONNECTED", sent[1]["body"])
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://frontend") as client:
+                    cancelled = await client.delete("/api/review-uploads/session")
+                    self.assertEqual(cancelled.status_code, 200)
+                    self.assertEqual(cancelled.json()["upload"]["status"], "cancelled")
+
+        asyncio.run(exercise_disconnect())
+        self.assertEqual(completed_requests, ["DELETE"])
 
     def test_missing_build_and_invalid_target_fail_fast(self):
         with self.assertRaisesRegex(RuntimeError, "build is missing"):
