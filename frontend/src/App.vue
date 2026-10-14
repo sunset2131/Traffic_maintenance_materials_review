@@ -239,6 +239,11 @@
       </main>
     </div>
 
+    <UploadChecklistModal
+      v-model="uploadChecklistOpen"
+      @confirm="confirmUploadChecklist"
+    />
+
     <UploadModal
       v-model="uploadOpen"
       :mode="uploadMode"
@@ -327,6 +332,7 @@ import MilestoneView from './components/views/MilestoneView.vue'
 import TasksView from './components/views/TasksView.vue'
 import AddressBookView from './components/views/AddressBookView.vue'
 import UploadModal from './components/system/UploadModal.vue'
+import UploadChecklistModal from './components/system/UploadChecklistModal.vue'
 import ReportMenu from './components/report/ReportMenu.vue'
 import EvidenceDrawer from './components/report/EvidenceDrawer.vue'
 import FieldsModal from './components/report/FieldsModal.vue'
@@ -368,6 +374,7 @@ const activeTab = ref('report')
 const query = ref('')
 const navOpen = ref(false)
 const uploadOpen = ref(false)
+const uploadChecklistOpen = ref(false)
 const uploadMode = ref('new')
 const uploadError = ref('')
 const reviewSubmitting = ref(false)
@@ -522,6 +529,15 @@ function openUpload(mode) {
     uploadOpen.value = true
     return
   }
+  // 投递新系统材料前先让用户确认材料自检项，确认后才打开投递窗口。
+  if (mode === 'new') {
+    uploadChecklistOpen.value = true
+    return
+  }
+  startUpload(mode)
+}
+
+function startUpload(mode) {
   uploadMode.value = mode
   uploadError.value = ''
   uploadProgress.value = 0
@@ -531,6 +547,11 @@ function openUpload(mode) {
   uploadFileName.value = ''
   uploadFileSize.value = 0
   uploadOpen.value = true
+}
+
+function confirmUploadChecklist() {
+  uploadChecklistOpen.value = false
+  startUpload('new')
 }
 
 // 上传会话的生命周期状态：这些状态下服务端还没有审核任务，可以被取消。
