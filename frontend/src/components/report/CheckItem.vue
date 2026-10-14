@@ -61,8 +61,8 @@
         <div>
           <h4 class="text-xs font-semibold text-[color:var(--color-muted)]">扣分原因</h4>
           <ol v-if="deductions.length" class="mt-2 space-y-2">
-            <li v-for="(d, i) in deductions" :key="i" class="flex gap-2 rounded-[var(--radius-ctl)] bg-[color:var(--color-warn-soft)] px-3 py-2 text-sm leading-6 text-[color:var(--color-warn)]">
-              <span class="min-w-0"><strong class="font-semibold">{{ dimensionText(d.dimension) }}：</strong>{{ d.reason || '未给出原因' }}</span>
+            <li v-for="(d, i) in deductions" :key="i" class="flex gap-2 rounded-[var(--radius-ctl)] border border-amber-200/60 bg-amber-50/80 px-3 py-2 text-sm leading-6 text-amber-900">
+              <span class="min-w-0"><strong class="font-semibold text-amber-950">{{ dimensionText(d.dimension) }}：</strong>{{ d.reason || '未给出原因' }}</span>
             </li>
           </ol>
           <p v-else class="mt-2 text-sm text-[color:var(--color-muted)]">无扣分项。</p>

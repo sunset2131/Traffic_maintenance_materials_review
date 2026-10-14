@@ -12,10 +12,10 @@
         v-for="round in ordered"
         :key="round.id"
         type="button"
-        class="flex min-w-[168px] shrink-0 flex-col rounded-[var(--radius-ctl)] border px-3 py-2.5 text-left transition-all"
+        class="flex min-w-[168px] shrink-0 flex-col rounded-[var(--radius-ctl)] px-3 py-2.5 text-left transition-[background-color,color]"
         :class="round.id === activeId
-          ? 'border-blue-500/70 bg-blue-50/90 ring-1 ring-blue-500/30 shadow-xs'
-          : 'border-slate-200/80 bg-white/70 hover:bg-white hover:border-slate-300 hover:shadow-2xs'"
+          ? 'bg-blue-50/90 shadow-[inset_0_0_0_1.5px_rgba(59,130,246,0.55)]'
+          : 'bg-white/70 shadow-[inset_0_0_0_1px_rgba(226,232,240,0.85)] hover:bg-white hover:shadow-[inset_0_0_0_1px_rgba(203,213,225,0.95)]'"
         @click="$emit('select', round.id)"
       >
         <span class="flex items-center justify-between gap-2">

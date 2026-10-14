@@ -14,7 +14,7 @@
             :key="item.key"
             type="button"
             :data-active="active === item.key"
-            class="nav-item"
+            class="nav-item group"
             :disabled="item.disabled"
             @click="$emit('select', item.key)"
           >

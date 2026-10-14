@@ -38,19 +38,19 @@
           </div>
         </template>
         <template #actions>
-          <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-[color:var(--color-hair-strong)]">
+          <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
             <button
               v-for="option in filters"
               :key="option.value"
               type="button"
-              class="h-8 px-3 text-xs font-semibold transition-colors"
-              :class="filter === option.value ? 'bg-[color:var(--color-ink)] text-white' : 'bg-white text-[color:var(--color-muted)] hover:bg-[#f4f5f7]'"
+              class="h-7.5 px-3 text-xs font-medium transition-[background-color,color] rounded-[8px]"
+              :class="filter === option.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
               @click="filter = option.value"
             >
               {{ option.label }}
             </button>
           </div>
-          <select v-model="sort" class="h-8 rounded-[var(--radius-ctl)] border border-[color:var(--color-hair-strong)] bg-white px-2 text-xs font-semibold text-[color:var(--color-muted)]">
+          <select v-model="sort" class="h-8.5 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white px-2.5 text-xs font-medium text-slate-600 shadow-2xs outline-none focus:border-blue-500">
             <option value="default">默认顺序</option>
             <option value="asc">评分从低到高</option>
             <option value="desc">评分从高到低</option>

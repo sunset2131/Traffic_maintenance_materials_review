@@ -36,13 +36,15 @@
               type="search"
               placeholder="搜索系统名称或域..."
               class="h-full w-40 bg-transparent text-sm outline-none placeholder:text-slate-400 xl:w-56"
+              @focus="searchOpen = true"
+              @input="searchOpen = true"
               @keydown.esc="closeResults"
               @keydown.enter.prevent="openFirst"
             >
           </label>
 
           <div
-            v-if="term.trim()"
+            v-if="searchOpen && term.trim()"
             class="glass-panel absolute right-0 z-50 mt-2 w-84 overflow-hidden rounded-[var(--radius-card)] border border-slate-200/80 shadow-[var(--shadow-pop)]"
           >
             <p class="border-b border-slate-100 bg-slate-50/60 px-3.5 py-2 text-[0.68rem] font-semibold text-slate-500">
@@ -150,6 +152,7 @@ const emit = defineEmits(['navigate', 'upload', 'refresh', 'toggle-nav', 'go-hom
 
 const searchWrap = ref(null)
 const term = ref('')
+const searchOpen = ref(false)
 
 const templateWrap = ref(null)
 const templatesOpen = ref(false)
@@ -184,6 +187,7 @@ function openFirst() {
 }
 
 function closeResults() {
+  searchOpen.value = false
   term.value = ''
 }
 
@@ -234,8 +238,8 @@ async function downloadTemplate(template) {
 }
 
 function onPointerDown(event) {
-  if (!searchWrap.value?.contains(event.target)) {
-    /* 点击外部仅收起结果，保留输入内容 */
+  if (searchOpen.value && !searchWrap.value?.contains(event.target)) {
+    searchOpen.value = false
   }
   if (templatesOpen.value && !templateWrap.value?.contains(event.target)) {
     templatesOpen.value = false

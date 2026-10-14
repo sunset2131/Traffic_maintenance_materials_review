@@ -5,12 +5,12 @@
       <template #header>
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <h2 class="label text-slate-800">负责人列表</h2>
+            <h2 class="label text-slate-800">常驻通知联系人</h2>
             <span class="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-600 border border-blue-200/60">
               共 {{ total }} 人
             </span>
           </div>
-          <p class="mt-0.5 text-xs text-slate-500">维护全局可复用的系统通知负责人，支持按姓名、邮箱、角色或电话搜索，支持快速导入到各系统与投递材料表单。</p>
+          <p class="mt-0.5 text-xs text-slate-500">支持按姓名、邮箱、角色或电话检索与维护</p>
         </div>
       </template>
 
@@ -111,10 +111,10 @@
               <td class="px-4 py-3.5 text-center">
                 <button
                   type="button"
-                  class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors"
+                  class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-[background-color,color]"
                   :class="item.enabled
-                    ? 'border border-emerald-200/80 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                    : 'border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200'"
+                    ? 'bg-emerald-50 text-emerald-700 shadow-[inset_0_0_0_1px_rgba(167,243,208,0.85)] hover:bg-emerald-100'
+                    : 'bg-slate-100 text-slate-500 shadow-[inset_0_0_0_1px_rgba(226,232,240,0.9)] hover:bg-slate-200'"
                   :disabled="updatingStatusId === item.id"
                   title="点击切换启用状态"
                   @click="toggleEnabled(item)"

@@ -8,7 +8,7 @@
   >
     <div class="flex flex-col gap-4">
       <div
-        class="flex min-h-36 flex-col items-center justify-center rounded-[var(--radius-card)] border-2 border-dashed px-4 py-6 text-center transition-all"
+        class="flex min-h-36 flex-col items-center justify-center rounded-[var(--radius-card)] border-2 border-dashed px-4 py-6 text-center transition-[background-color,box-shadow]"
         :class="dragActive
           ? 'border-blue-500 bg-blue-50/60 shadow-sm'
           : 'border-slate-200/90 bg-slate-50/50 hover:bg-white hover:border-slate-300'"
@@ -23,9 +23,8 @@
         <p class="mt-3 text-sm font-semibold text-slate-800">{{ file ? file.name : '拖入 ZIP，或点击选择文件' }}</p>
         <p class="mt-1 text-xs text-slate-400">仅支持 .zip 压缩包（内含 Word/Excel/PDF 架构、接口与运维材料）</p>
         <div class="mt-3.5 flex flex-wrap justify-center gap-2">
-          <button type="button" class="btn h-8.5 px-3.5" @click="input?.click()">选择文件</button>
-          <button type="button" class="btn btn-primary h-8.5 px-4" :disabled="!file || loading" @click="submit">
-            {{ loading ? '提交中…' : submitLabel }}
+          <button type="button" class="btn h-8.5 px-3.5" :disabled="loading" @click="input?.click()">
+            {{ file ? '更换文件' : '选择文件' }}
           </button>
         </div>
         <input ref="input" type="file" accept=".zip" class="hidden" @change="onPick">

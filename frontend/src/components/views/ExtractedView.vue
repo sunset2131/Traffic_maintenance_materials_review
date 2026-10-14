@@ -19,7 +19,7 @@
     </div>
 
     <!-- 无数据状态 -->
-    <div v-else-if="!hasAnyWorkbookData" class="card p-12 text-center">
+    <div v-else-if="!hasAnyWorkbookData" class="rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 p-12 text-center">
       <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
         <FileSpreadsheet :size="24" />
       </div>
@@ -163,22 +163,22 @@
           </div>
         </div>
 
-        <!-- Sheet 页签选择栏（自适应换行排列） -->
-        <div class="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50/70 p-3.5">
+        <!-- Sheet 页签选择栏（横向滚动排列，选中态用 inset 阴影避免边框过渡与尺寸跳动） -->
+        <div class="flex items-center gap-2 overflow-x-auto border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
           <button
             v-for="(item, idx) in displaySheets"
             :key="item.sourceType + '-' + item.name"
             type="button"
-            class="flex items-center gap-2 rounded-[var(--radius-ctl)] px-3.5 py-2 text-xs sm:text-[0.8125rem] font-medium transition-all"
+            class="flex shrink-0 items-center gap-1.5 rounded-[var(--radius-ctl)] px-3 py-1.5 text-xs sm:text-[0.8125rem] font-medium transition-[background-color,color]"
             :class="activeIdx === idx
               ? 'bg-blue-600 text-white font-semibold shadow-xs'
-              : 'bg-white/90 text-slate-600 border border-slate-200/80 hover:bg-white hover:text-slate-900 shadow-2xs'"
+              : 'bg-white/90 text-slate-600 shadow-[inset_0_0_0_1px_rgba(226,232,240,0.85)] hover:bg-white hover:text-slate-900'"
             @click="activeIdx = idx"
           >
-            <FileSpreadsheet :size="15" :class="activeIdx === idx ? 'text-white' : 'text-blue-500'" />
-            <span class="text-xs sm:text-sm font-medium">{{ item.name }}</span>
+            <FileSpreadsheet :size="14" :class="activeIdx === idx ? 'text-white' : 'text-blue-500'" />
+            <span class="text-xs sm:text-[0.8125rem] font-medium">{{ item.name }}</span>
             <span
-              class="rounded-full px-2 py-0.5 text-[0.72rem]"
+              class="rounded-full px-1.5 py-0.5 text-[0.68rem] leading-none"
               :class="activeIdx === idx ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'"
             >
               {{ item.rows.length }}
@@ -191,7 +191,7 @@
             />
           </button>
 
-          <span v-if="displaySheets.length === 0" class="py-2 text-xs sm:text-sm text-slate-400">
+          <span v-if="displaySheets.length === 0" class="py-1.5 text-xs sm:text-sm text-slate-400">
             当前分类下无可用工作表
           </span>
         </div>

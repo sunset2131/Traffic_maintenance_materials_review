@@ -1,11 +1,22 @@
 <template>
-  <AppCard body-class="p-0">
-    <template #header>
-      <div class="min-w-0">
-        <h2 class="label">系统登记簿</h2>
-        <p class="mt-0.5 text-xs text-[color:var(--color-muted)]">共 {{ systems.length }} 个系统，按最近审核排序</p>
-      </div>
-    </template>
+  <div class="flex flex-col gap-5">
+    <div>
+      <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">系统登记簿</h1>
+      <p class="mt-1 text-sm text-[color:var(--color-muted)]">所有已审核系统及其最新结论。</p>
+    </div>
+
+    <AppCard body-class="p-0">
+      <template #header>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h2 class="label text-slate-800">在管系统列表</h2>
+            <span class="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-600 border border-blue-200/60">
+              共 {{ systems.length }} 个
+            </span>
+          </div>
+          <p class="mt-0.5 text-xs text-[color:var(--color-muted)]">按最近审核时间倒序排列</p>
+        </div>
+      </template>
     <template #actions>
       <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
         <button
@@ -72,7 +83,8 @@
         </tbody>
       </table>
     </div>
-  </AppCard>
+    </AppCard>
+  </div>
 </template>
 
 <script setup>

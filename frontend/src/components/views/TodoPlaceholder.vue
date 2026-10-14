@@ -1,5 +1,5 @@
 <template>
-  <div class="card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+  <div class="flex flex-col items-center justify-center gap-3 rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 px-6 py-16 text-center backdrop-blur-xs">
     <span class="chip h-12 w-12 bg-[color:var(--color-primary-soft)] text-[color:var(--color-primary)]">
       <component :is="icon" :size="22" />
     </span>

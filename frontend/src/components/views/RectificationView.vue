@@ -38,8 +38,8 @@
       </div>
     </div>
 
-    <p v-if="!report" class="card p-10 text-center text-sm text-slate-400">选择审核历史后查看整改项。</p>
-    <div v-else-if="!items.length" class="card p-12 text-center">
+    <p v-if="!report" class="rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 p-10 text-center text-sm text-slate-400">选择审核历史后查看整改项。</p>
+    <div v-else-if="!items.length" class="rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 p-12 text-center">
       <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
         <Check :size="24" stroke-width="2.5" />
       </div>
@@ -47,7 +47,7 @@
       <p class="mt-1 text-xs text-slate-400">无可整改项，系统质量状态优良。</p>
     </div>
 
-    <div v-else-if="!filteredItems.length" class="card p-10 text-center text-sm text-slate-400">
+    <div v-else-if="!filteredItems.length" class="rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 p-10 text-center text-sm text-slate-400">
       当前优先级筛选下没有整改项。
     </div>
 

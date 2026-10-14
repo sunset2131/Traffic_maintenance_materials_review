@@ -60,10 +60,6 @@
 
             <!-- 系统登记簿 -->
             <template v-else-if="activeNav === 'systems'">
-              <div>
-                <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">系统登记簿</h1>
-                <p class="mt-1 text-sm text-[color:var(--color-muted)]">所有已审核系统及其最新结论。</p>
-              </div>
               <SystemsView
                 :systems="systems"
                 :query="query"
@@ -75,6 +71,10 @@
 
             <!-- 交维总进度 (全局时间线) -->
             <template v-else-if="activeNav === 'milestones'">
+              <div>
+                <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">交维总进度</h1>
+                <p class="mt-1 text-sm text-[color:var(--color-muted)]">追踪所有在管系统材料投递、自动审核及 AI 进度洞察时间线。</p>
+              </div>
               <MilestoneView
                 :is-global="true"
                 @open-run="openMilestoneRun"
@@ -99,6 +99,10 @@
 
             <!-- 负责人列表 -->
             <template v-else-if="activeNav === 'contacts_book'">
+              <div>
+                <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">负责人列表</h1>
+                <p class="mt-1 text-sm text-[color:var(--color-muted)]">维护全局可复用的系统通知负责人，支持快速导入到各系统与投递材料表单。</p>
+              </div>
               <AddressBookView
                 @notify="showToast"
               />
@@ -122,9 +126,9 @@
                 <p v-if="systemsError" class="card p-4 text-sm text-[color:var(--color-bad)]">{{ systemsError }}</p>
 
                 <Transition name="fade-up">
-                  <div v-if="forcePassConfirming" class="card border-[color:var(--color-warn)] bg-[color:var(--color-warn-soft)] p-4">
-                    <p class="text-sm font-semibold text-[color:var(--color-warn)]">确认将该系统人工确认为通过？</p>
-                    <p class="mt-1 text-sm leading-6 text-[color:var(--color-ink-soft)]">系统状态将变为通过，检查项分数保留上一轮结果，并向已启用通知的负责人发送审核邮件。</p>
+                  <div v-if="forcePassConfirming" class="card border-amber-300/80 bg-amber-50/90 p-4">
+                    <p class="text-sm font-semibold text-amber-900">确认将该系统人工确认为通过？</p>
+                    <p class="mt-1 text-sm leading-6 text-amber-800/90">系统状态将变为通过，检查项分数保留上一轮结果，并向已启用通知的负责人发送审核邮件。</p>
                     <p v-if="forcePassError" class="mt-2 text-sm text-[color:var(--color-bad)]">{{ forcePassError }}</p>
                     <div class="mt-3 flex flex-wrap gap-2">
                       <button type="button" class="btn btn-primary" :disabled="forcePassSubmitting" @click="confirmForcePass">

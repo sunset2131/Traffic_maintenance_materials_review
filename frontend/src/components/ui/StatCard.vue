@@ -1,5 +1,5 @@
 <template>
-  <section class="card card-hover relative flex flex-col overflow-hidden p-5">
+  <section class="group card card-hover relative flex flex-col overflow-hidden p-5">
     <!-- 浅柔光晕点缀，增强毛玻璃质感 -->
     <div
       class="pointer-events-none absolute -top-8 -right-8 h-24 w-24 rounded-full opacity-35 blur-xl transition-opacity group-hover:opacity-60"

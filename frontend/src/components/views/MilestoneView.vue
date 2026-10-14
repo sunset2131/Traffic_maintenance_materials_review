@@ -1,25 +1,5 @@
 <template>
   <div class="flex flex-col gap-5">
-    <!-- 顶部状态筛选（全局时间线模式下展示） -->
-    <div v-if="isGlobal" class="card flex flex-wrap items-center justify-between gap-3 p-4">
-      <div>
-        <h2 class="label text-slate-800">交维总进度</h2>
-        <p class="mt-0.5 text-xs text-slate-500">追踪所有在管系统材料投递、自动审核及 AI 进度洞察时间线</p>
-      </div>
-      <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/80 p-0.5 shadow-2xs">
-        <button
-          v-for="opt in statusFilters"
-          :key="opt.value"
-          type="button"
-          class="h-7 px-3 text-xs font-medium transition-colors rounded-[8px]"
-          :class="selectedStatus === opt.value ? 'bg-blue-600 text-white shadow-xs font-semibold' : 'text-slate-600 hover:bg-slate-100/70'"
-          @click="changeFilter(opt.value)"
-        >
-          {{ opt.label }}
-        </button>
-      </div>
-    </div>
-
     <p v-if="error" class="card border border-rose-200 bg-rose-50/80 px-5 py-3 text-sm text-rose-700">{{ error }}</p>
 
     <div v-if="loading && !items.length" class="card space-y-3 p-5">
@@ -61,7 +41,7 @@
     </AppCard>
 
     <!-- 交维进度时间线 -->
-    <AppCard v-if="items.length" body-class="p-6">
+    <AppCard v-if="items.length || isGlobal" body-class="p-6">
       <template #header>
         <div class="min-w-0">
           <h2 class="label text-slate-800">{{ isGlobal ? '全量事件时间线' : '系统纳管时间线' }}</h2>
@@ -69,8 +49,31 @@
         </div>
       </template>
 
+      <template v-if="isGlobal" #actions>
+        <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
+          <button
+            v-for="opt in statusFilters"
+            :key="opt.value"
+            type="button"
+            class="h-7.5 px-3 text-xs font-medium transition-[background-color,color] rounded-[8px]"
+            :class="selectedStatus === opt.value ? 'bg-blue-600 text-white shadow-xs font-semibold' : 'text-slate-600 hover:bg-slate-100/70'"
+            @click="changeFilter(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </template>
+
+      <div v-if="!items.length && !loading" class="rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 p-10 text-center">
+        <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+          <Milestone :size="24" />
+        </div>
+        <p class="mt-3 text-sm font-semibold text-slate-700">暂无交维进度事件</p>
+        <p class="mt-1 text-xs text-slate-400">提交材料开始审核后，将在此聚合展示时间线。</p>
+      </div>
+
       <!-- 垂直时间线布局 -->
-      <ol class="relative ml-4 space-y-7 border-l-2 border-slate-200/70 pl-6">
+      <ol v-else-if="items.length" class="relative ml-4 space-y-7 border-l-2 border-slate-200/70 pl-6">
         <li v-for="event in items" :key="event.event_id" class="relative group">
           <!-- 时间线节点图标 -->
           <span
@@ -123,12 +126,12 @@
       </ol>
     </AppCard>
 
-    <div v-if="!loading && !current && !items.length" class="card p-12 text-center">
+    <div v-if="!loading && !isGlobal && !current && !items.length" class="rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 p-12 text-center">
       <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
         <Milestone :size="24" />
       </div>
       <p class="mt-3 text-sm font-semibold text-slate-700">暂无交维进度事件</p>
-      <p class="mt-1 text-xs text-slate-400">{{ isGlobal ? '提交材料开始审核后，将在此聚合展示时间线。' : '该系统尚未生成交维进度事件。' }}</p>
+      <p class="mt-1 text-xs text-slate-400">该系统尚未生成交维进度事件。</p>
     </div>
   </div>
 </template>
