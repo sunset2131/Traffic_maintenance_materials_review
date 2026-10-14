@@ -40,6 +40,7 @@ def get_client() -> OpenAI:
                     api_key=AI_API_KEY,
                     base_url=AI_BASE_URL,
                     timeout=AI_TIMEOUT,
+                    max_retries=0,
                 )
     return _client
 
@@ -65,6 +66,9 @@ def create_chat_completion(
     json_object: bool = False,
     model: str | None = None,
     extra_body: dict | None = None,
+    request_budget: list[int] | None = None,
+    purpose: str = "review",
+    attempt: int = 1,
 ):
     """Create a chat completion, optionally requesting JSON object output.
 
@@ -79,11 +83,21 @@ def create_chat_completion(
         "extra_body": extra_body if extra_body is not None else openai_chat_extra_body(),
     }
     client = get_client()
+    def request(**parameters):
+        if request_budget is not None:
+            if request_budget[0] <= 0:
+                raise RuntimeError("AI 请求次数预算已耗尽")
+            request_budget[0] -= 1
+        logger.info("ai_attempt purpose=%s attempt=%s remaining=%s", purpose, attempt, request_budget[0] if request_budget else None)
+        if not isinstance(client, OpenAI):
+            return client.chat.completions.create(**parameters)
+        from services.ai_execution import execute_model_request
+        return execute_model_request(parameters, purpose=purpose, attempt=attempt)
     if not json_object or _json_object_supported is False:
-        return client.chat.completions.create(**kwargs)
+        return request(**kwargs)
 
     try:
-        response = client.chat.completions.create(
+        response = request(
             response_format={"type": "json_object"},
             **kwargs,
         )
@@ -93,9 +107,9 @@ def create_chat_completion(
         _remember_json_object_support(False)
         logger.warning(
             "当前模型接口不支持 response_format=json_object，后续请求将不再携带该参数: %s",
-            exc,
+            type(exc).__name__,
         )
-        return client.chat.completions.create(**kwargs)
+        return request(**kwargs)
 
     _remember_json_object_support(True)
     return response

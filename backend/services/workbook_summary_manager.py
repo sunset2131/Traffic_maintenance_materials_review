@@ -1,6 +1,7 @@
 """Independent consumer for persisted asset overview jobs."""
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from services.workbook_extraction_service import claim_summary, process_summary, upgrade_legacy_summaries
@@ -36,11 +37,14 @@ class WorkbookSummaryManager:
             executor.shutdown(wait=wait, cancel_futures=True)
 
     def _consume(self):
+        maintenance_at = 0.0
         try:
             while not self._stop.is_set():
                 self._wake.clear()
                 try:
-                    upgrade_legacy_summaries(self._session_factory)
+                    if time.monotonic() >= maintenance_at:
+                        upgrade_legacy_summaries(self._session_factory)
+                        maintenance_at = time.monotonic() + 60
                     extraction_id = claim_summary(self._session_factory)
                     if extraction_id is not None:
                         process_summary(self._session_factory, extraction_id)

@@ -84,9 +84,9 @@ if "!BACKEND_RUNNING!"=="0" (
         set "START_FAILED=1"
     )
     if "!START_FAILED!"=="0" (
-        "%PROJECT_PYTHON%" -c "import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client" >nul 2>nul
+        "%PROJECT_PYTHON%" -B -c "import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex)" >nul 2>nul
         if errorlevel 1 (
-            echo [ERROR] Portable Python dependencies are incomplete, including Office document support.
+            echo [ERROR] Python dependencies are incomplete, including pywin32 Office COM, Job Object and Mutex support.
             echo [ERROR] Do not run -m pip in localinstall\runtime\python; it is an embeddable runtime without pip.
             echo [ERROR] Run localinstall\export-dependencies.bat on an internet-connected Windows x64 machine,
             echo [ERROR] then copy the regenerated localinstall directory to this machine.
@@ -151,6 +151,9 @@ if "!FRONTEND_RUNNING!"=="0" (
 )
 
 if "!BACKEND_RUNNING!"=="0" (
+    echo [Backend] Starting one API coordinator with owned review subprocesses. Do not add API workers.
+    echo [Backend] BACKEND_RELOAD defaults to false; keep it false in the production .env.
+    echo [Logs] Backend and worker logs use LOG_DIR, default outputs\logs.
     call :launch_service "__run_backend" "%BACKEND_MARKER%" "%BACKEND_PID_FILE%" "%PROJECT_ROOT%backend"
     if errorlevel 1 (
         echo [ERROR] Failed to create the backend process window.

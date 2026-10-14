@@ -19,7 +19,7 @@
 当前版本已经具备可用的完整业务链路：
 
 - 完整审核：上传 ZIP、识别系统与域、解析材料、执行双阶段 AI 审核并保存结果。
-- 后台任务：正式审核提交后立即返回任务 ID，由单 Worker 串行执行；审核期间可以继续查看其他系统和历史报告。
+- 后台任务：正式审核提交后立即返回任务 ID，由绑定数据库的单 API 协调器串行调度独立审核子进程；审核期间可以继续查看其他系统和历史报告。
 - 审核复查：只复审上一轮未通过项，再与上一轮已通过结果合并。
 - 审核证据检索：共用全文与章节／表格索引，按检查项逐步扩大检索范围，保留原文证据和位置。
 - 审核工作台：系统列表、别名管理、审核历史、报告详情、整改清单、原始 JSON 和 PDF 导出；原信息提取页面尚待前端移除。
@@ -97,7 +97,7 @@ python -c "import pymupdf; print(pymupdf.__file__)"
 
 如果服务器使用虚拟环境，请将上面的 `python` 替换为该环境的完整路径，例如 `.venv/bin/python` 或 `.venv\\Scripts\\python.exe`。不要单独使用 `pip`，以免依赖安装到了另一个 Python 环境。
 
-Windows 登录会话下，旧版 `.doc` 优先使用本机 Microsoft Word 转成临时 `.docx`，失败后再用 `antiword`；`.docx`、`.xls`、`.xlsx` 保持 `python-docx`、`xlrd`、`openpyxl` 优先，异常、空结果或可疑文本时使用 Word/Excel 转换回退。Windows 依赖清单包含 `pywin32`，还需要安装并完成 Word/Excel 首次启动与授权。Word 不可用或非 Windows 环境下，如需解析 `.doc`，请安装 `antiword` 并加入 `PATH`，或设置 `ANTIWORD_PATH`。
+Windows 登录会话下，旧版 `.doc` 优先使用本机 Microsoft Word 转成临时 `.docx`，失败后再用 `antiword`；`.docx`、`.xls`、`.xlsx` 保持 `python-docx`、`xlrd`、`openpyxl` 优先，异常、空结果或可疑文本时使用 Word/Excel 转换回退。Windows 依赖清单包含 `pywin32`，除了 Office COM，还用于审核进程树的 Job Object 和数据库协调器的 Mutex；即使关闭 Office 自动化也必须安装。需要 Office 回退时，还应安装并完成 Word/Excel 首次启动与授权。Word 不可用或非 Windows 环境下，如需解析 `.doc`，请安装 `antiword` 并加入 `PATH`，或设置 `ANTIWORD_PATH`。
 
 ### 4.1 便携离线包的依赖更新
 
@@ -118,7 +118,7 @@ localinstall\export-dependencies.bat
 可以用下面的命令确认便携运行时已经包含正确的库：
 
 ```bat
-localinstall\runtime\python\python.exe -c "import pymupdf; print(pymupdf.__file__)"
+localinstall\runtime\python\python.exe -c "import pymupdf,pythoncom,win32com.client,win32api,win32event,win32job,win32process; print(pymupdf.__file__); print('Office COM / Windows Job / Mutex OK')"
 ```
 
 如果服务器无法访问外网，应在可联网机器完成 `export-dependencies.bat` 后再把完整离线包复制过去；服务器上的 embeddable Python 不需要也不应该单独安装 pip。
@@ -153,7 +153,9 @@ python main.py
 
 Windows 部署继续使用根目录的 `project.bat`。选择启动或重启时，启动器先执行前端生产构建，再通过便携 Python 启动 `backend/frontend_server.py`，仅提供 `frontend/dist` 中的静态资源并代理 `/api`。无需修改现有前端端口或 API 地址，也不会向浏览器发送 Vite 开发模块；HTML 不缓存，构建资源按文件名缓存并支持 gzip 压缩。
 
-将项目迁移到服务器后，先停止旧服务并覆盖项目代码，执行 `localinstall\install-offline.bat`，再通过 `project.bat` 启动。内网设备访问时，设置 `.env` 中的 `FRONTEND_HOST=0.0.0.0`，确认 `FRONTEND_PORT` 已在服务器防火墙放通；`VITE_API_PROXY_TARGET` 仍指向服务器本机后端，例如 `http://127.0.0.1:8005`。不必直接对外开放后端端口。
+将项目迁移到服务器后，先通过 `project.bat` 停止旧服务，再增量覆盖项目代码和需要更新的离线依赖，执行 `localinstall\install-offline.bat`，最后通过 `project.bat` 启动。保留生产 `.env`、`data/`、`uploads/` 和已有输出，不用开发机数据库或上传目录覆盖生产数据；不要整目录镜像同步删除服务器文件。新增配置从 `.env.example` 合并到现有 `.env`。后端首次启动会自动给旧 SQLite 表补充可空进度字段及内部缓存/通知字段，不需要手工替换数据库。更新前按“数据与备份”备份。
+
+内网设备访问时，设置 `.env` 中的 `FRONTEND_HOST=0.0.0.0`，确认 `FRONTEND_PORT` 已在服务器防火墙放通；`VITE_API_PROXY_TARGET` 仍指向服务器本机后端，例如 `http://127.0.0.1:8005`。不必直接对外开放后端端口。生产保持 `BACKEND_RELOAD=false` 和单 API worker；同一数据库的第二个协调器会拒绝启动。
 
 手动启动构建资源服务：
 
@@ -181,13 +183,16 @@ PowerShell 执行策略不影响 npm 时，也可以使用 `npm run dev`。
 
 | 配置组 | 关键变量 | 说明 |
 |---|---|---|
-| 服务地址 | `BACKEND_HOST`、`BACKEND_PORT`、`FRONTEND_HOST`、`FRONTEND_PORT` | 本地监听地址和端口 |
+| 服务地址 | `BACKEND_HOST`、`BACKEND_PORT`、`FRONTEND_HOST`、`FRONTEND_PORT`、`BACKEND_RELOAD` | 本地监听地址和端口；后端热重载默认 false |
 | API 代理 | `VITE_API_PROXY_TARGET` | 前端静态服务及 Vite 将 `/api` 请求代理到后端 |
 | 数据存储 | `DATABASE_URL`、`UPLOAD_DIR`、`OUTPUT_DIR` | SQLite、上传文件和输出目录 |
+| 日志 | `LOG_DIR` | 默认 `outputs/logs`，API 与工作进程分别写 `review-{YYYYMMDD}-{pid}.log`；单文件 20 MiB 轮转、保留 3 个备份，日志初始化时清理修改时间超过 8 天的日志 |
 | 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL` | 双阶段审核使用的 OpenAI 兼容接口 |
 | 思考模式 | `AI_THINKING_TYPE`、`AI_REASONING_EFFORT` | GLM 深度思考开关与推理强度；默认 `enabled` + `low` |
-| 审核限制 | `AI_TIMEOUT`、`AI_MAX_RETRIES`、`MAX_TEXT_LENGTH` | 单次模型请求和输入长度限制 |
+| 审核限制 | `AI_TIMEOUT`、`AI_TOTAL_TIMEOUT`、`AI_MAX_RETRIES`、`MAX_TEXT_LENGTH` | SDK 请求超时、单次 AI 请求整体响应时限（默认 600 秒）、提取/评分请求次数预算和输入长度限制 |
 | 审核任务 | `REVIEW_MAX_UPLOAD_BYTES`、`REVIEW_MAX_QUEUED_TASKS`、`REVIEW_ITEM_CONCURRENCY`、`DEBUG_REVIEW_ENDPOINTS_ENABLED` | 上传大小、排队上限、一次审核内检查项并发数（默认 3，最大 8）和同步调试接口开关 |
+| 执行时限 | `REVIEW_TASK_TIMEOUT`、`REVIEW_FILE_TIMEOUT` | 正式审核整体默认 3600 秒，单个材料解析默认 300 秒 |
+| 请求并发 | `API_UPLOAD_CONCURRENCY`、`API_HEAVY_CONCURRENCY` | 上传接收与重请求各默认 2；槽满返回 429 和 `Retry-After: 5` |
 | 审核材料分类 | `MATERIAL_CLASSIFICATION_ENABLED`、`MATERIAL_CLASSIFICATION_CONCURRENCY`、`MATERIAL_CLASSIFICATION_CHUNK_SIZE`、`MATERIAL_CLASSIFICATION_MAX_CHUNKS` | 控制审核证据索引的 AI 分类及批次限制，不生成实体列表 |
 | 材料脱敏 | `MATERIAL_PRIVACY_REDACTION_ENABLED` | 控制审核报告、历史记录和 PDF/XLSX 导出中的 IP、URL、邮箱、电话、主机名和联系人是否脱敏；默认 `true` |
 | 审核通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 审核结束后的负责人邮件通知 |
@@ -373,6 +378,12 @@ AI-1/
 
 SQLite 已启用 WAL。即使交维邮件功能已关闭，已有数据库和附件仍会保留；请继续备份数据库及既有 `data/handover_attachments` 目录。运行中应使用 SQLite Online Backup，或停服并完成 checkpoint 后再复制，不能只复制正在写入的 `.db` 主文件。
 
+多人访问时，数据库读写接口通过同步路由或工作线程执行，报告/清单导出和源文件预览使用独立重请求线程池。正式审核在独立进程中执行，材料解析和 AI 请求也使用受控子进程；Windows 通过 pywin32 Job Object 管理本次进程树，Mutex 防止同库重复启动协调器。审核任务仍逐个运行，并未增加并行审核数量。SQLite 连接设置 `busy_timeout=5000`，WAL 不代表可以部署多个 API 协调器。
+
+任务查询新增可空字段：`phase`、`phase_label`、`current_file`、`completed_files`、`total_files`、`completed_items`、`total_items`、`last_progress_at`、`heartbeat_at`。旧任务和未进入相应阶段的字段可能为 null；计数用于展示当前阶段，不表示整轮百分比。运行任务约每 30 秒刷新心跳，进度写入按约 2 秒节流。详情见 [后端接口清单](docs/backend-api-inventory.md)。
+
+解析按文件产出全文和内容块并复用结果；复审先按目标目录解析，必要时扩大索引；时间线先在 SQL 中过滤、计数和分页，再读取本页报告事实。任务和摘要消费循环在无待办时先做只读预检，减少空轮询写锁。
+
 ## 测试与构建
 
 运行后端测试：
@@ -381,6 +392,8 @@ SQLite 已启用 WAL。即使交维邮件功能已关闭，已有数据库和附
 .\.venv\Scripts\Activate.ps1
 python -m unittest discover -s backend\tests -p "test_*.py"
 ```
+
+本次性能改动的完整后端回归于 2026-10-14 完成，共运行 232 项测试。唯一报告的问题是既有 OS ZIP 样本缺少 `附件一：多域维护组OS转维要求V1.0.docx`，与本次性能改动无关；该样本问题尚未修复。
 
 构建前端：
 
@@ -391,10 +404,17 @@ npm.cmd run build
 
 当前仓库尚未配置前端自动化测试脚本，前端改动至少应执行生产构建并进行桌面、移动视口的关键流程检查。
 
+隔离负载实测使用 42,026,867 字节 ZIP，10 个查询客户端同时查询系统列表、审核详情、活动任务及时间线，并发执行 2 次实际 multipart 上传、文件落盘、SQLite 操作、实际解压、3 个受控解析子进程（逐文件解析含 40 MiB 媒体的 DOCX、共 7,500 个数据行的 XLSX、12 页 PDF）、XLSX 报告导出及模拟 AI 等待。该次测试完成 597 次查询，查询错误 0，整体查询 P95 为 73.59 ms；两次上传均返回 202，各耗时约 1.20 秒；负载测试全流程耗时 4.21 秒。结果记录在 `outputs/review-load-check.json`，测试场景见 `backend/tests/review_load_check.py`。
+
+测试通过同进程 ASGI 调用接口，不经过网络或静态服务代理；材料解析使用实际受控子进程，未调用真实 Office 或 AI。4.21 秒是上述负载测试耗时，不能视为真实完整审核耗时。这是隔离环境的一次实测，不保证服务器上的延迟、吞吐量或耗时。
+
 ## 运行注意事项
 
-- `AI_TIMEOUT` 只限制单次模型调用。一次审核包含多次调用，总耗时可能明显更长。
-- 正式审核任务队列仍是进程内单 Worker；一次审核内部的检查项可按 `REVIEW_ITEM_CONCURRENCY` 有限并发。Uvicorn 必须保持 `--workers 1`；多进程或多实例部署不在当前任务队列保证范围内。
+- 正式审核整体默认最多 3600 秒（`REVIEW_TASK_TIMEOUT`），单个材料解析子进程默认 300 秒（`REVIEW_FILE_TIMEOUT`），Office 转换默认 60 秒。任务超时标记 `REVIEW_TASK_TIMEOUT`；停机/重启后的活动任务标记中断，需重新提交，原上传 ZIP 和历史审核记录保留。
+- `AI_TIMEOUT` 是 SDK 请求超时；`AI_TOTAL_TIMEOUT` 为单次 AI 请求子进程的整体响应时限，默认跟随 `AI_TIMEOUT`（默认 600 秒），覆盖响应读取。等待 AI 槽另有同等时限，每次重试单独计时；600 秒不是整轮审核或所有重试合计时限。SDK 自带重试关闭，提取/评分的 `AI_MAX_RETRIES` 默认 3 是实际请求次数预算，也计入格式回退请求。审核 AI 固定最多 3 槽，后台摘要单独 1 槽。
+- 正式审核由单 API 协调器串行启动独立子进程；一次审核内部的检查项可按 `REVIEW_ITEM_CONCURRENCY` 有限并发。Uvicorn 保持 `--workers 1`，`BACKEND_RELOAD` 默认 false；同库重复协调器会拒绝启动。
+- 上传接收和报告/清单导出、证据预览等重请求各默认并发 2，槽满返回 `429 UPLOAD_BUSY` 或 `429 HEAVY_REQUEST_BUSY`，带 `Retry-After: 5`；任务队列满仍为 `429 REVIEW_QUEUE_FULL`、`Retry-After: 30`。前端应按响应头延后重试，不把繁忙误报为上传中止。
+- 日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`，日期取日志初始化时的本地日期；使用 `RotatingFileHandler` 按大小轮转，单文件上限 20 MiB（20 × 1024 × 1024 字节），保留 3 个备份（`.1`～`.3`）。日志初始化时按文件修改时间清理超过 8 天的 `review-*.log*` 文件。日志记录请求 ID、任务阶段、文件耗时、AI 槽等待及请求耗时；正常任务轮询访问日志降噪。静态服务代理设置连接超时 10 秒、连接池等待 5 秒，读写保持无限等待；池满返回 `503 PROXY_POOL_TIMEOUT`，连接失败返回 `502 PROXY_CONNECTION_FAILED`。
 - 审核报告源文件预览支持 PDF、DOC、DOCX、XLS、XLSX；Office 文件需要在后端机器安装 LibreOffice，或用 `LIBREOFFICE_PATH` 指定 `soffice` 可执行文件。TXT 保留证据文本，不提供版式预览。
 - 若已保存的证据原句无法在源文件中精确命中，仍可打开源文件 PDF，界面会说明未高亮；不会用相似内容代替证据。
 - 若模型接口不支持 `response_format=json_object`，进程会在首次失败后缓存该结果，后续请求不再携带该参数，避免每次都打两枪。

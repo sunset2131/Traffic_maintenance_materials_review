@@ -187,6 +187,12 @@ class FakeSession:
     def __exit__(self, *_args):
         return False
 
+    def expunge_all(self):
+        pass
+
+    def close(self):
+        pass
+
     def get(self, model, key):
         if model is ReviewRun:
             return self.run if self.run and self.run.id == key else None

@@ -8,11 +8,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from config import UPLOAD_DIR
-from db.models import ReviewTask, System
+from db.models import ReviewRun, ReviewTask, System
 from pipeline.orchestrator import run as run_pipeline
 from services.contact_service import stage_replace_system_contacts
 from services.recheck_service import (
@@ -22,12 +22,18 @@ from services.recheck_service import (
     merge_recheck_report,
 )
 from services.review_store import (
+    _json_dumps,
+    _report_for_storage,
+    prepare_new_full_report,
+    prepare_review_report,
     stage_full_review,
     stage_full_review_for_system,
     stage_recheck_review,
 )
 from services.review_task_service import mark_task_failed
-from services.workbook_extraction_service import TEMPLATES, extract_workbooks, stage_run_extractions
+from services.workbook_extraction_service import TEMPLATES, extract_workbooks, prepare_run_extractions, stage_run_extractions
+from services.system_service import build_system_key
+from services.review_observability import progress
 
 
 logger = logging.getLogger(__name__)
@@ -61,7 +67,9 @@ def run_review_task(
     """Run, persist and complete one task; failures become terminal task rows."""
     try:
         task_input = _load_task_input(session_factory, task_id)
+        progress("reading_archive")
         result = _calculate(task_input, session_factory, pipeline_runner)
+        progress("persisting")
         run_id, run_no, system_id = _persist_result(session_factory, task_input, result)
     except ReviewTaskRunError as exc:
         logger.exception("审核任务失败: task_id=%s code=%s", task_id, exc.code)
@@ -163,12 +171,21 @@ def _persist_result(
     task_input: TaskInput,
     result: dict,
 ) -> tuple[int, int, int]:
+    try:
+        prepared, raw_json, targets_json, baseline, extractions = _prepare_result(session_factory, task_input, result)
+    except ReviewTaskRunError:
+        raise
+    except Exception as exc:
+        raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "审核结果保存失败，请重新提交。") from exc
     with session_factory() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         try:
             task = db.get(ReviewTask, task_input.id)
             if task is None or task.status != "running":
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务状态已发生变化。")
+            if (task.task_type, task.system_id, task.base_run_id) != (task_input.task_type, task_input.system_id, task_input.base_run_id):
+                raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务参数已发生变化。")
+            _validate_baseline(db, task_input, prepared, baseline)
 
             if task_input.task_type == "new_full":
                 system, run = stage_full_review(
@@ -176,13 +193,14 @@ def _persist_result(
                     result["report"],
                     task_input.source_file_name,
                     task_input.source_file_size,
+                    prepared=prepared,
                 )
                 contacts = task_input.request_payload.get("contacts")
                 if not isinstance(contacts, list):
                     raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "负责人参数格式不正确。")
                 if stage_replace_system_contacts(db, system.id, contacts) is None:
                     raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "负责人保存失败。")
-                _stage_extractions(db, run, result.get("extractions"))
+                _stage_extractions(db, run, result.get("extractions"), prepared=extractions)
             elif task_input.task_type == "existing_full":
                 staged = stage_full_review_for_system(
                     db,
@@ -190,11 +208,12 @@ def _persist_result(
                     result["report"],
                     task_input.source_file_name,
                     task_input.source_file_size,
+                    prepared=prepared,
                 )
                 if staged is None:
                     raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "目标系统不存在。")
                 system, run = staged
-                _stage_extractions(db, run, result.get("extractions"))
+                _stage_extractions(db, run, result.get("extractions"), prepared=extractions)
             elif task_input.task_type == "recheck":
                 system = db.get(System, task_input.system_id)
                 if system is None or system.latest_run_id != task_input.base_run_id:
@@ -207,17 +226,26 @@ def _persist_result(
                     target_item_names=result["target_item_names"],
                     source_file_name=task_input.source_file_name,
                     source_file_size=task_input.source_file_size,
+                    prepared=prepared,
+                    prepared_raw_json=raw_json,
+                    prepared_targets_json=targets_json,
                 )
                 _stage_extractions(
-                    db, run, result.get("extractions"), inherit_from_run_id=task_input.base_run_id
+                    db, run, result.get("extractions"), inherit_from_run_id=task_input.base_run_id,
+                    prepared=extractions,
                 )
             else:
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务类型不正确。")
 
             task.status = "succeeded"
+            task.phase = "completed"
+            task.phase_label = "审核完成"
+            task.current_file = None
             task.system_id = system.id
             task.review_run_id = run.id
             task.finished_at = datetime.utcnow()
+            task.last_progress_at = task.finished_at
+            task.heartbeat_at = task.finished_at
             task.error_code = None
             task.error_message = None
             task.request_payload_json = None
@@ -229,6 +257,64 @@ def _persist_result(
         except Exception as exc:
             db.rollback()
             raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "审核结果保存失败，请重新提交。") from exc
+
+
+def _find_target_system(db, task_input, prepared):
+    if task_input.task_type == "new_full":
+        key = build_system_key(prepared.identity_name, str(prepared.report.get("domain") or "未知"))
+        return db.scalar(select(System).where(System.system_key == key))
+    return db.get(System, task_input.system_id)
+
+
+def _system_baseline(db, system):
+    if system is None:
+        return None, None, 0
+    run_no = db.scalar(select(func.max(ReviewRun.run_no)).where(ReviewRun.system_id == system.id))
+    return system.id, system.latest_run_id, int(run_no or 0)
+
+
+def _validate_baseline(db, task_input, prepared, baseline):
+    system = _find_target_system(db, task_input, prepared)
+    if task_input.task_type == "recheck" and (system is None or system.latest_run_id != task_input.base_run_id):
+        raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已发生变化，请重新提交。")
+    if _system_baseline(db, system) != baseline:
+        code = "RECHECK_BASE_RUN_STALE" if task_input.task_type == "recheck" else "REVIEW_PERSIST_FAILED"
+        raise ReviewTaskRunError(code, "审核保存基准已发生变化，请重新提交。")
+
+
+def _prepare_result(session_factory, task_input, result):
+    raw_json = targets_json = None
+    if task_input.task_type == "recheck":
+        raw_report = _report_for_storage(result["raw_report"])
+        current_names = {str(item.get("item_name") or "") for item in raw_report.get("check_results") or [] if isinstance(item, dict)}
+        prepared = prepare_review_report(result["merged_report"], current_names)
+        raw_json = _json_dumps(raw_report)
+        targets_json = _json_dumps(result["target_item_names"])
+    elif task_input.task_type == "new_full":
+        prepared = prepare_new_full_report(result["report"], task_input.source_file_name)
+    elif task_input.task_type == "existing_full":
+        prepared = prepare_review_report(result["report"])
+    else:
+        raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务类型不正确。")
+
+    with session_factory() as db:
+        system = _find_target_system(db, task_input, prepared)
+        baseline = _system_baseline(db, system)
+        if task_input.task_type == "recheck" and (system is None or system.latest_run_id != task_input.base_run_id):
+            raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已发生变化，请重新提交。")
+        run = ReviewRun(
+            system_id=baseline[0], run_no=baseline[2] + 1,
+            domain=str(prepared.report.get("domain") or (system.domain if system else "未知")),
+        )
+        inherit_from = task_input.base_run_id if task_input.task_type == "recheck" else None
+        try:
+            extractions = prepare_run_extractions(db, run, result.get("extractions"), inherit_from)
+        except Exception as exc:
+            logger.error("标准清单准备失败: task_id=%s error_type=%s", task_input.id, type(exc).__name__)
+            kinds = TEMPLATES.get(str(run.domain or "").upper(), {"interfaces": None, "assets": None})
+            failed = {kind: {"status": "failed", "error_code": "EXTRACTION_PERSIST_FAILED", "error_message": "清单保存失败，审核结果已保留。"} for kind in kinds}
+            extractions = prepare_run_extractions(db, run, failed, inherit_from)
+    return prepared, raw_json, targets_json, baseline, extractions
 
 
 def _resolve_source_path(relative_path: str) -> Path:
@@ -244,6 +330,7 @@ def _resolve_source_path(relative_path: str) -> Path:
 
 
 def _extract_workbooks(zip_bytes: bytes, domain: str) -> dict:
+    progress("extracting_workbooks", current_file=None)
     try:
         return extract_workbooks(zip_bytes, domain)
     except Exception as exc:
@@ -252,10 +339,10 @@ def _extract_workbooks(zip_bytes: bytes, domain: str) -> dict:
         return {kind: {"status": "failed", "error_code": "EXTRACTION_FAILED", "error_message": "清单提取失败，不影响审核结果。"} for kind in kinds}
 
 
-def _stage_extractions(db, run, parsed, inherit_from_run_id=None):
+def _stage_extractions(db, run, parsed, inherit_from_run_id=None, *, prepared=None):
     try:
         with db.begin_nested():
-            stage_run_extractions(db, run, parsed, inherit_from_run_id)
+            stage_run_extractions(db, run, parsed, inherit_from_run_id, prepared=prepared)
             db.flush()
     except Exception as exc:
         logger.error("标准清单保存失败: run_id=%s error_type=%s", run.id, type(exc).__name__)

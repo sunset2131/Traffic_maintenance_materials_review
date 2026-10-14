@@ -95,6 +95,12 @@ DATA_DIR = BASE_DIR / "data"
 DATABASE_URL, DATABASE_PATH = _database_from_env()
 REVIEW_MAX_UPLOAD_BYTES = _int_from_env("REVIEW_MAX_UPLOAD_BYTES", 200 * 1024 * 1024)
 REVIEW_MAX_QUEUED_TASKS = _int_from_env("REVIEW_MAX_QUEUED_TASKS", 20)
+BACKEND_RELOAD = _bool_from_env("BACKEND_RELOAD", False)
+REVIEW_TASK_TIMEOUT = max(60, _int_from_env("REVIEW_TASK_TIMEOUT", 3600))
+REVIEW_FILE_TIMEOUT = max(10, _int_from_env("REVIEW_FILE_TIMEOUT", 300))
+API_UPLOAD_CONCURRENCY = max(1, _int_from_env("API_UPLOAD_CONCURRENCY", 2))
+API_HEAVY_CONCURRENCY = max(1, _int_from_env("API_HEAVY_CONCURRENCY", 2))
+LOG_DIR = _path_from_env("LOG_DIR", "outputs/logs")
 DEBUG_REVIEW_ENDPOINTS_ENABLED = _bool_from_env("DEBUG_REVIEW_ENDPOINTS_ENABLED", False)
 # 一次审核内检查项并行上限。任务队列仍是全库单 Worker；1 表示检查项串行。
 REVIEW_ITEM_CONCURRENCY = max(1, min(_int_from_env("REVIEW_ITEM_CONCURRENCY", 3), 8))
@@ -108,6 +114,7 @@ AI_API_KEY = os.environ.get("AI_API_KEY", "")
 AI_BASE_URL = os.environ.get("AI_BASE_URL", "https://api.xiaomimimo.com/v1")
 AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求超时（秒）
+AI_TOTAL_TIMEOUT = max(1, _int_from_env("AI_TOTAL_TIMEOUT", AI_TIMEOUT))
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
 # Controls masking of sensitive values copied from uploaded review materials.
 # Keep this enabled by default; disable only in trusted environments.

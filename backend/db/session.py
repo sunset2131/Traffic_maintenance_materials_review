@@ -2,6 +2,8 @@
 Database engine and session management.
 """
 from collections.abc import Generator
+import logging
+import time
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
@@ -40,6 +42,18 @@ SessionLocal = sessionmaker(
     autocommit=False,
     future=True,
 )
+
+
+@event.listens_for(engine, "before_cursor_execute")
+def _sql_started(connection, cursor, statement, parameters, context, executemany):
+    context.review_started = time.monotonic()
+
+
+@event.listens_for(engine, "after_cursor_execute")
+def _sql_finished(connection, cursor, statement, parameters, context, executemany):
+    elapsed = time.monotonic() - context.review_started
+    if elapsed >= 0.5:
+        logging.getLogger(__name__).warning("slow_sql operation=%s elapsed_ms=%s", statement.lstrip().split(None, 1)[0], round(elapsed * 1000))
 
 
 def get_db() -> Generator:

@@ -2,11 +2,12 @@
 Persistence service for review results.
 """
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from config import MATERIAL_PRIVACY_REDACTION_ENABLED
 from db.models import ReviewItem, ReviewRun, System
@@ -27,6 +28,67 @@ from .system_service import (
 PASS_MESSAGE = "交维材料审核通过"
 FAIL_MESSAGE = "交维材料审核未通过，请复审"
 FORCE_PASS_MESSAGE = "人工确认通过"
+
+
+@dataclass(frozen=True)
+class PreparedReviewReport:
+    report: dict
+    json_parts: tuple[str | None, ...]
+    item_values: tuple[dict, ...]
+    item_json_parts: tuple[tuple[str | None, ...], ...]
+    summary_json: str
+    identity_name: str
+
+
+def _json_with_evidence(item: dict, current: bool) -> tuple[str | None, ...]:
+    if not current:
+        return (_json_dumps(item),)
+    content = _json_dumps({key: value for key, value in item.items() if key != "evidence_run_id"})
+    return (content[:-1] + ("," if len(content) > 2 else "") + '"evidence_run_id":', None, "}")
+
+
+def prepare_review_report(report: dict, current_item_names: set[str] | None = None) -> PreparedReviewReport:
+    """Copy, redact and encode a report, leaving numeric evidence IDs unbound."""
+    safe_report = _report_for_storage(report)
+    parts = ["{"]
+    item_values = []
+    item_parts = []
+    for position, (key, value) in enumerate(safe_report.items()):
+        if position:
+            parts.append(",")
+        parts.append(_json_dumps(key) + ":")
+        if key != "check_results" or value is None:
+            parts.append(_json_dumps(value))
+            continue
+        parts.append("[")
+        for item_position, item in enumerate(value or []):
+            if item_position:
+                parts.append(",")
+            current = current_item_names is None or str(item.get("item_name") or "") in current_item_names
+            serialized = _json_with_evidence(item, current)
+            parts.extend(serialized)
+            item_parts.append(serialized)
+            item_values.append(_review_item_values(item))
+        parts.append("]")
+    parts.append("}")
+    return PreparedReviewReport(
+        safe_report, tuple(parts), tuple(item_values), tuple(item_parts),
+        _json_dumps(safe_report.get("summary") or {}),
+        str(report.get("system_name") or "未知系统"),
+    )
+
+
+def _bind_report_json(parts: tuple[str | None, ...], run_id: int) -> str:
+    """Bind only structural ID slots; material text is never substituted."""
+    identity = str(run_id)
+    return "".join(identity if part is None else part for part in parts)
+
+
+def prepare_new_full_report(report: dict, source_file_name: str | None = None) -> PreparedReviewReport:
+    system_name = str(report.get("system_name") or "未知系统")
+    if is_unknown_system_name(system_name):
+        report = {**report, "system_name": build_anonymous_system_name(source_file_name)}
+    return prepare_review_report(report)
 
 
 def save_full_review(
@@ -57,16 +119,13 @@ def stage_full_review(
     report: dict,
     source_file_name: str | None = None,
     source_file_size: int | None = None,
+    *,
+    prepared: PreparedReviewReport | None = None,
 ) -> tuple[System, ReviewRun]:
     """Stage a new-system full review without committing the transaction."""
-    system_name = str(report.get("system_name") or "未知系统")
-    if is_unknown_system_name(system_name):
-        # A new upload without a detectable name must never reuse the shared
-        # historical "未知系统" identity. Keep the generated name in the
-        # persisted report so the system list and its review history agree.
-        system_name = build_anonymous_system_name(source_file_name)
-        report = dict(report)
-        report["system_name"] = system_name
+    prepared = prepared or prepare_new_full_report(report, source_file_name)
+    report = prepared.report
+    system_name = prepared.identity_name
     domain = str(report.get("domain") or "未知")
     system = _get_or_create_system(
         db=db,
@@ -82,6 +141,7 @@ def stage_full_review(
         source_file_name=source_file_name,
         source_file_size=source_file_size,
         update_system_identity=True,
+        prepared=prepared,
     )
     return system, run
 
@@ -120,6 +180,8 @@ def stage_full_review_for_system(
     report: dict,
     source_file_name: str | None = None,
     source_file_size: int | None = None,
+    *,
+    prepared: PreparedReviewReport | None = None,
 ) -> tuple[System, ReviewRun] | None:
     """Stage an existing-system full review without committing."""
     system = db.get(System, system_id)
@@ -132,6 +194,7 @@ def stage_full_review_for_system(
         source_file_name=source_file_name,
         source_file_size=source_file_size,
         update_system_identity=False,
+        prepared=prepared,
     )
     return system, run
 
@@ -178,10 +241,23 @@ def stage_recheck_review(
     target_item_names: list[str],
     source_file_name: str | None = None,
     source_file_size: int | None = None,
+    *,
+    prepared: PreparedReviewReport | None = None,
+    prepared_raw_json: str | None = None,
+    prepared_targets_json: str | None = None,
 ) -> ReviewRun:
     """Stage a merged recheck result without committing."""
-    merged_report = _report_for_storage(merged_report)
-    raw_report = _report_for_storage(raw_report)
+    if prepared is None:
+        raw_report = _report_for_storage(raw_report)
+        current_item_names = {
+            str(item.get("item_name") or "")
+            for item in raw_report.get("check_results") or [] if isinstance(item, dict)
+        }
+        prepared = prepare_review_report(merged_report, current_item_names)
+        prepared_raw_json = _json_dumps(raw_report)
+    elif prepared_raw_json is None:
+        prepared_raw_json = _json_dumps(_report_for_storage(raw_report))
+    merged_report = prepared.report
     summary = merged_report.get("summary") or {}
     status = _status_from_summary(summary)
     result_message = _result_message(status)
@@ -205,26 +281,18 @@ def stage_recheck_review(
         min_score=_to_optional_float(summary.get("min_score")),
         max_score=_to_optional_float(summary.get("max_score")),
         coverage_rate=_to_optional_float(summary.get("coverage_rate")),
-        target_item_names_json=_json_dumps(target_item_names),
+        target_item_names_json=prepared_targets_json if prepared_targets_json is not None else _json_dumps(target_item_names),
         merged_report_json="{}",
-        raw_report_json=_json_dumps(raw_report),
+        raw_report_json=prepared_raw_json,
     )
     db.add(run)
     db.flush()
 
-    current_item_names = {
-        str(item.get("item_name") or "")
-        for item in raw_report.get("check_results") or []
-        if isinstance(item, dict)
-    }
-    for item in merged_report.get("check_results") or []:
-        if str(item.get("item_name") or "") in current_item_names:
-            item["evidence_run_id"] = run.id
-    run.merged_report_json = _json_dumps(merged_report)
+    run.merged_report_json = _bind_report_json(prepared.json_parts, run.id)
+    run.summary_cache_json = prepared.summary_json
     ensure_milestone_summary(db, run, notification_requested=True)
 
-    for item in merged_report.get("check_results") or []:
-        db.add(_build_review_item(run=run, system=system, item=item))
+    _stage_prepared_items(db, run, system, prepared)
 
     system.system_name = run.system_name
     system.domain = run.domain
@@ -293,6 +361,7 @@ def _stage_force_pass_review(
         coverage_rate=_to_optional_float(summary.get("coverage_rate")),
         target_item_names_json=None,
         merged_report_json=_json_dumps(merged_report),
+        summary_cache_json=_json_dumps(merged_report.get("summary") or {}),
         raw_report_json=_json_dumps(raw_report),
     )
     db.add(run)
@@ -346,8 +415,11 @@ def update_system_alias(db: Session, system_id: int, alias) -> dict | None:
 
 
 def run_to_dict(run: ReviewRun) -> dict:
-    report = _loads_json(run.merged_report_json) or {}
-    summary = report.get("summary") if isinstance(report, dict) else {}
+    if run.summary_cache_json is not None:
+        summary = _loads_json(run.summary_cache_json)
+    else:
+        report = _loads_json(run.merged_report_json) or {}
+        summary = report.get("summary") if isinstance(report, dict) else {}
     if not isinstance(summary, dict):
         summary = {}
     return {
@@ -403,6 +475,7 @@ def get_system_runs(db: Session, system_id: int) -> dict | None:
 
     runs = db.execute(
         select(ReviewRun)
+        .options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json))
         .where(ReviewRun.system_id == system_id)
         .order_by(ReviewRun.created_at.desc(), ReviewRun.id.desc())
     ).scalars().all()
@@ -535,8 +608,10 @@ def _stage_full_review_to_system(
     source_file_name: str | None,
     source_file_size: int | None,
     update_system_identity: bool,
+    prepared: PreparedReviewReport | None = None,
 ) -> ReviewRun:
-    report = _report_for_storage(report)
+    prepared = prepared or prepare_review_report(report)
+    report = prepared.report
     system_name = str(report.get("system_name") or system.system_name or "未知系统")
     domain = str(report.get("domain") or system.domain or "未知")
     summary = report.get("summary") or {}
@@ -568,15 +643,13 @@ def _stage_full_review_to_system(
     db.add(run)
     db.flush()
 
-    for item in report.get("check_results") or []:
-        item["evidence_run_id"] = run.id
-    report_json = _json_dumps(report)
+    report_json = _bind_report_json(prepared.json_parts, run.id)
     run.merged_report_json = report_json
+    run.summary_cache_json = prepared.summary_json
     run.raw_report_json = report_json
     ensure_milestone_summary(db, run, notification_requested=True)
 
-    for item in report.get("check_results") or []:
-        db.add(_build_review_item(run=run, system=system, item=item))
+    _stage_prepared_items(db, run, system, prepared)
 
     if update_system_identity:
         system.system_name = system_name
@@ -609,18 +682,32 @@ def _build_review_item(run: ReviewRun, system: System, item: dict) -> ReviewItem
     return ReviewItem(
         run_id=run.id,
         system_id=system.id,
-        item_name=str(item.get("item_name") or "未命名检查项"),
-        score=_to_optional_float(item.get("score")),
-        pass_threshold=_to_int(item.get("pass_threshold"), 80),
-        passed=item.get("pass") is True,
-        score_level=item.get("score_level"),
-        reason=item.get("reason"),
-        missing_fields_json=_json_dumps(item.get("missing_fields") or []),
-        suggestions_json=_json_dumps(item.get("suggestions") or []),
-        deductions_json=_json_dumps(item.get("deductions") or []),
-        fields_json=_json_dumps(item.get("fields") or {}),
         raw_item_json=_json_dumps(item),
+        **_review_item_values(item),
     )
+
+
+def _review_item_values(item: dict) -> dict:
+    return {
+        "item_name": str(item.get("item_name") or "未命名检查项"),
+        "score": _to_optional_float(item.get("score")),
+        "pass_threshold": _to_int(item.get("pass_threshold"), 80),
+        "passed": item.get("pass") is True,
+        "score_level": item.get("score_level"),
+        "reason": item.get("reason"),
+        "missing_fields_json": _json_dumps(item.get("missing_fields") or []),
+        "suggestions_json": _json_dumps(item.get("suggestions") or []),
+        "deductions_json": _json_dumps(item.get("deductions") or []),
+        "fields_json": _json_dumps(item.get("fields") or {}),
+    }
+
+
+def _stage_prepared_items(db: Session, run: ReviewRun, system: System, prepared: PreparedReviewReport) -> None:
+    for values, parts in zip(prepared.item_values, prepared.item_json_parts):
+        db.add(ReviewItem(
+            run_id=run.id, system_id=system.id,
+            raw_item_json=_bind_report_json(parts, run.id), **values,
+        ))
 
 
 def _status_from_summary(summary: dict) -> str:

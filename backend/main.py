@@ -16,6 +16,7 @@ from sqlalchemy import select
 from config import (
     BACKEND_HOST,
     BACKEND_PORT,
+    BACKEND_RELOAD,
     DATABASE_URL,
     DEBUG_REVIEW_ENDPOINTS_ENABLED,
     UPLOAD_DIR,
@@ -68,6 +69,9 @@ from review_task_router import cleanup_stale_review_uploads, router as review_ta
 from address_book_router import router as address_book_router
 from workbook_extraction_router import router as workbook_extraction_router
 from material_template_router import router as material_template_router
+from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
+from services.request_runtime import RequestRuntimeMiddleware, run_heavy
+from services.review_observability import configure_logging
 
 # 日志配置
 logging.basicConfig(
@@ -75,36 +79,44 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger(__name__)
+configure_logging()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期：启动时确保必要目录和数据库表存在"""
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    init_db()
-    removed_uploads = cleanup_stale_review_uploads()
-    interrupted_tasks = recover_interrupted_tasks(SessionLocal)
-    milestone_summary_manager = MilestoneSummaryManager(SessionLocal)
-    workbook_summary_manager = WorkbookSummaryManager(SessionLocal)
-    review_task_manager = ReviewTaskManager(SessionLocal)
-    app.state.milestone_summary_manager = milestone_summary_manager
-    app.state.workbook_summary_manager = workbook_summary_manager
-    app.state.review_task_manager = review_task_manager
-    milestone_summary_manager.start()
-    workbook_summary_manager.start()
-    review_task_manager.start()
-    logger.info(f"上传目录: {UPLOAD_DIR}")
-    logger.info(f"输出目录: {OUTPUT_DIR}")
-    logger.info(f"数据库连接: {DATABASE_URL}")
-    logger.info("清理审核临时上传: %s，恢复中断任务: %s", removed_uploads, interrupted_tasks)
+    coordinator = InstanceLock("coordinator")
+    if not coordinator.acquire():
+        coordinator.close()
+        raise RuntimeError("同一数据库已有审核协调服务运行，禁止重复启动或增加 API workers")
+    managers = []
     try:
+        start_process_runtime()
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        init_db()
+        removed_uploads = cleanup_stale_review_uploads()
+        interrupted_tasks = recover_interrupted_tasks(SessionLocal)
+        milestone_summary_manager = MilestoneSummaryManager(SessionLocal)
+        workbook_summary_manager = WorkbookSummaryManager(SessionLocal)
+        review_task_manager = ReviewTaskManager(SessionLocal)
+        app.state.milestone_summary_manager = milestone_summary_manager
+        app.state.workbook_summary_manager = workbook_summary_manager
+        app.state.review_task_manager = review_task_manager
+        for manager in (milestone_summary_manager, workbook_summary_manager, review_task_manager):
+            managers.append(manager)
+            manager.start()
+        logger.info("上传目录: %s；输出目录: %s", UPLOAD_DIR, OUTPUT_DIR)
+        logger.info("清理审核临时上传: %s，恢复中断任务: %s", removed_uploads, interrupted_tasks)
         yield
     finally:
-        review_task_manager.stop(wait=True)
-        milestone_summary_manager.stop(wait=True)
-        workbook_summary_manager.stop(wait=True)
-        engine.dispose()
+        stop_owned_processes()
+        try:
+            for manager in reversed(managers):
+                manager.stop(wait=True)
+            engine.dispose()
+        finally:
+            coordinator.close()
 
 
 app = FastAPI(
@@ -118,10 +130,11 @@ app.include_router(review_task_router, prefix="/api")
 app.include_router(address_book_router, prefix="/api")
 app.include_router(workbook_extraction_router, prefix="/api")
 app.include_router(material_template_router, prefix="/api")
+app.add_middleware(RequestRuntimeMiddleware)
 
 
 @app.get("/")
-async def health_check():
+def health_check():
     """健康检查"""
     manager = getattr(app.state, "review_task_manager", None)
     with SessionLocal() as db:
@@ -167,12 +180,12 @@ async def review_archive(file: UploadFile = File(...)):
     # 保存到 uploads/ 目录（用于问题排查）
     saved_name = f"{int(time.time())}_{file.filename}"
     saved_path = UPLOAD_DIR / saved_name
-    saved_path.write_bytes(zip_bytes)
+    await run_in_threadpool(saved_path.write_bytes, zip_bytes)
     logger.info(f"文件已保存: {saved_path}")
 
     # 执行审核管道
     try:
-        report = run_pipeline(zip_bytes)
+        report = await run_heavy(run_pipeline, zip_bytes)
     except NotImplementedError as e:
         # 管道中部分模块尚未实现时的友好提示
         raise HTTPException(
@@ -197,14 +210,14 @@ async def review_archive(file: UploadFile = File(...)):
 
 
 @app.get("/api/systems")
-async def get_system_list():
+def get_system_list():
     """获取已审核系统列表。"""
     with SessionLocal() as db:
         return list_systems(db)
 
 
 @app.put("/api/systems/{system_id}/alias")
-async def update_system_display_alias(system_id: int, payload: dict):
+def update_system_display_alias(system_id: int, payload: dict):
     """Set or clear a system display alias."""
     if "alias" not in payload:
         raise HTTPException(status_code=400, detail="缺少系统别名字段 alias")
@@ -223,6 +236,10 @@ async def update_system_display_alias(system_id: int, payload: dict):
 
 @app.post("/api/systems/{system_id}/force-pass")
 async def force_pass_system_review(system_id: int, request: Request):
+    return await run_in_threadpool(_force_pass_system_review, system_id)
+
+
+def _force_pass_system_review(system_id: int):
     """Mark the latest failed review as passed and notify enabled contacts."""
     try:
         with SessionLocal() as db:
@@ -238,7 +255,7 @@ async def force_pass_system_review(system_id: int, request: Request):
 
 
 @app.get("/api/systems/{system_id}/contacts")
-async def get_system_contacts(system_id: int):
+def get_system_contacts(system_id: int):
     """获取某个系统的负责人列表。"""
     with SessionLocal() as db:
         items = list_system_contacts(db, system_id)
@@ -248,7 +265,7 @@ async def get_system_contacts(system_id: int):
 
 
 @app.put("/api/systems/{system_id}/contacts")
-async def update_system_contacts(system_id: int, payload: dict):
+def update_system_contacts(system_id: int, payload: dict):
     """整体覆盖某个系统的负责人列表。"""
     try:
         with SessionLocal() as db:
@@ -269,7 +286,7 @@ async def update_system_contacts(system_id: int, payload: dict):
 
 
 @app.get("/api/systems/{system_id}/runs")
-async def get_system_run_history(system_id: int):
+def get_system_run_history(system_id: int):
     """获取某个系统的审核/复审历史。"""
     with SessionLocal() as db:
         result = get_system_runs(db, system_id)
@@ -279,7 +296,7 @@ async def get_system_run_history(system_id: int):
 
 
 @app.get("/api/review-runs/{run_id}")
-async def get_review_run(run_id: int):
+def get_review_run(run_id: int):
     """获取某次审核的合并报告详情。"""
     with SessionLocal() as db:
         result = get_review_run_detail(db, run_id)
@@ -289,7 +306,7 @@ async def get_review_run(run_id: int):
 
 
 @app.get("/api/review-runs/{run_id}/raw")
-async def get_review_run_raw_report(run_id: int):
+def get_review_run_raw_report(run_id: int):
     """获取某次审核的原始 JSON 和合并后 JSON。"""
     with SessionLocal() as db:
         result = get_review_run_raw(db, run_id)
@@ -299,7 +316,7 @@ async def get_review_run_raw_report(run_id: int):
 
 
 @app.get("/api/milestones")
-async def get_milestone_timeline(
+def get_milestone_timeline(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     processing_status: str | None = Query(None, pattern="^(queued|running|succeeded|failed)$"),
@@ -326,16 +343,18 @@ async def get_system_milestone_timeline(
     status: str | None = Query(None, pattern="^(passed|failed)$"),
     summary_status: str | None = Query(None, pattern="^(pending|generating|ready|failed)$"),
 ):
-    with SessionLocal() as db:
-        result = list_milestones(
-            db,
-            system_id=system_id,
-            limit=limit,
-            offset=offset,
-            processing_status=processing_status,
-            review_status=status,
-            summary_status=summary_status,
-        )
+    def load():
+        with SessionLocal() as db:
+            return list_milestones(
+                db,
+                system_id=system_id,
+                limit=limit,
+                offset=offset,
+                processing_status=processing_status,
+                review_status=status,
+                summary_status=summary_status,
+            )
+    result = await run_in_threadpool(load)
     if result is None:
         raise HTTPException(status_code=404, detail="系统不存在")
     return result
@@ -346,21 +365,20 @@ async def retry_review_milestone_summary(run_id: int, request: Request):
     manager = getattr(request.app.state, "milestone_summary_manager", None)
     if manager is None or not manager.ready:
         raise HTTPException(status_code=503, detail="里程碑说明服务暂不可用")
-    with SessionLocal() as db:
-        if db.get(ReviewRun, run_id) is None:
-            raise HTTPException(status_code=404, detail="审核记录不存在")
-        previous = db.execute(
-            select(ReviewMilestoneSummary).where(ReviewMilestoneSummary.review_run_id == run_id)
-        ).scalar_one_or_none()
-        if previous is None:
-            run = db.get(ReviewRun, run_id)
-            row = ensure_milestone_summary(db, run)
-            db.commit()
-        elif previous.status == "failed":
-            row = retry_milestone_summary(db, run_id)
-        else:
-            raise HTTPException(status_code=409, detail=f"当前说明状态为 {previous.status}，不可重试")
-        response = {"review_run_id": run_id, "summary_status": row.status}
+    def enqueue():
+        with SessionLocal() as db:
+            if db.get(ReviewRun, run_id) is None:
+                raise HTTPException(status_code=404, detail="审核记录不存在")
+            previous = db.execute(select(ReviewMilestoneSummary).where(ReviewMilestoneSummary.review_run_id == run_id)).scalar_one_or_none()
+            if previous is None:
+                row = ensure_milestone_summary(db, db.get(ReviewRun, run_id))
+                db.commit()
+            elif previous.status == "failed":
+                row = retry_milestone_summary(db, run_id)
+            else:
+                raise HTTPException(status_code=409, detail=f"当前说明状态为 {previous.status}，不可重试")
+            return {"review_run_id": run_id, "summary_status": row.status}
+    response = await run_in_threadpool(enqueue)
     manager.wake()
     return response
 
@@ -376,7 +394,7 @@ async def get_review_item_evidence(run_id: int, item_id: int):
 @app.get("/api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/preview.pdf")
 async def get_review_item_evidence_preview(run_id: int, item_id: int, evidence_id: str):
     try:
-        pdf_bytes, matches, preview_status = await run_in_threadpool(_build_item_evidence_preview, run_id, item_id, evidence_id)
+        pdf_bytes, matches, preview_status = await run_heavy(_build_item_evidence_preview, run_id, item_id, evidence_id)
     except EvidencePreviewError as exc:
         raise HTTPException(status_code=exc.http_status, detail={"code": exc.status, "message": exc.message})
     return Response(
@@ -401,9 +419,15 @@ def _build_item_evidence_preview(run_id: int, item_id: int, evidence_id: str):
 
 @app.get("/api/review-runs/{run_id}/report.pdf")
 async def download_review_run_pdf(run_id: int):
+    return await run_heavy(_download_review_run_pdf, run_id)
+
+
+def _download_review_run_pdf(run_id: int):
     """下载某次审核的 PDF 报告。"""
     with SessionLocal() as db:
         run, system, merged_report = _load_review_export(db, run_id)
+        db.expunge_all()
+        db.close()
 
         try:
             pdf_bytes = build_review_pdf(run, merged_report)
@@ -423,9 +447,15 @@ async def download_review_run_pdf(run_id: int):
 
 @app.get("/api/review-runs/{run_id}/report.xlsx")
 async def download_review_run_xlsx(run_id: int):
+    return await run_heavy(_download_review_run_xlsx, run_id)
+
+
+def _download_review_run_xlsx(run_id: int):
     """下载某次审核的 XLSX 报告。"""
     with SessionLocal() as db:
         run, system, merged_report = _load_review_export(db, run_id)
+        db.expunge_all()
+        db.close()
         try:
             xlsx_bytes = build_review_xlsx(run, merged_report)
         except ReportExportLimitError as e:
@@ -471,12 +501,13 @@ async def test_raw(file: UploadFile = File(...)):
     最简测试：直接调用 orchestrator.run()，返回原始报告。
     用于快速验证管道代码是否生效（排除测试框架干扰）。
     """
+    _require_debug_review_endpoints()
     if not file.filename or not file.filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="仅支持 .zip 格式的压缩包")
     zip_bytes = await file.read()
     if not zip_bytes:
         raise HTTPException(status_code=400, detail="上传文件为空")
-    return run_pipeline(zip_bytes)
+    return await run_heavy(run_pipeline, zip_bytes)
 
 
 
@@ -508,8 +539,23 @@ async def test_pipeline(file: UploadFile = File(...)):
     # 保存
     saved_name = f"{int(time.time())}_{file.filename}"
     saved_path = UPLOAD_DIR / saved_name
-    saved_path.write_bytes(zip_bytes)
+    await run_in_threadpool(saved_path.write_bytes, zip_bytes)
 
+    return await run_heavy(_test_pipeline_steps, zip_bytes)
+
+
+def _test_pipeline_steps(zip_bytes):
+    import tempfile
+    from pipeline.archive_handler import material_workspace
+    with tempfile.TemporaryDirectory(prefix="review-debug-") as workspace:
+        token = material_workspace.set(workspace)
+        try:
+            return _run_test_pipeline_steps(zip_bytes)
+        finally:
+            material_workspace.reset(token)
+
+
+def _run_test_pipeline_steps(zip_bytes):
     steps = {}
 
     # ---- Step 1: 解压 + 过滤 ----
@@ -643,4 +689,4 @@ def _require_debug_review_endpoints() -> None:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("main:app", host=BACKEND_HOST, port=BACKEND_PORT, reload=True)
+    uvicorn.run("main:app", host=BACKEND_HOST, port=BACKEND_PORT, reload=BACKEND_RELOAD)

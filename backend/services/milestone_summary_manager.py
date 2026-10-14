@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import hashlib
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Callable
@@ -66,13 +67,16 @@ class MilestoneSummaryManager:
             executor.shutdown(wait=wait, cancel_futures=True)
 
     def _consume_loop(self) -> None:
+        maintenance_at = 0.0
         try:
             while not self._stopping.is_set():
                 self._wake_event.clear()
                 try:
-                    self._recover_expired_claims()
-                    self._backfill_batch()
-                    self._upgrade_legacy_batch()
+                    if time.monotonic() >= maintenance_at:
+                        self._recover_expired_claims()
+                        self._backfill_batch()
+                        self._upgrade_legacy_batch()
+                        maintenance_at = time.monotonic() + 60
                     self._dispatch_pending_notifications()
                     summary_id = claim_next_summary(self._session_factory)
                 except Exception:
@@ -177,6 +181,10 @@ class MilestoneSummaryManager:
 
     def _upgrade_legacy_batch(self, limit: int = 100) -> None:
         with self._session_factory() as db:
+            candidate = db.scalar(select(ReviewMilestoneSummary.id).where(ReviewMilestoneSummary.prompt_version.is_distinct_from(PROMPT_VERSION), ReviewMilestoneSummary.requested_prompt_version.is_distinct_from(PROMPT_VERSION), (ReviewMilestoneSummary.status != "generating") | (ReviewMilestoneSummary.lease_expires_at.is_(None)) | (ReviewMilestoneSummary.lease_expires_at <= datetime.utcnow())).limit(1))
+            if candidate is None:
+                return
+        with self._session_factory() as db:
             try:
                 db.execute(text("BEGIN IMMEDIATE"))
                 now = datetime.utcnow()
@@ -214,6 +222,10 @@ class MilestoneSummaryManager:
                 raise
 
     def _recover_expired_claims(self) -> None:
+        with self._session_factory() as db:
+            candidate = db.scalar(select(ReviewMilestoneSummary.id).where(ReviewMilestoneSummary.status == "generating", (ReviewMilestoneSummary.lease_expires_at.is_(None)) | (ReviewMilestoneSummary.lease_expires_at <= datetime.utcnow())).limit(1))
+            if candidate is None:
+                return
         with self._session_factory() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             now = datetime.utcnow()

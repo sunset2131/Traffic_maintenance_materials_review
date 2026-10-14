@@ -8,13 +8,19 @@ set "PYTHON_RUNTIME=%BUNDLE_DIR%runtime\python"
 set "NODE_RUNTIME=%BUNDLE_DIR%runtime\node"
 set "NPM_CACHE=%BUNDLE_DIR%npm-cache"
 set "MANIFESTS=%BUNDLE_DIR%manifests"
-set "LOG_FILE=%BUNDLE_DIR%install-offline.log"
+set "INSTALL_LOG_DIR=%PROJECT_ROOT%\outputs\logs"
+if not exist "%INSTALL_LOG_DIR%" mkdir "%INSTALL_LOG_DIR%"
+if not exist "%INSTALL_LOG_DIR%" exit /b 1
+set "LOG_FILE=%INSTALL_LOG_DIR%\install-offline.log"
 set "PATH=%NODE_RUNTIME%;%PATH%"
 
 echo ========================================
 echo   Install AI-1 offline dependencies
 echo ========================================
 echo.
+echo [Deployment] Keep the production .env, data and uploads directories when updating code and runtimes.
+echo [Deployment] Backend startup adds missing SQLite progress fields automatically; do not replace the database.
+echo [Logs] Setup result: %LOG_FILE%
 
 call :main
 set "RESULT=%errorlevel%"
@@ -81,9 +87,9 @@ if errorlevel 1 (
 )
 
 echo [1/4] Verifying portable Python 3.11 and backend packages...
-"%PYTHON_RUNTIME%\python.exe" -c "import platform,sys; from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client; assert sys.version_info[:2] == (3,11); assert platform.machine().lower() in ('amd64','x86_64'); print(sys.version); print(ZoneInfo('Asia/Shanghai'))"
+"%PYTHON_RUNTIME%\python.exe" -B -c "import platform,sys; from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); assert sys.version_info[:2] == (3,11); assert platform.machine().lower() in ('amd64','x86_64'); print(sys.version); print(ZoneInfo('Asia/Shanghai')); print('pywin32 Office COM / Job Object / Mutex: OK')"
 if errorlevel 1 (
-    echo [ERROR] Portable Python or backend package verification failed.
+    echo [ERROR] Portable Python verification failed, including pywin32 Office COM / Job Object / Mutex.
     exit /b 1
 )
 
@@ -119,4 +125,7 @@ if not exist "%PROJECT_ROOT%\.env" (
 ) else (
     echo [OK] .env exists. Confirm the AI API address is allowed by the internal network firewall.
 )
+echo [Config] Merge new settings from .env.example into the existing .env; keep BACKEND_RELOAD=false.
+echo [Config] Defaults: upload=2, heavy=2; task=3600s, file=300s, Office=60s, AI response=600s.
+echo [Deployment] Setup does not start the backend or migrate the production database.
 exit /b 0

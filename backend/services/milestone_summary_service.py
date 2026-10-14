@@ -11,7 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from config import AI_API_KEY, AI_MODEL, AI_TIMEOUT
+from config import AI_API_KEY, AI_MODEL, AI_TIMEOUT, AI_TOTAL_TIMEOUT
 from db.models import ReviewMilestoneSummary, ReviewRun
 from pipeline.ai_client import create_chat_completion
 from services.material_privacy import redact_material_payload, redact_material_text
@@ -138,6 +138,7 @@ def generate_milestone_summary(run: ReviewRun) -> tuple[str, str]:
                 {"role": "user", "content": prompt},
             ],
             temperature=0,
+            purpose="milestone_summary",
         )
     except Exception as exc:
         logger.warning("里程碑 AI 摘要请求失败: run_id=%s error_type=%s", run.id, type(exc).__name__)
@@ -168,7 +169,7 @@ def generate_milestone_summary(run: ReviewRun) -> tuple[str, str]:
 
 
 def claim_next_summary(session_factory, *, lease_seconds: int | None = None) -> int | None:
-    lease_seconds = lease_seconds or max(120, AI_TIMEOUT + 120)
+    lease_seconds = lease_seconds or max(120, AI_TOTAL_TIMEOUT + 120)
     now = datetime.utcnow()
     eligible = (
         ReviewMilestoneSummary.attempt_count < MAX_ATTEMPTS,
@@ -255,11 +256,20 @@ def process_milestone_summary(session_factory, summary_id: int) -> None:
             run = db.get(ReviewRun, run_id)
             if run is None:
                 raise MilestoneSummaryError("MILESTONE_REVIEW_RUN_MISSING", "关联审核记录不存在。")
+            run.system
+            db.expunge_all()
+        from services.summary_lease import renew_summary_lease
+        with renew_summary_lease(session_factory, ReviewMilestoneSummary, summary_id, ("requested_prompt_version", "source_report_hash", "attempt_count", "lease_expires_at"), identity) as lease_identity:
             summary, model = generate_milestone_summary(run)
+        identity = tuple(lease_identity)
     except MilestoneSummaryError as exc:
+        if "lease_identity" in locals():
+            identity = tuple(lease_identity)
         _mark_failure(session_factory, summary_id, exc.code, exc.message, identity)
         return
     except Exception as exc:
+        if "lease_identity" in locals():
+            identity = tuple(lease_identity)
         logger.exception("里程碑摘要生成异常: summary_id=%s", summary_id)
         _mark_failure(session_factory, summary_id, "MILESTONE_GENERATION_FAILED", "进度说明生成失败，稍后重试。", identity)
         return

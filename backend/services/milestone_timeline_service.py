@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, func, literal, select, union_all
 from sqlalchemy.orm import Session, load_only
 
 from db.models import ReviewMilestoneSummary, ReviewRun, ReviewTask, System
@@ -46,8 +46,6 @@ def list_milestones(
     )
     if system_id is not None:
         run_query = run_query.where(ReviewRun.system_id == system_id)
-    run_rows = db.execute(run_query).all()
-
     task_query = (
         select(ReviewTask, System)
         .outerjoin(System, System.id == ReviewTask.system_id)
@@ -55,7 +53,34 @@ def list_milestones(
     )
     if system_id is not None:
         task_query = task_query.where(ReviewTask.system_id == system_id)
-    task_rows = db.execute(task_query).all()
+    if processing_status is not None:
+        run_query = run_query.where(func.coalesce(ReviewTask.status, "succeeded") == processing_status)
+        task_query = task_query.where(ReviewTask.status == processing_status)
+    if review_status is not None:
+        run_query = run_query.where(ReviewRun.status == review_status)
+        task_query = task_query.where(literal(False))
+    if summary_status is not None:
+        run_query = run_query.where(func.coalesce(ReviewMilestoneSummary.status, "pending") == summary_status)
+        task_query = task_query.where(literal(False))
+    run_keys = run_query.with_only_columns(
+        literal("run").label("kind"), ReviewRun.id.label("resource_id"),
+        ReviewRun.created_at.label("event_at"),
+        (literal("run:") + cast(ReviewRun.id, String)).label("event_id"),
+        maintain_column_froms=True,
+    )
+    task_keys = task_query.with_only_columns(
+        literal("task").label("kind"), ReviewTask.id.label("resource_id"),
+        func.coalesce(ReviewTask.finished_at, ReviewTask.started_at, ReviewTask.created_at).label("event_at"),
+        (literal("task:") + cast(ReviewTask.id, String)).label("event_id"),
+        maintain_column_froms=True,
+    )
+    candidates = union_all(run_keys, task_keys).subquery()
+    total = db.scalar(select(func.count()).select_from(candidates)) or 0
+    keys = db.execute(select(candidates).order_by(candidates.c.event_at.desc(), candidates.c.event_id.desc()).offset(offset).limit(limit)).all()
+    run_ids = [row.resource_id for row in keys if row.kind == "run"]
+    task_ids = [row.resource_id for row in keys if row.kind == "task"]
+    run_rows = db.execute(run_query.where(ReviewRun.id.in_(run_ids))).all() if run_ids else []
+    task_rows = db.execute(task_query.where(ReviewTask.id.in_(task_ids))).all() if task_ids else []
 
     events = []
     for run, system, summary, task in run_rows:
@@ -101,9 +126,8 @@ def list_milestones(
             events.append((event, None))
 
     events.sort(key=lambda item: (item[0]["event_at"] or "", item[0]["event_id"]), reverse=True)
-    total = len(events)
     page = []
-    for event, run in events[offset:offset + limit]:
+    for event, run in events:
         if run is not None:
             try:
                 facts = build_milestone_facts(run)

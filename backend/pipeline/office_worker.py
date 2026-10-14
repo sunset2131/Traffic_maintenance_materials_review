@@ -77,6 +77,17 @@ def _register_application(window_handle: int, previous_processes: set[int], iden
     temporary = identity_path.with_suffix(".tmp")
     temporary.write_text(json.dumps(identity), encoding="utf-8")
     temporary.replace(identity_path)
+    owner_job = os.environ.get("REVIEW_OWNER_JOB")
+    if owner_job:
+        import win32api
+        import win32job
+        job = win32job.OpenJobObject(win32job.JOB_OBJECT_ASSIGN_PROCESS, False, owner_job)
+        process = win32api.OpenProcess(0x0100 | 0x0001, False, process_id)
+        try:
+            win32job.AssignProcessToJobObject(job, process)
+        finally:
+            process.Close()
+            job.Close()
 
 
 def terminate_owned_application(identity_path: Path, kind: str) -> None:
@@ -116,16 +127,17 @@ def _convert(kind: str, source: str, target: str, identity_path: Path) -> None:
         app = win32com.client.DispatchEx("Word.Application" if kind == "word" else "Excel.Application")
         stage = "identify_instance"
         if kind == "word":
+            window_handle = app.Hwnd
+            _register_application(window_handle, previous_processes, identity_path, kind)
+            owned = True
             if app.Documents.Count:
                 raise RuntimeError("Word instance already has documents; conversion refused")
             app.Visible = False
             app.AutomationSecurity = 3
-            blank_document = app.Documents.Add(Visible=False)
-            window_handle = blank_document.Windows(1).Hwnd
         else:
             window_handle = app.Hwnd
-        _register_application(window_handle, previous_processes, identity_path, kind)
-        owned = True
+            _register_application(window_handle, previous_processes, identity_path, kind)
+            owned = True
         if blank_document is not None:
             blank_document.Close(False)
             blank_document = None
@@ -158,6 +170,8 @@ def _convert(kind: str, source: str, target: str, identity_path: Path) -> None:
             stage = "save_converted"
             document.SaveAs(Filename=target, FileFormat=51, Password="", WriteResPassword="", CreateBackup=False)
     except Exception as exc:
+        if identity_path.exists() and not owned:
+            terminate_owned_application(identity_path, kind)
         raise OfficeConversionError(_describe_error(stage, exc)) from exc
     finally:
         if blank_document is not None:

@@ -4,13 +4,16 @@ from __future__ import annotations
 import os
 import re
 import json
-from concurrent.futures import ThreadPoolExecutor
+import logging
+import threading
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from config import AI_API_KEY, AI_MAX_RETRIES, MATERIAL_CLASSIFICATION_CHUNK_SIZE, MATERIAL_CLASSIFICATION_CONCURRENCY, MATERIAL_CLASSIFICATION_MAX_CHUNKS
 from .ai_client import create_chat_completion
 from .material_security import scrub_classification_text
 
-from .doc_parser import parse_directory, parse_structured_directory
+from .doc_parser import parse_directory, parse_structured_directory, parse_material_directory, SUPPORTED_EXTS
 from .office_converter import office_conversion_session
 
 CATEGORY_TERMS = {
@@ -22,6 +25,7 @@ CATEGORY_TERMS = {
 }
 DETAIL_CATEGORIES = {"asset_host", "interface", "account", "program"}
 DETAIL_RE = re.compile(r"(?:[:：=\t]|\d+\.\d+|/[\w.-]+|\b(?:GET|POST|PUT|DELETE|PATCH)\b)", re.I)
+logger = logging.getLogger(__name__)
 
 
 def classify_block(block: dict) -> dict:
@@ -42,6 +46,7 @@ def classify_block(block: dict) -> dict:
         categories.discard("interface")
     if "program" in categories and not (columns or re.search(r"版本\s*[:：=]|安装路径|配置路径|配置文件\s*[:：=]|端口\s*[:：=]|\d+\.\d+|/[\w.-]+|systemctl|service_name", preview, re.I)):
         categories.discard("program")
+    categories.update(set(block.get("categories") or []) & set(CATEGORY_TERMS))
     result["categories"] = sorted(categories or {"other"})
     return result
 
@@ -53,6 +58,9 @@ class MaterialIndex:
         self.blocks = [classify_block(block) for block in blocks]
         self.files: dict[str, dict] = {}
         self.warnings = []
+        self._lazy_lock = threading.RLock()
+        self._pending_paths = []
+        self._classify_ai = False
         for block in self.blocks:
             path = str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
             entry = self.files.setdefault(path, {"categories": set(), "blocks": []})
@@ -76,20 +84,24 @@ class MaterialIndex:
                 block["file_categories"] = file_categories
 
     def documents_under(self, directory: str) -> list[dict]:
+        with self._lazy_lock:
+            docs = self.docs
         prefix = os.path.relpath(directory, self.root_dir).replace("\\", "/").strip("/")
         if prefix == ".":
-            return list(self.docs)
+            return list(docs)
         result = []
-        for doc in self.docs:
+        for doc in docs:
             path = str(doc.get("path") or "").replace("\\", "/")
             if path.startswith(prefix + "/"):
                 result.append({**doc, "path": path[len(prefix) + 1:]})
         return result
 
     def parse_errors_under(self, directory: str) -> list[str]:
+        with self._lazy_lock:
+            files = self.files
         prefix = os.path.relpath(directory, self.root_dir).replace("\\", "/").strip("/")
         return [
-            path for path, entry in self.files.items()
+            path for path, entry in files.items()
             if any(block.get("parse_error") for block in entry["blocks"])
             and (prefix == "." or path.startswith(prefix + "/"))
         ]
@@ -97,6 +109,8 @@ class MaterialIndex:
     def classify_with_ai(self) -> None:
         if not AI_API_KEY:
             return
+        from services.review_observability import progress
+        progress("classifying", current_file=None)
         batches = []
         current = []
         size = 0
@@ -129,12 +143,15 @@ class MaterialIndex:
             batches = batches[:MATERIAL_CLASSIFICATION_MAX_CHUNKS]
 
         def classify_batch(batch):
+            request_budget = [max(1, AI_MAX_RETRIES)]
             for _attempt in range(max(1, AI_MAX_RETRIES)):
+                if request_budget[0] <= 0:
+                    break
                 try:
                     response = create_chat_completion(messages=[
                         {"role": "system", "content": '将文档内容块多标签分类。返回 {"blocks":[{"id":0,"categories":["asset_host"],"concrete":true}]}。类别仅 asset_host、interface、account、program、intro、other。介绍性架构/功能/集成段落标 intro；仅有具体清单、配置或部署数据才标 concrete=true。网址不是主机；人名不是账号。混合块可多标签。不要提取实体，不推测未出现的信息。'},
                         {"role": "user", "content": json.dumps(batch, ensure_ascii=False)},
-                    ], json_object=True)
+                    ], json_object=True, request_budget=request_budget, purpose="classification", attempt=_attempt + 1)
                     payload = json.loads(response.choices[0].message.content or "{}")
                     items = payload.get("blocks")
                     ids = {entry["id"] for entry in batch}
@@ -143,14 +160,18 @@ class MaterialIndex:
                     if any(not isinstance(item.get("categories"), list) or not item["categories"] or not set(item["categories"]) <= set(CATEGORY_TERMS) | {"other"} or not isinstance(item.get("concrete"), bool) for item in items):
                         raise ValueError("invalid classification")
                     return items, None
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("classification_retry task_id=%s attempt=%s error_type=%s", os.environ.get("REVIEW_TASK_ID"), _attempt + 1, type(exc).__name__)
             return [], "、".join(str(entry["file"]) + "#" + str(entry["id"]) for entry in batch[:3])
 
         if not batches:
             return
         with ThreadPoolExecutor(max_workers=max(1, min(MATERIAL_CLASSIFICATION_CONCURRENCY, len(batches)))) as pool:
-            results = list(pool.map(classify_batch, batches))
+            futures = {pool.submit(classify_batch, batch): position for position, batch in enumerate(batches)}
+            results = []
+            for future in as_completed(futures):
+                results.append(future.result())
+                logger.info("classification_batch_finished task_id=%s batch=%s completed=%s total=%s", os.environ.get("REVIEW_TASK_ID"), futures[future] + 1, len(results), len(batches))
         for items, error in results:
             if error:
                 self.warnings.append(f"分类失败：{error}；保留规则结果并使用关键词检索。")
@@ -167,6 +188,10 @@ class MaterialIndex:
                 block["file_categories"] = sorted(entry["categories"])
 
     def retrieve(self, check_item: dict, synonyms: dict, level: int = 0, directory: str | None = None, limit: int = 24000) -> list[dict]:
+        if level > 0:
+            self.expand()
+        with self._lazy_lock:
+            blocks, files, docs = self.blocks, self.files, self.docs
         fields = check_item.get("required_fields", [])
         terms = [check_item.get("name", ""), *fields]
         for field in fields:
@@ -179,7 +204,7 @@ class MaterialIndex:
             if prefix == ".":
                 prefix = ""
         ranked = []
-        for position, block in enumerate(self.blocks):
+        for position, block in enumerate(blocks):
             content = str(block.get("content") or "")
             if not content:
                 continue
@@ -187,9 +212,12 @@ class MaterialIndex:
             if level == 0 and prefix and not path.startswith(prefix + "/"):
                 continue
             categories = set(block["categories"])
-            lexical = sum(term in (path + " " + content).lower() for term in terms)
+            if "_search_text" not in block:
+                block["_search_text"] = (path + " " + content).lower()
+            normalized = block["_search_text"]
+            lexical = sum(term in normalized for term in terms)
             category_score = len(categories & desired)
-            file_score = len(self.files.get(path, {}).get("categories", set()) & desired)
+            file_score = len(files.get(path, {}).get("categories", set()) & desired)
             if level < 2 and not (lexical or category_score or (level == 1 and file_score)):
                 continue
             score = lexical * 4 + category_score * 2 + file_score
@@ -197,7 +225,7 @@ class MaterialIndex:
         ranked.sort(key=lambda item: item[:2])
         result = []
         used = 0
-        time_docs = {doc.get("path"): doc for doc in self.docs}
+        time_docs = {doc.get("path"): doc for doc in docs}
         for _score, _position, block in ranked:
             if used >= limit:
                 break
@@ -208,12 +236,37 @@ class MaterialIndex:
             used += len(content) + 100
         return result
 
+    def expand(self):
+        with self._lazy_lock:
+            if not self._pending_paths:
+                return
+            extra_docs, extra_blocks = parse_material_directory(self.root_dir, self._pending_paths)
+            extra = MaterialIndex(self.root_dir, extra_docs, extra_blocks)
+            if self._classify_ai:
+                extra.classify_with_ai()
+            expanded = MaterialIndex(self.root_dir, self.docs + extra.docs, self.blocks + extra.blocks)
+            self.docs, self.blocks, self.files = expanded.docs, expanded.blocks, expanded.files
+            self.warnings.extend(expanded.warnings)
+            self.warnings.extend(extra.warnings)
+            self._pending_paths = []
+
 
 @office_conversion_session()
-def build_material_index(root_dir: str, classify_ai: bool = False) -> MaterialIndex:
+def build_material_index(root_dir: str, classify_ai: bool = False, initial_directories: list[str] | None = None) -> MaterialIndex:
     if not os.path.isdir(root_dir):
         raise ValueError("material directory does not exist")
-    index = MaterialIndex(root_dir, parse_directory(root_dir), parse_structured_directory(root_dir))
+    pending = []
+    if initial_directories is None:
+        docs, blocks = parse_material_directory(root_dir)
+    else:
+        selected = [Path(directory).resolve() for directory in initial_directories]
+        paths = [path for path in Path(root_dir).rglob("*") if path.is_file() and path.suffix.lower() in SUPPORTED_EXTS and not path.name.startswith("~$")]
+        initial = [path for path in paths if any(path.resolve().is_relative_to(directory) for directory in selected)]
+        pending = [path for path in paths if path not in initial]
+        docs, blocks = parse_material_directory(root_dir, initial)
+    index = MaterialIndex(root_dir, docs, blocks)
+    index._pending_paths = pending
+    index._classify_ai = classify_ai
     if classify_ai:
         try:
             index.classify_with_ai()

@@ -1,6 +1,8 @@
 """Serve the built frontend and stream same-origin API requests to the backend."""
 import logging
 import os
+import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -56,12 +58,16 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(
-            timeout=None, trust_env=False, follow_redirects=False, transport=transport,
+            timeout=httpx.Timeout(connect=10, pool=5, read=None, write=None),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=30),
+            trust_env=False, follow_redirects=False, transport=transport,
         ) as client:
             app.state.proxy_client = client
             yield
 
     async def proxy_api(request):
+        started = time.monotonic()
+        request_id = uuid.uuid4().hex
         raw_path = request.scope["raw_path"].decode("ascii")
         query = request.scope["query_string"].decode("ascii")
         target = api_target + raw_path + ("?" + query if query else "")
@@ -71,13 +77,17 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
             content=request.stream(),
         )
         try:
+            upstream_request.headers["X-Request-ID"] = request_id
             upstream = await request.app.state.proxy_client.send(upstream_request, stream=True)
         except httpx.RequestError as error:
-            logger.warning("Backend proxy failed: %s", type(error).__name__)
+            logger.warning("proxy_failed request_id=%s path=%s error_type=%s elapsed_ms=%s", request_id, raw_path, type(error).__name__, round((time.monotonic() - started) * 1000))
             return JSONResponse(
-                {"detail": "后端连接失败，请确认后端服务已启动及 VITE_API_PROXY_TARGET 配置正确。"},
-                status_code=502,
+                {"code": "PROXY_POOL_TIMEOUT" if isinstance(error, httpx.PoolTimeout) else "PROXY_CONNECTION_FAILED", "detail": "后端连接失败或连接繁忙，请稍后重试。"},
+                status_code=503 if isinstance(error, httpx.PoolTimeout) else 502,
             )
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        if upstream.status_code >= 400 or elapsed_ms >= 1000 or "review-tasks" not in raw_path:
+            logger.info("proxy_headers_received request_id=%s path=%s status=%s elapsed_ms=%s", request_id, raw_path, upstream.status_code, elapsed_ms)
         response = StreamingResponse(
             upstream.aiter_raw(), status_code=upstream.status_code,
             background=BackgroundTask(upstream.aclose),

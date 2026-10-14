@@ -22,6 +22,8 @@ echo ========================================
 echo   Export AI-1 portable dependencies
 echo ========================================
 echo.
+echo [Deployment] Export dependencies on the build machine, then update production code and runtimes incrementally.
+echo [Deployment] Preserve the server .env, data, uploads and existing outputs; do not ship a development database.
 
 call :main
 set "RESULT=%errorlevel%"
@@ -99,9 +101,9 @@ if errorlevel 1 (
     echo [ERROR] Portable Python package installation failed.
     exit /b 1
 )
-"%PYTHON_RUNTIME%\python.exe" -c "from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,pythoncom,win32com.client,olefile; print(ZoneInfo('Asia/Shanghai'))"
+"%PYTHON_RUNTIME%\python.exe" -B -c "from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,pythoncom,win32com.client,olefile,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); print(ZoneInfo('Asia/Shanghai')); print('pywin32 Office COM / Job Object / Mutex: OK')"
 if errorlevel 1 (
-    echo [ERROR] Portable Python verification failed.
+    echo [ERROR] Portable Python verification failed, including pywin32 Office COM / Job Object / Mutex.
     exit /b 1
 )
 
@@ -157,5 +159,7 @@ echo [6/6] Writing bundle metadata...
     call "%NODE_RUNTIME%\npm.cmd" --version
     echo Python runtime: included
     echo Node.js runtime: included
+    echo Windows pywin32 Office COM / Job Object / Mutex: verified
+    echo Production data: preserve existing .env, database, uploads and outputs
 ) > "%BUNDLE_DIR%bundle-info.txt"
 exit /b 0

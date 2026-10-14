@@ -212,7 +212,10 @@ def _request_ai_score(
     )
 
     last_raw = ""
+    request_budget = [AI_MAX_RETRIES]
     for attempt in range(AI_MAX_RETRIES):
+        if request_budget[0] <= 0:
+            break
         try:
             resp = create_chat_completion(
                 messages=[
@@ -223,6 +226,9 @@ def _request_ai_score(
                     {"role": "user", "content": user_msg},
                 ],
                 json_object=True,
+                request_budget=request_budget,
+                purpose="scoring",
+                attempt=attempt + 1,
             )
             last_raw = resp.choices[0].message.content or ""
         except Exception as e:

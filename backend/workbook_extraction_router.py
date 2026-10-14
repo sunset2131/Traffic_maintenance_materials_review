@@ -9,6 +9,7 @@ from services.report_export import ReportExportLimitError, report_response_heade
 from services.workbook_export import build_extractions_xlsx, build_monitor_xlsx
 from services.monitor_command_service import generate_monitor_commands
 from services.workbook_extraction_service import enqueue_summary_retry, list_run_extractions
+from services.request_runtime import run_heavy
 
 router = APIRouter(tags=["标准清单信息"])
 logger = logging.getLogger(__name__)
@@ -37,13 +38,13 @@ def _download_snapshot(system_id, run_id, export_type):
 
 
 @router.get("/systems/{system_id}/monitor-commands.xlsx", summary="下载监控命令参考表")
-def download_monitor_commands(system_id: int, run_id: int | None = Query(None, ge=1)):
-    return _download_snapshot(system_id, run_id, "monitor-commands")
+async def download_monitor_commands(system_id: int, run_id: int | None = Query(None, ge=1)):
+    return await run_heavy(_download_snapshot, system_id, run_id, "monitor-commands")
 
 
 @router.get("/systems/{system_id}/extractions.xlsx", summary="下载材料提取信息表")
-def download_extractions(system_id: int, run_id: int | None = Query(None, ge=1)):
-    return _download_snapshot(system_id, run_id, "extractions")
+async def download_extractions(system_id: int, run_id: int | None = Query(None, ge=1)):
+    return await run_heavy(_download_snapshot, system_id, run_id, "extractions")
 
 
 @router.get("/systems/{system_id}/extractions")

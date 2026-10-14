@@ -21,6 +21,7 @@ def init_db() -> None:
     db_dir.mkdir(parents=True, exist_ok=True)
     _preserve_legacy_handover_tables()
     Base.metadata.create_all(bind=engine)
+    _migrate_review_progress()
     _migrate_milestone_requested_version()
     _migrate_workbook_extractions()
     _migrate_system_alias()
@@ -32,6 +33,25 @@ def init_db() -> None:
             index.create(bind=engine, checkfirst=True)
     if DATABASE_PATH is not None:
         logger.info("数据库文件: %s", DATABASE_PATH)
+
+
+def _migrate_review_progress() -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    additions = {
+        "phase": "VARCHAR(64)", "phase_label": "VARCHAR(128)", "current_file": "VARCHAR(1024)",
+        "completed_files": "INTEGER", "total_files": "INTEGER", "completed_items": "INTEGER",
+        "total_items": "INTEGER", "last_progress_at": "DATETIME", "heartbeat_at": "DATETIME",
+    }
+    with engine.begin() as connection:
+        columns = {column["name"] for column in inspect(connection).get_columns("review_tasks")}
+        for name, definition in additions.items():
+            if name not in columns:
+                connection.exec_driver_sql(f'ALTER TABLE review_tasks ADD COLUMN "{name}" {definition}')
+        run_columns = {column["name"] for column in inspect(connection).get_columns("review_runs")}
+        if "summary_cache_json" not in run_columns:
+            connection.exec_driver_sql("ALTER TABLE review_runs ADD COLUMN summary_cache_json TEXT")
+        connection.exec_driver_sql("UPDATE review_runs SET summary_cache_json = CASE WHEN json_valid(merged_report_json) THEN json_extract(merged_report_json, '$.summary') ELSE '{}' END WHERE summary_cache_json IS NULL")
 
 
 def _migrate_milestone_requested_version() -> None:

@@ -7,6 +7,7 @@
 转换结果仅在当前解析任务内复用，任务结束清理，不修改源文件。
 """
 import logging
+import io
 import json
 import os
 import re
@@ -15,6 +16,8 @@ import subprocess
 import tempfile
 import zipfile
 import unicodedata
+import time
+from contextvars import ContextVar
 from functools import lru_cache
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +32,40 @@ from config import ANTIWORD_MAP, ANTIWORD_PATH
 from .office_converter import convert_office_file, office_conversion_session
 
 logger = logging.getLogger(__name__)
+_bundle_cache = ContextVar("parser_bundle_cache", default=None)
+
+
+def _word_document(file_path):
+    from docx import Document
+    def load_document():
+        with zipfile.ZipFile(file_path) as source:
+            media = [entry for entry in source.infolist() if entry.filename.startswith("word/media/")]
+            if not media:
+                return Document(file_path)
+            content = io.BytesIO()
+            with zipfile.ZipFile(content, "w", compression=zipfile.ZIP_STORED) as target:
+                for entry in source.infolist():
+                    target.writestr(entry.filename, b"" if entry.filename.startswith("word/media/") else source.read(entry))
+        content.seek(0)
+        return Document(content)
+    cache = _bundle_cache.get()
+    if cache is None:
+        return load_document()
+    key = ("word", file_path)
+    if key not in cache:
+        cache[key] = load_document()
+    return cache[key]
+
+
+def _table_text_rows(table):
+    cache = _bundle_cache.get()
+    key = ("table", table._tbl)
+    if cache is not None and key in cache:
+        return cache[key]
+    rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+    if cache is not None:
+        cache[key] = rows
+    return rows
 
 # 支持的文件扩展名（小写，含点）
 SUPPORTED_EXTS = {".txt", ".docx", ".doc", ".xlsx", ".xls", ".pdf"}
@@ -91,7 +128,7 @@ def _parse_docx(file_path: str) -> str:
     """
     from docx import Document
 
-    doc = Document(file_path)
+    doc = _word_document(file_path)
 
     parts = []
 
@@ -105,8 +142,7 @@ def _parse_docx(file_path: str) -> str:
     for table in doc.tables:
         if parts:
             parts.append("")  # 表前空行，分隔正文/上一张表
-        for row in table.rows:
-            cells = [cell.text.strip() if cell.text else "" for cell in row.cells]
+        for cells in _table_text_rows(table):
             parts.append("\t".join(cells))
 
     return "\n".join(parts)
@@ -641,7 +677,7 @@ def _structured_docx(file_path: str, relative_path: str) -> list[dict]:
     from docx import Document
     from docx.oxml.ns import qn
 
-    doc = Document(file_path)
+    doc = _word_document(file_path)
     blocks: list[dict] = []
     section_title = ""
     section_by_node = {}
@@ -667,8 +703,8 @@ def _structured_docx(file_path: str, relative_path: str) -> list[dict]:
 
     for table_index, table in enumerate(doc.tables, start=1):
         table_header = None
-        for row_index, row in enumerate(table.rows, start=1):
-            cells = [clean_text(cell.text or "") for cell in row.cells]
+        for row_index, row in enumerate(_table_text_rows(table), start=1):
+            cells = [clean_text(value) for value in row]
             if not any(cells):
                 continue
             is_header = table_header is None and _looks_like_structured_header(cells)
@@ -693,7 +729,7 @@ def _structured_docx(file_path: str, relative_path: str) -> list[dict]:
     for section_index, section in enumerate(doc.sections, start=1):
         for kind, container in (("header", section.header), ("footer", section.footer)):
             parts = [p.text or "" for p in container.paragraphs]
-            parts.extend("\t".join(cell.text.strip() for cell in row.cells) for table in container.tables for row in table.rows)
+            parts.extend("\t".join(row) for table in container.tables for row in _table_text_rows(table))
             text_box_parts = [
                 node.text for node in container._element.iter(qn("w:t"))
                 if node.text and node.getparent() is not None
@@ -735,8 +771,14 @@ def _structured_xlsx(file_path: str, relative_path: str) -> list[dict]:
     wb = load_workbook(file_path, read_only=True, data_only=True)
     try:
         for sheet in wb.worksheets:
+            if (sheet.max_row or 0) * (sheet.max_column or 0) > 500000:
+                raise ValueError("工作表超出解析单元格限制")
             header = None
+            cell_count = 0
             for row_number, row in enumerate(sheet.iter_rows(values_only=True), start=1):
+                cell_count += len(row)
+                if cell_count > 500000:
+                    raise ValueError("工作表超出解析单元格限制")
                 cells = ["" if value is None else str(value).strip() for value in row]
                 if not any(cells):
                     continue
@@ -791,6 +833,8 @@ def _structured_pdf(file_path: str, relative_path: str) -> list[dict]:
     blocks: list[dict] = []
     with pdfplumber.open(file_path) as pdf:
         for page_number, page in enumerate(pdf.pages, start=1):
+            started = time.monotonic()
+            logger.info("pdf_page_started task_id=%s file=%s page=%s", os.environ.get("REVIEW_TASK_ID"), relative_path, page_number)
             text = clean_text(page.extract_text() or "")
             if text:
                 blocks.append(_structured_block(relative_path, text, {
@@ -815,6 +859,8 @@ def _structured_pdf(file_path: str, relative_path: str) -> list[dict]:
                         "sheet": None,
                         "line": None,
                     }, f"page-{page_number}-table-{table_index}-row-{row_index}", _column_metadata(cells, header or []), header or []))
+            logger.info("pdf_page_finished task_id=%s file=%s page=%s elapsed_ms=%s", os.environ.get("REVIEW_TASK_ID"), relative_path, page_number, round((time.monotonic() - started) * 1000))
+            page.close()
     return blocks
 
 
@@ -864,6 +910,73 @@ def _location_sort_key(location: dict | None) -> tuple:
         location.get("paragraph") or 0,
         location.get("table") or 0,
     )
+
+
+@office_conversion_session()
+def parse_file_bundle(file_path: str, relative_path: str) -> dict:
+    token = _bundle_cache.set({})
+    started = time.monotonic()
+    logger.info("file_parse_started task_id=%s file=%s bytes=%s", os.environ.get("REVIEW_TASK_ID"), relative_path, os.path.getsize(file_path))
+    try:
+        try:
+            blocks = _parse_structured_file(file_path, relative_path)
+        except Exception as exc:
+            blocks = [{"file_name": os.path.basename(file_path), "path": relative_path, "content": "", "source_location": {}, "parse_error": type(exc).__name__}]
+        ext = Path(file_path).suffix.lower()
+        if ext in {".docx", ".txt"} or any(block.get("parse_error") for block in blocks):
+            doc = parse_file(file_path)
+        else:
+            parts = []
+            previous_sheet = None
+            for block in blocks:
+                sheet = block.get("source_location", {}).get("sheet")
+                if sheet and sheet != previous_sheet:
+                    if previous_sheet is not None:
+                        parts.append(f"=== {sheet} ===")
+                    previous_sheet = sheet
+                if ext == ".pdf" and block.get("source_location", {}).get("table"):
+                    continue
+                content = str(block.get("content") or "")
+                if content.startswith("表头："):
+                    content = content.partition("\n")[2]
+                parts.append(content)
+            content = clean_text("\n".join(parts))
+            times = extract_document_time_info(content)
+            doc = {"file_name": os.path.basename(file_path), "content": content, "file_time": _file_time_entry(file_path), "file_time_candidates": _file_time_candidates(file_path), "content_time": times["time"], "content_time_candidates": times["time_candidates"], "content_time_ai_review": times["time_ai_review"]} if content else None
+        if doc is not None:
+            doc["path"] = relative_path
+        logger.info("file_parse_finished task_id=%s file=%s elapsed_ms=%s blocks=%s characters=%s", os.environ.get("REVIEW_TASK_ID"), relative_path, round((time.monotonic() - started) * 1000), len(blocks), len(doc.get("content", "")) if doc else 0)
+        return {"doc": doc, "blocks": blocks}
+    finally:
+        _bundle_cache.reset(token)
+
+
+def parse_material_directory(root_dir: str, paths=None) -> tuple[list[dict], list[dict]]:
+    from config import REVIEW_FILE_TIMEOUT
+    from services.process_control import OwnedProcess
+    from services.review_observability import progress
+    paths = sorted(paths if paths is not None else (path for path in Path(root_dir).rglob("*") if path.is_file() and path.suffix.lower() in SUPPORTED_EXTS and not path.name.startswith("~$")))
+    docs, blocks = [], []
+    for position, path in enumerate(paths):
+        relative = path.relative_to(root_dir).as_posix()
+        progress("parsing", current_file=relative, completed_files=position, total_files=len(paths))
+        try:
+            if os.environ.get("REVIEW_TASK_ID"):
+                with tempfile.TemporaryDirectory(prefix="review-parser-", dir=os.environ.get("REVIEW_WORKSPACE_PARENT")) as temporary:
+                    output = Path(temporary) / "result.json"
+                    with OwnedProcess("parse", [str(path), relative, str(output)]) as process:
+                        process.wait(REVIEW_FILE_TIMEOUT)
+                        result = json.loads(output.read_text(encoding="utf-8"))
+            else:
+                result = parse_file_bundle(str(path), relative)
+        except Exception as exc:
+            logger.warning("file_parse_failed task_id=%s file=%s error_type=%s", os.environ.get("REVIEW_TASK_ID"), relative, type(exc).__name__)
+            result = {"doc": None, "blocks": [{"path": relative, "file_name": path.name, "content": "", "source_location": {}, "parse_error": type(exc).__name__}]}
+        if result["doc"]:
+            docs.append(result["doc"])
+        blocks.extend(result["blocks"])
+        progress(completed_files=position + 1)
+    return docs, blocks
 
 
 def _file_time_entry(file_path: str) -> dict:

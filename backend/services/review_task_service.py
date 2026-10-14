@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any, Callable
 
 from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from config import REVIEW_MAX_QUEUED_TASKS
 from db.models import ReviewRun, ReviewTask, System
@@ -95,6 +95,11 @@ def create_review_task(
 def claim_next_task(session_factory: Callable[[], Session]) -> int | None:
     """Atomically transition the oldest queued task to running."""
     with session_factory() as db:
+        if db.scalar(select(ReviewTask.id).where(ReviewTask.status == "running").limit(1)) is not None:
+            return None
+        if db.scalar(select(ReviewTask.id).where(ReviewTask.status == "queued").limit(1)) is None:
+            return None
+    with session_factory() as db:
         _begin_immediate(db)
         try:
             running_id = db.execute(
@@ -116,6 +121,10 @@ def claim_next_task(session_factory: Callable[[], Session]) -> int | None:
 
             task.status = "running"
             task.started_at = datetime.utcnow()
+            task.phase = "reading_archive"
+            task.phase_label = "读取压缩包"
+            task.last_progress_at = task.started_at
+            task.heartbeat_at = task.started_at
             task.finished_at = None
             task.error_code = None
             task.error_message = None
@@ -145,8 +154,11 @@ def mark_task_failed(
             if task.status not in ACTIVE_STATUSES:
                 raise RuntimeError(f"审核任务状态不可失败: {task.status}")
             task.status = "failed"
+            task.phase = "failed"
+            task.phase_label = "审核失败"
             task.review_run_id = None
             task.finished_at = datetime.utcnow()
+            task.last_progress_at = task.finished_at
             task.error_code = str(code or "REVIEW_PIPELINE_FAILED")[:64]
             task.error_message = _short_text(message, ERROR_MESSAGE_LIMIT)
             task.request_payload_json = None
@@ -167,6 +179,8 @@ def recover_interrupted_tasks(session_factory: Callable[[], Session]) -> int:
             now = datetime.utcnow()
             for task in tasks:
                 task.status = "failed"
+                task.phase = "failed"
+                task.phase_label = "审核失败"
                 task.review_run_id = None
                 task.finished_at = now
                 task.error_code = "REVIEW_TASK_INTERRUPTED"
@@ -203,14 +217,14 @@ def list_review_tasks(db: Session, *, active: bool, limit: int = 20) -> dict:
 def _load_run(db: Session, run_id: int | None) -> ReviewRun | None:
     if run_id is None:
         return None
-    return db.get(ReviewRun, run_id)
+    return db.scalar(select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.id == run_id))
 
 
 def _load_runs(db: Session, run_ids: list[int | None]) -> dict[int, ReviewRun]:
     ids = sorted({run_id for run_id in run_ids if run_id is not None})
     if not ids:
         return {}
-    rows = db.execute(select(ReviewRun).where(ReviewRun.id.in_(ids))).scalars().all()
+    rows = db.execute(select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.id.in_(ids))).scalars().all()
     return {run.id: run for run in rows}
 
 
@@ -244,12 +258,22 @@ def review_task_to_dict(task: ReviewTask, run: ReviewRun | None = None) -> dict:
         "created_at": _iso(task.created_at),
         "started_at": _iso(task.started_at),
         "finished_at": _iso(task.finished_at),
+        "phase": task.phase,
+        "phase_label": task.phase_label,
+        "current_file": task.current_file,
+        "completed_files": task.completed_files,
+        "total_files": task.total_files,
+        "completed_items": task.completed_items,
+        "total_items": task.total_items,
+        "last_progress_at": _iso(task.last_progress_at),
+        "heartbeat_at": _iso(task.heartbeat_at),
     }
 
 
 def _run_summary_value(run: ReviewRun, key: str) -> int:
     try:
-        return int((json.loads(run.merged_report_json or "{}").get("summary") or {}).get(key) or 0)
+        summary = json.loads(run.summary_cache_json) if run.summary_cache_json is not None else (json.loads(run.merged_report_json or "{}").get("summary") or {})
+        return int((summary or {}).get(key) or 0)
     except (TypeError, ValueError, json.JSONDecodeError):
         return 0
 

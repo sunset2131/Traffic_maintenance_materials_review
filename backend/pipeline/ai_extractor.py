@@ -275,7 +275,10 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
     user_msg = COMMON_PROMPT + field_prompt + "\n\n【材料内容】\n" + text
 
     last_raw = ""
+    request_budget = [AI_MAX_RETRIES]
     for attempt in range(AI_MAX_RETRIES):
+        if request_budget[0] <= 0:
+            break
         try:
             resp = create_chat_completion(
                 messages=[
@@ -286,6 +289,9 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
                     {"role": "user", "content": user_msg},
                 ],
                 json_object=True,
+                request_budget=request_budget,
+                purpose="extract:" + str(check_item.get("name", "")),
+                attempt=attempt + 1,
             )
             last_raw = resp.choices[0].message.content or ""
         except Exception as e:

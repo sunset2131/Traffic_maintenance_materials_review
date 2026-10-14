@@ -11,6 +11,8 @@
 import json
 import logging
 import os
+import tempfile
+from functools import wraps
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from config import (
@@ -19,9 +21,9 @@ from config import (
     REVIEW_ITEM_CONCURRENCY,
 )
 
-from .archive_handler import extract_and_filter, sanitize_os_account_workbooks
+from .archive_handler import extract_and_filter, sanitize_os_account_workbooks, material_workspace
 from .domain_detector import detect_domain
-from .doc_parser import parse_directory
+from .doc_parser import parse_directory, parse_material_directory
 from .ai_extractor import extract_fields
 from .rule_prescreener import prescreen
 from .ai_decision import make_decision
@@ -30,6 +32,20 @@ from .material_index import MaterialIndex, build_material_index
 from utils.time_utils import select_check_item_time
 
 logger = logging.getLogger(__name__)
+from services.review_observability import progress
+
+
+def _owned_workspace(function):
+    @wraps(function)
+    def wrapped(*arguments, **kwargs):
+        with tempfile.TemporaryDirectory(prefix="review-task-", dir=os.environ.get("REVIEW_WORKSPACE_PARENT")) as workspace:
+            token = material_workspace.set(workspace)
+            try:
+                return function(*arguments, **kwargs)
+            finally:
+                material_workspace.reset(token)
+                logger.info("review_workspace_cleanup task_id=%s", os.environ.get("REVIEW_TASK_ID"))
+    return wrapped
 
 
 def load_rules() -> list[dict]:
@@ -38,6 +54,12 @@ def load_rules() -> list[dict]:
     with open(rules_path, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data.get("check_items", [])
+
+
+def _fallback_documents(directory):
+    if os.environ.get("REVIEW_TASK_ID"):
+        return parse_material_directory(directory)[0]
+    return parse_directory(directory)
 
 
 def load_synonyms() -> dict:
@@ -81,6 +103,7 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
     return matched
 
 
+@_owned_workspace
 def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     """
     执行审核管道。
@@ -94,16 +117,12 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     """
     # 1. 解压 + 过滤
     extract_dir = extract_and_filter(zip_bytes)
+    progress("detecting_domain")
     domain_info = detect_domain(extract_dir)
     domain = domain_info["domain"]
     check_dirs = domain_info["check_dirs"]
     if domain == "OS":
         sanitize_os_account_workbooks(extract_dir)
-    try:
-        material_index = build_material_index(extract_dir, classify_ai=MATERIAL_CLASSIFICATION_ENABLED)
-    except Exception:
-        logger.exception("material index build failed; using legacy parsing")
-        material_index = None
     logger.info(f"解压完成: {extract_dir}")
 
     logger.info(f"域识别: {domain}, 检查项目录数: {len(check_dirs)}")
@@ -126,6 +145,13 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
             len(missing_target_items),
         )
 
+    initial_directories = [item["dir"]["path"] for item in items if item["dir"].get("path")] if target_item_names is not None else None
+    try:
+        material_index = build_material_index(extract_dir, classify_ai=MATERIAL_CLASSIFICATION_ENABLED, initial_directories=initial_directories)
+    except Exception:
+        logger.exception("material index build failed; using legacy parsing")
+        material_index = None
+    progress("reviewing", current_file=None, completed_items=0, total_items=len(items))
     decisions, all_docs, coverage_docs = _run_check_items(items, synonyms, material_index)
 
     # 5. 材料覆盖分析
@@ -171,7 +197,10 @@ def _run_check_items(items: list[dict], synonyms: dict, material_index: Material
     logger.info("检查项并行: workers=%s items=%s", workers, len(items))
 
     if workers == 1:
-        outcomes = [_review_one_item(item, synonyms, material_index) for item in items]
+        outcomes = []
+        for item in items:
+            outcomes.append(_review_one_item(item, synonyms, material_index))
+            progress("reviewing", completed_items=len(outcomes))
     else:
         outcomes = [None] * len(items)
         errors: list[tuple[int, BaseException]] = []
@@ -184,6 +213,7 @@ def _run_check_items(items: list[dict], synonyms: dict, material_index: Material
                 index = future_map[future]
                 try:
                     outcomes[index] = future.result()
+                    progress("reviewing", completed_items=sum(outcome is not None for outcome in outcomes))
                 except Exception as exc:
                     logger.exception(
                         "检查项失败: %s",
@@ -207,6 +237,7 @@ def _run_check_items(items: list[dict], synonyms: dict, material_index: Material
 def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex | None = None) -> tuple[dict, list[dict], list[dict]]:
     """Parse, extract, score one check item. NotImplementedError becomes a placeholder."""
     rule = item["rule"]
+    logger.info("review_item_started task_id=%s item_name=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"))
     check_dir = item["dir"]
     docs: list[dict] = []
     extracted: dict = {}
@@ -231,20 +262,22 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
 
     try:
         try:
-            docs = material_index.documents_under(check_dir["path"]) if material_index else parse_directory(check_dir["path"])
+            docs = material_index.documents_under(check_dir["path"]) if material_index else _fallback_documents(check_dir["path"])
         except Exception:
             if material_index is None:
                 raise
             logger.warning("材料索引读取失败，使用原目录解析。", exc_info=True)
-            docs = parse_directory(check_dir["path"])
+            docs = _fallback_documents(check_dir["path"])
         coverage_docs = _collect_coverage_docs(check_dir["path"])
         extracted = extract_fields(rule, docs, synonyms=synonyms, material_index=material_index, directory=check_dir["path"])
+        logger.info("review_item_extracted task_id=%s item_name=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"))
         prescreen_result = prescreen(rule, extracted)
         missing = prescreen_result.get("missing_fields", [])
         evidence = "\n\n".join(
             f"--- {d['file_name']} ---\n{d['content']}" for d in docs
         )
         decision = make_decision(rule, extracted, missing, evidence, synonyms=synonyms)
+        logger.info("review_item_finished task_id=%s item_name=%s review_status=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"), decision.get("review_status"))
         decision["item_name"] = rule.get("name", check_dir["name"])
         parse_errors = material_index.parse_errors_under(check_dir["path"]) if material_index else []
         if parse_errors:

@@ -364,7 +364,7 @@ class MilestoneSummaryTest(unittest.TestCase):
                 main_module, "cleanup_stale_review_uploads", return_value=0
             ), patch.object(main_module, "SessionLocal", self.Session), patch.object(
                 main_module, "engine", disposable
-            ):
+            ), patch("services.process_control.DATABASE_URL", str(root / "isolated.db")):
                 async with main_module.lifespan(app):
                     self.assertTrue(app.state.milestone_summary_manager.ready)
 

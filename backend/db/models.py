@@ -56,6 +56,7 @@ class System(Base):
 
 class ReviewRun(Base):
     __tablename__ = "review_runs"
+    __table_args__ = (Index("ix_review_runs_system_created_id", "system_id", "created_at", "id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     system_id: Mapped[int] = mapped_column(ForeignKey("systems.id"), nullable=False, index=True)
@@ -75,6 +76,7 @@ class ReviewRun(Base):
     min_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     max_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     coverage_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    summary_cache_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     target_item_names_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     merged_report_json: Mapped[str] = mapped_column(Text, nullable=False)
     raw_report_json: Mapped[str] = mapped_column(Text, nullable=False)
@@ -123,6 +125,15 @@ class ReviewTask(Base):
     source_file_name: Mapped[str] = mapped_column(String(512), nullable=False)
     source_file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     source_file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    phase: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    phase_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    current_file: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    completed_files: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_files: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completed_items: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_items: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_progress_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     request_payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -68,7 +69,7 @@ class OfficeConversionSession:
             if key in self.cache:
                 return self.cache[key]
             if self.directory is None:
-                self.directory = tempfile.TemporaryDirectory(prefix="review-office-")
+                self.directory = tempfile.TemporaryDirectory(prefix="review-office-", dir=os.environ.get("REVIEW_WORKSPACE_PARENT"))
             output_dir = Path(self.directory.name) / str(len(self.cache))
             output_dir.mkdir()
             target = output_dir / ("converted.docx" if kind == "word" else "converted.xlsx")
@@ -87,6 +88,8 @@ class OfficeConversionSession:
             return result
 
     def _run_worker(self, source: Path, target: Path, identity: Path, kind: str) -> tuple[str | None, str]:
+        started = time.monotonic()
+        logger.info("office_conversion_started task_id=%s kind=%s file=%s timeout=%s", os.environ.get("REVIEW_TASK_ID"), kind, source.name, OFFICE_AUTOMATION_TIMEOUT)
         worker = Path(__file__).with_name("office_worker.py")
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
         try:
@@ -107,6 +110,7 @@ class OfficeConversionSession:
         except Exception as exc:
             return None, f"{kind} 转换进程不可用：{type(exc).__name__}"
         finally:
+            logger.info("office_conversion_finished task_id=%s kind=%s file=%s elapsed_ms=%s", os.environ.get("REVIEW_TASK_ID"), kind, source.name, round((time.monotonic() - started) * 1000))
             try:
                 terminate_owned_application(identity, kind)
             except Exception:

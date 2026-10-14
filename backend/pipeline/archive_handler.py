@@ -10,6 +10,7 @@ import tempfile
 import zipfile
 from datetime import datetime
 from io import BytesIO
+from contextvars import ContextVar
 
 from openpyxl import load_workbook
 
@@ -18,6 +19,7 @@ from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, IGNORE_FILE_SUFFIXES
 logger = logging.getLogger(__name__)
 ZIP_METADATA_FILE = ".review_zip_metadata.json"
 OS_ACCOUNT_WORKBOOK = "11.1 主机账号清单.xlsx"
+material_workspace = ContextVar("material_workspace", default=None)
 
 
 def sanitize_os_account_workbook_bytes(content: bytes) -> bytes:
@@ -129,11 +131,15 @@ def extract_and_filter(zip_bytes: bytes) -> str:
     Returns:
         解压后的根目录路径（临时目录）
     """
-    extract_dir = tempfile.mkdtemp(prefix="review_")
+    from services.review_observability import progress
+    progress("extracting")
+    extract_dir = tempfile.mkdtemp(prefix="review_", dir=material_workspace.get())
     logger.info(f"临时解压目录: {extract_dir}")
 
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         members = zf.infolist()
+        if len(members) > 5000 or any(member.file_size > 100 * 1024 * 1024 for member in members) or sum(member.file_size for member in members) > 500 * 1024 * 1024:
+            raise ValueError("压缩包解压数据超过限制")
         extracted = 0
         skipped = 0
         zip_metadata = {}
@@ -150,6 +156,8 @@ def extract_and_filter(zip_bytes: bytes) -> str:
 
             # 构建目标路径
             target_path = os.path.join(extract_dir, filename)
+            if os.path.commonpath([os.path.abspath(extract_dir), os.path.abspath(target_path)]) != os.path.abspath(extract_dir):
+                raise ValueError("压缩包包含越界路径")
 
             if member.is_dir():
                 os.makedirs(target_path, exist_ok=True)

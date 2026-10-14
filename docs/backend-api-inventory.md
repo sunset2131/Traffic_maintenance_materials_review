@@ -14,7 +14,11 @@
 
 任务状态通常为 `queued`、`running`、`succeeded`、`failed`；提交成功 HTTP `202`。
 
-`GET /` 返回服务健康信息：`{"status":"ok","service":"交维材料 AI 审核系统","review_service":"ok","review_task_manager":"ready","milestone_summary_manager":"ready","review_task_running":0,"review_task_queued":0,"source_preview_converter":"ready"}`。任务管理器、里程碑说明管理器或源文件转换器未就绪时对应值为 `unavailable`；该健康接口仍返回 HTTP 200。
+`GET /` 返回服务健康信息：`{"status":"ok","service":"交维材料 AI 审核系统","review_service":"ok","review_task_manager":"ready","milestone_summary_manager":"ready","workbook_summary_manager":"ready","review_task_running":0,"review_task_queued":0,"source_preview_converter":"ready"}`。任务管理器、里程碑说明管理器、工作簿摘要管理器或源文件转换器未就绪时对应值为 `unavailable`；该健康接口仍返回 HTTP 200。
+
+正式审核由绑定数据库的单 API 协调器串行调度独立子进程，任务队列存于 SQLite（WAL）；保持单 API worker 和 `BACKEND_RELOAD=false`。同步数据库操作移入同步路由/工作线程，报告与清单导出、证据预览使用独立重请求线程池；任务查询不占用重请求槽。
+
+上传接收在 multipart 解析前准入，`API_UPLOAD_CONCURRENCY` 默认 2；重请求 `API_HEAVY_CONCURRENCY` 默认 2。槽满立即返回 `429`，分别为 `{"detail":{"code":"UPLOAD_BUSY","message":"上传接收繁忙，请稍后重试。"}}` 和 `{"detail":{"code":"HEAVY_REQUEST_BUSY","message":"文件处理繁忙，请稍后重试。"}}`，均带 `Retry-After: 5`。这是请求准入限制，任务排队上限仍由 `REVIEW_MAX_QUEUED_TASKS` 控制，队列满的 `REVIEW_QUEUE_FULL` 保持 `Retry-After: 30`。
 
 ## 审核与复审
 
@@ -25,14 +29,14 @@
 - 示例（以服务地址 `http://localhost:8000` 为例）：`curl -F 'file=@materials.zip' -F 'contacts_json=[{"name":"运维负责人","email":"ops@example.com","enabled":true}]' http://localhost:8000/api/review/full`。
 - 至少一名负责人；每名负责人必须有合法、不重复的 `email`；可选 `name`、`role`、`phone`、`enabled`（默认 true）。
 - 成功：`202`，返回 `{"task": Task}`（完整 Task 字段见后文），响应头 `Location: /api/review-tasks/{id}`、`Cache-Control: no-store`。
-- 常见错误：`400` 文件类型、空文件或负责人 JSON 无效；`413` 超过上传限制；`503` 任务管理器不可用。
+- 常见错误：`400` 文件类型、空文件或负责人 JSON 无效；`413` 超过上传限制；`429` 上传接收繁忙或任务队列满；`503` 任务管理器不可用。
 
 ### `POST /api/systems/{system_id}/review/full`
 
 - 用途：已有系统重新完整审核。
 - 请求：`multipart/form-data`；必填 `file`。
 - 成功：同上，`task_type` 为 `existing_full`。
-- 常见错误：`400` 文件无效，`404` 系统不存在，`409` 存在冲突任务，`503` 服务不可用。
+- 常见错误：`400` 文件无效，`404` 系统不存在，`409` 存在冲突任务，`413` 超过上传限制，`429` 上传接收繁忙或任务队列满，`503` 服务不可用。
 
 ### `POST /api/systems/{system_id}/recheck`
 
@@ -375,6 +379,18 @@ SavedContact 完整返回示例（时间为 UTC ISO 8601）：
 
 审核材料分类使用 `MATERIAL_CLASSIFICATION_ENABLED`、`MATERIAL_CLASSIFICATION_CONCURRENCY`、`MATERIAL_CLASSIFICATION_CHUNK_SIZE`、`MATERIAL_CLASSIFICATION_MAX_CHUNKS`，默认开启 AI 预览分类。原 `ENTITY_*` 配置已删除，不再生效。`MATERIAL_PRIVACY_REDACTION_ENABLED` 继续控制审核材料敏感值脱敏。
 
+正式审核子进程整体默认时限 `REVIEW_TASK_TIMEOUT=3600` 秒，单个材料解析子进程默认 `REVIEW_FILE_TIMEOUT=300` 秒，Office 转换默认 `OFFICE_AUTOMATION_TIMEOUT=60` 秒。任务整体超时以 `failed` / `REVIEW_TASK_TIMEOUT` 返回；服务停止或重启后的活动任务以 `REVIEW_TASK_INTERRUPTED` 失败，需重新提交。子进程退出但未提交结果时可返回 `REVIEW_WORKER_EXITED`，启动/执行异常可返回 `REVIEW_WORKER_FAILED`。单文件解析失败/超时记入解析错误，继续处理其他文件，由审核规则决定结果。
+
+`AI_TIMEOUT` 为 SDK 请求超时，`AI_TOTAL_TIMEOUT` 为单次请求子进程的整体响应时限，未配置时跟随 `AI_TIMEOUT`，默认 600 秒；等待 AI 槽另有同等时限，每次重试单独计时。SDK 自带重试关闭，提取/评分的 `AI_MAX_RETRIES` 默认 3 是包含格式回退在内的实际请求次数预算。审核 AI 固定最多 3 槽，后台摘要单独 1 槽；这不是整轮审核总时限。
+
+API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`（`LOG_DIR` 可配置），日期取日志初始化时的本地日期；使用 `RotatingFileHandler` 按大小轮转，单文件上限 20 MiB（20 × 1024 × 1024 字节），保留 3 个备份（`.1`～`.3`）。日志初始化时按文件修改时间清理超过 8 天的 `review-*.log*` 文件。日志记录请求标识、任务阶段/心跳、文件解析和 AI 请求耗时；正常任务轮询访问日志降噪。经静态服务代理时生成并向后端传递 `X-Request-ID`；后端正常处理路径在响应中附该标识，上传准入直接拒绝的响应不保证携带。代理连接超时 10 秒、连接池等待 5 秒，读写无固定超时；池等待超时返回 `503 PROXY_POOL_TIMEOUT`，连接失败返回 `502 PROXY_CONNECTION_FAILED`，代理错误使用 `{"code":"...","detail":"..."}`。
+
+材料解析在文件范围复用全文和内容块；复审按需扩大解析索引；时间线通过 SQL 过滤、计数与分页后再读取本页报告事实。空任务/摘要队列先只读预检，减少轮询写锁。
+
+隔离负载实测：42,026,867 字节 ZIP、10 个查询客户端、2 次实际 multipart 上传，同时执行文件落盘、SQLite 操作、实际解压、3 个受控解析子进程（逐文件解析含 40 MiB 媒体的 DOCX、共 7,500 个数据行的 XLSX、12 页 PDF）、XLSX 报告导出和模拟 AI 等待。597 次查询错误 0，整体查询 P95 73.59 ms；两次上传均返回 202，各约 1.20 秒；负载测试全流程 4.21 秒。接口调用使用同进程 ASGI，不经过网络或静态服务代理，未调用真实 Office/AI；该耗时不代表真实完整审核耗时，也不保证服务器指标。结果记录在 `outputs/review-load-check.json`，场景见 `backend/tests/review_load_check.py`。
+
+增量部署保留生产 `.env`、数据库和 `uploads/`，仅更新代码及所需离线依赖。后端启动自动给旧 SQLite 表补充可空任务进度字段、审核汇总缓存及摘要通知字段，保留历史记录。Windows 必须具备 pywin32 的 Office COM、Job Object、Mutex 模块，即使禁用 Office 自动化也需要 Job/Mutex；启动器和离线脚本均检查这些依赖。
+
 ## 调试接口
 
 `POST /api/review`、`POST /api/test/pipeline` 需要 `DEBUG_REVIEW_ENDPOINTS_ENABLED=true`，关闭时返回 404；均使用 multipart `file`。`POST /api/test/raw` 当前不受该开关保护，仅用于开发，不持久化结果，生产前端不要调用。`/api/review` 返回 Report；`/api/test/raw` 返回未经过展示脱敏的原始 Report；`/api/test/pipeline` 返回 `{"test":"pipeline","summary":"已实现: 5, 待实现: 0, 错误: 0","steps":{"1_extract":{},"2_domain":{},"3_rules":{},"4_parse":{},"5_pipeline":{}}}`，步骤对象包含 `status` 和解析结果或错误 `detail`。三个接口都有 400（非 ZIP / 空文件）；其他管道错误可为 500。
@@ -386,10 +402,23 @@ SavedContact 完整返回示例（时间为 UTC ISO 8601）：
 ### Task（完整）
 
 ```json
-{"id":1,"task_type":"new_full","status":"queued","system_id":null,"base_run_id":null,"review_run_id":null,"run_no":null,"average_score":null,"review_status":null,"source_file_name":"materials.zip","source_file_size":12345,"error_code":null,"error_message":null,"created_at":"2026-10-11T00:00:00+08:00","started_at":null,"finished_at":null}
+{"id":1,"task_type":"new_full","status":"queued","system_id":null,"base_run_id":null,"review_run_id":null,"run_no":null,"average_score":null,"warning_count":null,"review_status":null,"source_file_name":"materials.zip","source_file_size":12345,"error_code":null,"error_message":null,"created_at":"2026-10-11T00:00:00+08:00","started_at":null,"finished_at":null,"phase":null,"phase_label":null,"current_file":null,"completed_files":null,"total_files":null,"completed_items":null,"total_items":null,"last_progress_at":null,"heartbeat_at":null}
 ```
 
 成功后 `status=succeeded`，`system_id`、`review_run_id`、`finished_at` 有值；失败时 `status=failed`，`error_code` / `error_message` 说明原因。不包含百分比进度。任务成功不代表审核通过，要读 Run.status。关联审核记录时额外返回 `run_no`（轮次）、`average_score`（该轮均分）、`review_status`（该轮通过状态），未完成或未关联时三者均为 null。
+
+任务详情与列表新增下列可空进度字段；旧任务、排队任务或尚未进入相应阶段时允许 null。关联轮次时另有 `warning_count`（预警项数），未关联时为 null。
+
+| 字段 | 类型与用途 |
+| --- | --- |
+| `phase` / `phase_label` | string 或 null，阶段代码及中文名称 |
+| `current_file` | string 或 null，当前材料相对路径，无服务器绝对路径 |
+| `completed_files` / `total_files` | int 或 null，当前解析范围的文件计数 |
+| `completed_items` / `total_items` | int 或 null，当前审核范围的检查项计数 |
+| `last_progress_at` | ISO 时间或 null，最近一次进度变化时间 |
+| `heartbeat_at` | ISO 时间或 null，运行进程最近心跳时间 |
+
+当前阶段包括 `reading_archive`、`extracting`、`detecting_domain`、`parsing`、`classifying`、`reviewing`、`extracting_workbooks`、`persisting`、`cleanup`、`completed`、`failed`。计数可能随复审扩大解析范围而变化，不应作为整轮百分比；阶段不是终态判断依据，仍以 `status` 为准。进度写入约按 2 秒节流，运行心跳约每 30 秒刷新；心跳变化不代表业务进度变化，也不是剩余耗时承诺。
 
 ### System（完整）
 
@@ -437,6 +466,7 @@ CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`
 - 一般业务错误：`400/404/500 {"detail":"说明"}`；查询参数、ID 类型错误 422。
 - 任务业务错误：`{"detail":{"code":"REVIEW_TASK_ALREADY_ACTIVE","message":"说明","context":{"task_id":1}}}`，实际 code 由服务端返回。
 - `409` 同系统已存在排队/运行任务；`429` 队列满（`REVIEW_QUEUE_FULL`，`Retry-After: 30`）；`413` 上传大小超限（默认 200 MiB，受 `REVIEW_MAX_UPLOAD_BYTES` 配置影响）；`503` 管理器不可用。
+- `429 UPLOAD_BUSY` / `HEAVY_REQUEST_BUSY` 为上传接收/重请求槽已满，均带 `Retry-After: 5`；调用方等待后再重试。上传请求体另允许约 1 MiB multipart 开销，正式提交仍检查 ZIP 文件本身的大小。预览、报告下载及两种清单 XLSX 下载也可能返回重请求繁忙的 JSON，下载方应先检查状态再处理 blob。
 - 任务在后台失败仍通过任务查询 HTTP 200 返回，检查 `status`，不要只检查 HTTP 状态。
 - 下载用二进制响应（fetch 后 blob）；先判断 HTTP 状态，错误 JSON 不能作为 PDF 保存。所有路径参数 ID 原样使用服务端返回值。
 - `/docs`、`/redoc`、`/openapi.json` 是 FastAPI 自带接口说明与参数定义入口；本项目多数返回值为动态 dict，上述业务结构比自动生成的空响应 schema 更完整。
