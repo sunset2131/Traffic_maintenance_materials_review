@@ -1,0 +1,505 @@
+# 前端接口调用指南
+
+更新时间：2026-10-14
+
+本文给前端页面直接对接使用。完整字段定义、错误码和历史兼容说明见 [后端接口清单](backend-api-inventory.md)。下面示例使用 TypeScript `fetch`，不要求前端增加第三方 HTTP 库。
+
+## 1. 基本约定
+
+### 服务地址
+
+前端页面应优先使用同源相对路径，例如 `/api/systems`。生产环境由 `project.bat` 启动的前端服务代理 `/api` 到后端，不要在浏览器中直接拼接 `8005` 后端端口，也不要把 AI 服务地址或密钥放到前端。
+
+```ts
+const API_PREFIX = "/api";
+```
+
+本地开发若前端单独运行，使用 Vite 代理将 `/api` 转发到后端，例如 `http://127.0.0.1:8005`；页面代码仍然只使用 `/api`。
+
+当前后端没有内置登录、Bearer Token 或 API Key 校验。若服务器前面有网关鉴权，由网关负责注入鉴权信息；跨域浏览器页面不能直接调用后端，建议由前端开发服务器或业务后端做同源代理。
+
+### 统一请求封装
+
+JSON 请求统一设置 `Content-Type: application/json`；`FormData` 请求不要手动设置 `Content-Type`，浏览器会自动生成 multipart boundary。下载接口使用 `blob`，不能调用 `response.json()`。
+
+```ts
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  detail: unknown;
+  retryAfter?: number;
+
+  constructor(status: number, detail: unknown, retryAfter?: number) {
+    const message = typeof detail === "string"
+      ? detail
+      : (detail as { message?: string } | null)?.message ?? "请求失败";
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+    this.code = (detail as { code?: string } | null)?.code;
+    this.retryAfter = retryAfter;
+  }
+}
+
+async function parseError(response: Response): Promise<unknown> {
+  const type = response.headers.get("content-type") ?? "";
+  if (type.includes("application/json")) {
+    const body = await response.json().catch(() => null);
+    return (body as { detail?: unknown } | null)?.detail ?? body;
+  }
+  return await response.text().catch(() => "请求失败");
+}
+
+export async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body && !(init.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(`${API_PREFIX}${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    const retryAfter = Number(response.headers.get("Retry-After"));
+    throw new ApiError(
+      response.status,
+      await parseError(response),
+      Number.isFinite(retryAfter) ? retryAfter : undefined,
+    );
+  }
+  return response.json() as Promise<T>;
+}
+
+export async function apiBlob(path: string): Promise<Response> {
+  const response = await fetch(`${API_PREFIX}${path}`, { cache: "no-store" });
+  if (!response.ok) {
+    throw new ApiError(response.status, await parseError(response));
+  }
+  return response;
+}
+```
+
+错误处理重点：
+
+- `400`：请求内容不合法，直接提示用户修正。
+- `404`：系统、审核轮次、任务或文件不存在；页面应刷新列表或返回上一层。
+- `409`：当前状态不允许操作，例如已有审核任务或摘要正在生成。
+- `413`：上传文件超过限制。
+- `422`：路径或查询参数不合法，通常是 `run_id`、分页参数格式错误。
+- `429`：上传接收槽、重型请求槽或审核队列繁忙。读取 `Retry-After` 后再重试，不要立即循环请求。
+- `500`：后端异常，展示失败状态并保留 `X-Request-ID` 或响应中的请求标识供排查。
+- `503`：后台审核服务暂不可用，通常应提示稍后提交，不要重复提交同一个文件。
+
+成功响应也要检查业务状态。HTTP `200` 只表示接口请求成功，不代表审核通过；审核结论要读取 `run.status` 或 `review_status`。
+
+## 2. 页面初始化与系统列表
+
+推荐页面进入时按以下顺序调用：
+
+1. `GET /api/systems`：获取系统列表；它也可以作为前端代理可用性的检查。
+2. 用户进入系统详情后，使用列表中的 `latest_run_id` 固定当前轮次。
+3. 并行读取系统轮次、提取台账、进度；审核详情需要已知 `run_id` 后再读取。
+
+后端健康检查实际是 `GET /`，不是前端代理下的 `GET /api/`。它适合部署探针或服务端检查；浏览器页面不应把前端首页的 `/` 当作后端健康接口。
+
+```ts
+type System = {
+  id: number;
+  system_name: string;
+  display_name: string;
+  domain: "BM" | "S" | "OS" | string;
+  latest_run_id: number | null;
+  latest_status: "passed" | "failed" | null;
+  latest_score: number | null;
+  run_count: number;
+};
+
+const systems = await apiJson<{ items: System[] }>("/systems");
+```
+
+系统名称展示优先使用 `display_name`。它可能是用户修改后的别名；不要使用审核报告里的历史 `system_name` 覆盖系统列表名称。
+
+## 3. 投递新材料、完整审核与复审
+
+### 新系统完整审核
+
+新系统至少需要一个负责人。`contacts_json` 必须是 JSON 字符串，而不是直接传数组。
+
+```ts
+async function submitNewReview(file: File, contacts: object[]) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  form.append("contacts_json", JSON.stringify(contacts));
+  return apiJson<{ task: ReviewTask }>("/review/full", {
+    method: "POST",
+    body: form,
+  });
+}
+```
+
+### 已有系统完整审核
+
+```ts
+async function submitFullReview(systemId: number, file: File) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return apiJson<{ task: ReviewTask }>(`/systems/${systemId}/review/full`, {
+    method: "POST",
+    body: form,
+  });
+}
+```
+
+### 复审
+
+复审以服务端收到请求时的最新轮次为基准，只复审上一轮未通过项。即使用户界面已经读取过旧轮次，也不要把 `base_run_id` 放入请求体。
+
+```ts
+async function submitRecheck(systemId: number, file: File) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return apiJson<
+    { status: "passed"; latest_run_id: number; message: string }
+    | { task: ReviewTask }
+  >(`/systems/${systemId}/recheck`, { method: "POST", body: form });
+}
+```
+
+返回 `status: "passed"` 表示当前系统已通过，不会创建任务；返回 `task` 才需要轮询。
+
+### 审核任务轮询
+
+提交接口返回 HTTP `202`。保存 `task.id`，每 2 至 5 秒请求一次；任务进入 `succeeded` 或 `failed` 后停止轮询。不要同时轮询同一个任务的多个定时器。
+
+```ts
+type ReviewTask = {
+  id: number;
+  task_type: "new_full" | "existing_full" | "recheck";
+  status: "queued" | "running" | "succeeded" | "failed";
+  system_id: number | null;
+  review_run_id: number | null;
+  run_no: number | null;
+  average_score: number | null;
+  warning_count: number | null;
+  review_status: "passed" | "failed" | null;
+  error_code: string | null;
+  error_message: string | null;
+  phase: string | null;
+  phase_label: string | null;
+  current_file: string | null;
+  completed_files: number | null;
+  total_files: number | null;
+  completed_items: number | null;
+  total_items: number | null;
+  last_progress_at: string | null;
+  heartbeat_at: string | null;
+};
+
+async function waitForReview(taskId: number): Promise<ReviewTask> {
+  for (;;) {
+    const { task } = await apiJson<{ task: ReviewTask }>(`/review-tasks/${taskId}`);
+    if (task.status === "succeeded" || task.status === "failed") return task;
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+}
+```
+
+展示进度时使用 `phase_label` 和计数，不要把计数计算成整轮百分比。`heartbeat_at` 只表示工作进程仍在刷新心跳，不承诺剩余时间。
+
+也可以使用 `GET /api/review-tasks?active=true` 查看活动任务，或使用 `GET /api/review-tasks?recent=true&limit=20` 查看最近任务。详情页应优先使用单任务接口。
+
+## 4. 审核结果页面
+
+任务成功后按下面顺序读取：
+
+```ts
+const task = await waitForReview(taskId);
+if (task.status === "failed") {
+  showError(task.error_message ?? task.error_code ?? "审核失败");
+  return;
+}
+
+const systemId = task.system_id!;
+const runId = task.review_run_id!;
+const [{ run, items, report }, extraction, timeline] = await Promise.all([
+  apiJson<{ run: Run; items: ReviewItem[]; report: Report }>(`/review-runs/${runId}`),
+  apiJson<ExtractionResponse>(`/systems/${systemId}/extractions?run_id=${runId}`),
+  apiJson<MilestoneResponse>(`/systems/${systemId}/milestones?limit=1&offset=0`),
+]);
+```
+
+- `run.status === "passed"` 才展示审核通过；`failed` 展示未通过。
+- `items` 是结构化检查项，`report.check_results[].review_item_id` 可关联证据。
+- `GET /api/review-runs/{run_id}/raw` 仅供原始报告或复审调试页面，不建议普通详情页加载。
+- `GET /api/systems/{system_id}/runs` 用于审核历史卡片，`id` 是 `run_id`，`run_no` 只是显示的轮次编号。
+
+## 5. 标准清单提取台账
+
+```ts
+type Sheet = {
+  name: string;
+  headers: (string | null)[];
+  rows: { row_number: number; values: unknown[] }[];
+};
+
+type WorkbookSnapshot = {
+  status: "ready" | "inherited" | "stale" | "missing" | "failed" | "ambiguous";
+  source_run_id: number | null;
+  source_file: string | null;
+  sheets: Sheet[];
+  changes: {
+    status: string;
+    from_run_id: number | null;
+    added: string[];
+    removed: string[];
+    changed: string[];
+  };
+  error: { code?: string; message?: string } | null;
+};
+
+type ExtractionResponse = {
+  system_id: number;
+  review_run_id: number;
+  run_no: number;
+  workbooks: {
+    interfaces?: WorkbookSnapshot;
+    assets?: WorkbookSnapshot & { summary?: AssetSummary };
+    k8s?: WorkbookSnapshot;
+    devices?: WorkbookSnapshot;
+    accounts?: WorkbookSnapshot;
+  };
+};
+
+const extraction = await apiJson<ExtractionResponse>(
+  `/systems/${systemId}/extractions?run_id=${runId}`,
+);
+```
+
+按域渲染：
+
+- BM/S：渲染 `interfaces` 和 `assets`；BM 只有在响应中存在 `k8s` 时才渲染 K8S。
+- OS：渲染 `devices` 和 `accounts`。
+- 不要因为某个可选工作簿键不存在而显示解析失败；K8S 缺失表示材料没有提交该可选表。
+- `status` 为 `ready`、`inherited`、`stale` 时可以渲染 `sheets`；`missing`、`failed`、`ambiguous` 时显示状态和 `error`。
+- 表格列必须用 `headers` 动态生成，单元格使用相同下标读取 `row.values[index]`；不能写死列顺序。
+- OS 账号接口已删除密码列，前端不要预留或尝试恢复密码列。
+- 不要把 `changes.added/removed/changed` 当作行级变化；它们只表示工作表级变化。
+
+资产摘要异步生成。读取 `workbooks.assets.summary.status`：`pending`/`generating` 显示生成中，`ready` 展示 `summary.text` 并保留换行，`failed` 展示错误并允许重试。
+
+```ts
+async function retryAssetSummary(systemId: number, runId: number) {
+  return apiJson<{ status: string; system_id: number; review_run_id: number }>(
+    `/systems/${systemId}/runs/${runId}/extractions/assets-summary/retry`,
+    { method: "POST" },
+  );
+}
+```
+
+## 6. 监控命令参考
+
+监控命令接口只生成参考命令，不执行命令，不调用 AI，不拨测目标。
+
+```ts
+const monitor = await apiJson<MonitorResponse>(
+  `/systems/${systemId}/monitor-commands?run_id=${runId}`,
+);
+```
+
+前端将 `categories` 按类别展示。每个 `item` 至少使用以下字段：`item_id`、`title`、`monitor_service_name`、`ip_list`、`alarm_level`、`check_interval_seconds`、`expected_business_impact`、`readiness`、`missing_parameters`、`commands.bash`、`commands.powershell`。
+
+`commands.bash.execution_label` 和 `commands.powershell.execution_label` 直接展示：
+
+- `适用于本机`：在被监控主机自身执行。
+- `适用于所有机器`：由其他监控主机检查我方主机。
+- `适用于所有机器（需配置集群访问权限）`：需要 K8S 访问配置。
+
+`ready` 只表示参数完整，不能表示目标存活。`template` 需要用户补齐参数；命令生成接口不会执行命令。
+
+下载监控 Excel：
+
+```ts
+await download(`/systems/${systemId}/monitor-commands.xlsx?run_id=${runId}`);
+```
+
+## 7. 交维进度与 AI 说明
+
+```ts
+type MilestoneQuery = {
+  limit?: number;
+  offset?: number;
+  processing_status?: "queued" | "running" | "succeeded" | "failed";
+  status?: "passed" | "failed";
+  summary_status?: "pending" | "generating" | "ready" | "failed";
+};
+
+const timeline = await apiJson<MilestoneResponse>(
+  `/milestones?limit=50&offset=0`,
+);
+const systemTimeline = await apiJson<MilestoneResponse>(
+  `/systems/${systemId}/milestones?limit=50&offset=0`,
+);
+```
+
+`summary_text` 已经按四段返回，前端保留换行显示，不要再次拼接或压缩成一段：
+
+1. 当前材料
+2. 已通过项
+3. 未通过项
+4. 整改要求
+
+`summary_status` 为 `pending` 或 `generating` 时显示生成中；为 `failed` 时可提供“重新生成”按钮：
+
+```ts
+await apiJson(`/review-runs/${runId}/milestone-summary/retry`, {
+  method: "POST",
+});
+```
+
+该接口返回 `202`，随后继续读取系统进度接口，直到摘要状态为 `ready` 或 `failed`。AI 说明不能修改结构化审核结论。
+
+## 8. 负责人
+
+可复用负责人列表和系统负责人是两套数据。
+
+```ts
+const reusable = await apiJson<{ items: Contact[]; total: number }>(
+  "/address-book/contacts?enabled=true&limit=200",
+);
+
+const current = await apiJson<{ items: Contact[] }>(
+  `/systems/${systemId}/contacts`,
+);
+
+await apiJson(`/systems/${systemId}/contacts`, {
+  method: "PUT",
+  body: JSON.stringify({ contacts: current.items }),
+});
+```
+
+新建、修改和删除可复用负责人：
+
+```ts
+await apiJson<Contact>("/address-book/contacts", {
+  method: "POST",
+  body: JSON.stringify({
+    name: "张三", email: "ops@example.com", role: "运维负责人",
+    phone: "", enabled: true,
+  }),
+});
+await apiJson<Contact>(`/address-book/contacts/${contactId}`, {
+  method: "PUT",
+  body: JSON.stringify({
+    name: "张三", email: "ops@example.com", role: "运维负责人",
+    phone: "", enabled: true,
+  }),
+});
+await fetch(`${API_PREFIX}/address-book/contacts/${contactId}`, { method: "DELETE" });
+```
+
+负责人邮箱必须合法且不重复。保存新系统材料时，使用负责人对象的可编辑字段组装 `contacts_json`，不要将列表 `id` 或时间字段传给审核接口。
+
+## 9. 报告、证据与文件下载
+
+### 报告与证据
+
+```ts
+const evidence = await apiJson<EvidenceResponse>(
+  `/review-runs/${runId}/items/${itemId}/evidence`,
+);
+const preview = await apiBlob(
+  `/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/preview.pdf`,
+);
+```
+
+证据预览响应是 PDF；`X-Evidence-Preview-Status` 可能表示未高亮或隐私脱敏，不能只凭 HTTP `200` 认为已命中高亮。
+
+下载审核报告和提取台账：
+
+```ts
+await download(`/review-runs/${runId}/report.pdf`);
+await download(`/review-runs/${runId}/report.xlsx`);
+await download(`/systems/${systemId}/extractions.xlsx?run_id=${runId}`);
+```
+
+下载函数应优先使用 `Content-Disposition` 中的服务端文件名：
+
+```ts
+function filenameFromDisposition(header: string | null): string | null {
+  const match = header?.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i);
+  return match ? decodeURIComponent(match[1] ?? match[2]) : null;
+}
+
+async function download(path: string) {
+  const response = await apiBlob(path);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filenameFromDisposition(response.headers.get("Content-Disposition")) ?? "download";
+  link.click();
+  URL.revokeObjectURL(url);
+}
+```
+
+当下载接口返回 `422 XLSX_EXPORT_LIMIT_EXCEEDED` 时，`blob` 实际是 JSON 错误，统一下载函数必须先判断 `response.ok`，不要直接保存为 xlsx。
+
+### 材料模板下载
+
+```ts
+const templates = await apiJson<{ id: string; name: string; filename: string }[]>(
+  "/material-templates",
+);
+// 下载：/api/material-templates/{id}/download
+```
+
+可用模板由服务器实际文件决定，前端不要写死不存在的模板。当前 ID 包括 `container-v1.2`、`bm-v2.1`、`s-v2.1`、`os-v1`。
+
+## 10. 系统维护操作
+
+```ts
+// 修改展示名称；空字符串表示清除别名
+await apiJson(`/systems/${systemId}/alias`, {
+  method: "PUT",
+  body: JSON.stringify({ alias: "新的展示名称" }),
+});
+
+// 人工确认通过；无请求体
+await apiJson(`/systems/${systemId}/force-pass`, { method: "POST" });
+```
+
+人工确认通过会创建新的审核轮次并异步生成进度说明。成功后刷新系统列表、审核历史和交维进度，不要只更新当前卡片状态。
+
+## 11. 前端页面到接口的对应关系
+
+| 页面或组件 | 首次加载 | 用户操作 | 操作后刷新 |
+|---|---|---|---|
+| 系统登记簿 | `GET /api/systems` | 修改名称：`PUT /api/systems/{id}/alias` | 系统列表、当前系统名称 |
+| 投递纳管材料 | `GET /api/address-book/contacts?enabled=true`、`GET /api/material-templates` | 新系统：`POST /api/review/full`；已有系统：`POST /api/systems/{id}/review/full`；复审：`POST /api/systems/{id}/recheck` | 任务详情、系统列表、进度 |
+| 审核任务 | `GET /api/review-tasks?active=true` | `GET /api/review-tasks/{taskId}` | 任务终态后跳转系统详情 |
+| 系统详情/审核报告 | `GET /api/systems/{id}/runs`、`GET /api/review-runs/{runId}` | 证据、报告 PDF/XLSX、人工确认通过 | 系统列表、审核历史、进度 |
+| 信息提取 | `GET /api/systems/{id}/extractions?run_id={runId}` | 资产摘要重试、提取 XLSX 下载 | 当前台账；摘要重试后轮询摘要状态 |
+| 监控命令参考 | `GET /api/systems/{id}/monitor-commands?run_id={runId}` | 下载监控 XLSX | 无需重新审核 |
+| 交维进度 | `GET /api/milestones` 或 `GET /api/systems/{id}/milestones` | 摘要失败时 `POST /api/review-runs/{runId}/milestone-summary/retry` | 轮询直到摘要终态 |
+| 负责人 | `GET /api/address-book/contacts`、`GET /api/systems/{id}/contacts` | 新增/编辑负责人、替换系统负责人 | 当前负责人列表 |
+
+## 12. 不要调用的接口
+
+- 不要调用 `POST /api/review`、`POST /api/test/pipeline`、`POST /api/test/raw`，它们是调试接口；生产默认关闭或不应被页面使用。
+- 不要调用 `/api/handover-*`、`/api/review-runs/{id}/system-information-profile` 等已移除的通知记录、交维邮件草稿或系统信息档案接口。
+- 不要将 `/api/review-runs/{runId}/raw` 当成普通详情接口；它主要用于复审排查。
+- 不要在前端执行返回的监控命令；后端只负责生成参考命令。
+
+## 13. 联调检查清单
+
+- 页面只使用 `/api` 相对路径，检查开发服务器代理和生产静态服务代理是否正常。
+- 上传使用 `FormData`，不手动设置 multipart `Content-Type`。
+- `202` 审核提交后持续读取任务，不能把 `202` 当成审核通过。
+- 任务终态后使用 `review_run_id`，不要把 `run_no` 当成接口参数。
+- 读取台账时按 `headers` 动态映射列，正确处理可选的 `k8s` 和 OS 域。
+- 摘要和进度正文按换行显示，等待异步 AI 状态，不阻塞台账展示。
+- 下载先判断 `response.ok`，再读取 `blob` 和 `Content-Disposition`。
+- 429 按 `Retry-After` 延迟重试；不要并发提交同一份材料。
+- 生产联调完成后检查后端根路径 `/` 健康状态、上传、任务轮询、报告下载和历史轮次读取；不要把前端首页或 `/api/` 当作后端健康接口。
