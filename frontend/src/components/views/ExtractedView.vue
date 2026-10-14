@@ -179,29 +179,29 @@
           </div>
         </div>
 
-        <!-- Sheet 页签选择栏（横向滚动排列，选中态用 inset 阴影避免边框过渡与尺寸跳动） -->
-        <div class="flex items-center gap-2 overflow-x-auto border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
+        <!-- Sheet 页签选择栏：工作表较多时换行铺开，不横向滚动，避免页签被挤出屏幕 -->
+        <div class="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
           <button
             v-for="(item, idx) in displaySheets"
             :key="item.sourceType + '-' + item.name"
             type="button"
-            class="flex shrink-0 items-center gap-1.5 rounded-[var(--radius-ctl)] px-3 py-1.5 text-xs sm:text-[0.8125rem] font-medium transition-[background-color,color]"
+            class="flex min-w-0 max-w-full items-center gap-1.5 rounded-[var(--radius-ctl)] px-3 py-1.5 text-xs sm:text-[0.8125rem] font-medium transition-[background-color,color]"
             :class="activeIdx === idx
               ? 'bg-blue-600 text-white font-semibold shadow-xs'
               : 'bg-white/90 text-slate-600 shadow-[inset_0_0_0_1px_rgba(226,232,240,0.85)] hover:bg-white hover:text-slate-900'"
             @click="activeIdx = idx"
           >
-            <FileSpreadsheet :size="14" :class="activeIdx === idx ? 'text-white' : 'text-blue-500'" />
-            <span class="text-xs sm:text-[0.8125rem] font-medium">{{ item.name }}</span>
+            <FileSpreadsheet :size="14" class="shrink-0" :class="activeIdx === idx ? 'text-white' : 'text-blue-500'" />
+            <span class="truncate text-xs sm:text-[0.8125rem] font-medium" :title="item.name">{{ item.name }}</span>
             <span
-              class="rounded-full px-1.5 py-0.5 text-[0.68rem] leading-none"
+              class="shrink-0 rounded-full px-1.5 py-0.5 text-[0.68rem] leading-none"
               :class="activeIdx === idx ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'"
             >
               {{ item.rows.length }}
             </span>
             <span
               v-if="item.isChanged"
-              class="h-1.5 w-1.5 rounded-full"
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
               :class="activeIdx === idx ? 'bg-amber-300' : 'bg-amber-500'"
               title="本轮相较历史有变更"
             />
