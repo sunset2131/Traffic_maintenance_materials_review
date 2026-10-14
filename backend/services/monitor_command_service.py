@@ -8,7 +8,22 @@ from urllib.parse import urlsplit
 
 from services.monitor_command_templates import build_command
 
-GENERATOR_VERSION = "monitor-commands-v1"
+GENERATOR_VERSION = "monitor-commands-v2"
+EXECUTION_LABELS = {
+    "local": "适用于本机", "remote": "适用于所有机器",
+    "kubeconfig": "适用于所有机器（需配置集群访问权限）",
+}
+BUSINESS_IMPACTS = {
+    "icmp_alive": "ICMP 不可达时，主机上的服务可能无法访问；也可能是网络或 ICMP 策略限制，需结合其他监控确认。",
+    "process_exists": "目标进程不存在可能导致对应中间件或业务服务不可用；进程存在不等于服务功能正常。",
+    "http_status": "接口不可达或返回非预期状态时，相关调用和系统集成可能失败；本项仅检查 GET 可达性。",
+    "k8s_service_ready": "服务缺少就绪端点时，依赖该容器服务的请求可能无法正常处理。",
+    "tcp_connect_latency_ms": "连接耗时升高可能拖慢对应连接或调用；是否告警需结合实际业务阈值。",
+    "http_latency_ms": "接口响应耗时升高可能拖慢调用链或影响用户体验；是否告警需结合实际业务阈值。",
+    "disk_total_bytes": "容量不足或规划偏差可能限制后续数据增长和扩容；总容量数值本身不表示故障。",
+    "disk_free_bytes": "可用容量不足可能导致日志、文件或业务数据写入失败。",
+    "disk_used_percent": "使用率过高可能影响数据写入和服务稳定性；告警阈值需由监控平台配置。",
+}
 CATEGORIES = (
     ("host", "主机"), ("disk", "磁盘"), ("database", "数据库"),
     ("middleware_business", "中间件/业务"), ("interface", "接口"), ("container", "容器"),
@@ -52,7 +67,7 @@ def generate_monitor_commands(extractions: dict) -> dict:
     categories = {key: {"key": key, "name": name, "items": []} for key, name in CATEGORIES}
     states = {}
     for kind, workbook in extractions.get("workbooks", {}).items():
-        states[kind] = {key: workbook.get(key) for key in ("status", "source_run_id", "error")}
+        states[kind] = {key: workbook.get(key) for key in ("status", "source_run_id", "source_file", "error")}
         if kind not in {"assets", "devices", "interfaces", "k8s"}:
             continue
         if workbook.get("status") not in {"ready", "inherited", "stale"}:
@@ -248,14 +263,28 @@ def _add(categories, category, context, label, check, target, fields, missing,
             "readiness": "template" if command_missing else "ready", "missing_parameters": command_missing,
             "command": text, "dependencies": dependencies, "output": _output(check),
         }
+        commands[shell]["execution_label"] = EXECUTION_LABELS[commands[shell]["execution"]]
     missing = _unique([entry for command in commands.values() for entry in command["missing_parameters"]])
     warnings = list(warnings or [])
     if context["extraction_status"] == "stale":
         warnings.append({"code": "STALE_SOURCE", "message": "新材料解析不可用，本项来自保留的历史快照。"})
     item_id = ":".join(str(part) for part in (category, context["workbook"], context["sheet_index"],
                                              context["row_number"], check, *(field.column for field in fields)))
+    output = _output(check)
+    status_check = output["type"] == "status"
+    ip = _ip(target.get("host"))
+    if not ip and target.get("url"):
+        ip = _ip(urlsplit(target["url"]).hostname)
+    if check == "tcp_connect_status":
+        purpose = {"host": "管理连接", "database": "数据库连接"}.get(category, "中间件/业务访问")
+        impact = f"目标端口不可达可能导致对应{purpose}失败；仅表示 TCP 连通性。"
+    else:
+        impact = BUSINESS_IMPACTS[check]
     categories[category]["items"].append({
         "item_id": item_id, "title": label + " " + CHECK_NAMES[check], "check_type": check,
+        "ip_list": [ip] if ip else [], "monitor_service_name": label + " " + CHECK_NAMES[check],
+        "alarm_level": 5 if status_check else 4, "check_interval_seconds": 120 if status_check else 300,
+        "expected_business_impact": impact,
         "target": target, "readiness": "template" if missing else "ready", "missing_parameters": missing,
         "warnings": warnings, "source": source, "commands": commands,
     })

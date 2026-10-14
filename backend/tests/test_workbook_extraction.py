@@ -63,6 +63,38 @@ class WorkbookExtractionTest(unittest.TestCase):
         self.assertEqual(result["k8s"]["sheets"][0]["rows"], [{"row_number": 5, "values": ["正式环境", "prod-cluster-02", "orders", "orders-api"]}])
         self.assertNotIn("k8s", extraction.extract_workbooks(self._archive({}), "S"))
 
+    def test_archive_size_limits_accept_large_docs_and_keep_safety_bounds(self):
+        workbook = Workbook()
+        workbook.active.title = "接口信息"
+        workbook.active.append(["接口名称", "URL/地址"])
+        workbook.active.append(["健康检查", "https://example.com/health"])
+        files = {extraction.TEMPLATES["S"]["interfaces"]: self._xlsx(workbook)}
+        files.update({f"document-{number}.docx": b"fixture" for number in range(6)})
+        archive_bytes = self._archive(files)
+        original_infolist = zipfile.ZipFile.infolist
+
+        def sized_members(archive):
+            members = original_infolist(archive)
+            for member in members:
+                if member.filename.endswith(".docx"):
+                    member.file_size = document_sizes[int(member.filename[9:-5])]
+            return members
+
+        self.assertEqual(extraction.MAX_MEMBER_BYTES, 100 * 1024 * 1024)
+        self.assertEqual(extraction.MAX_TOTAL_BYTES, 500 * 1024 * 1024)
+        for document_sizes, expected in (
+            ([70 * 1024 * 1024] * 6, "ready"),
+            ([101 * 1024 * 1024] + [1] * 5, "failed"),
+            ([90 * 1024 * 1024] * 6, "failed"),
+        ):
+            with self.subTest(document_sizes=document_sizes), patch.object(
+                zipfile.ZipFile, "infolist", sized_members
+            ):
+                result = extraction.extract_workbooks(archive_bytes, "S")
+            self.assertEqual(result["interfaces"]["status"], expected)
+            if expected == "failed":
+                self.assertEqual(result["interfaces"]["error_code"], "ARCHIVE_EXPANSION_LIMIT")
+
     def test_asset_system_info_is_summary_input_not_render_sheet(self):
         workbook = Workbook()
         info = workbook.active

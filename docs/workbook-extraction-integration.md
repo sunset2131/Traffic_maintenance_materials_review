@@ -26,6 +26,27 @@ curl "http://192.168.70.86:9089/api/systems/5/monitor-commands?run_id=14"
 
 类别和 Shell 命令对象示例见 [后端接口清单的监控命令接口章节](backend-api-inventory.md)。
 
+### 单行命令与告警参考配置（v2）
+
+`generator_version=monitor-commands-v2` 保留原字段，并返回单行双 Shell 命令。item 新增 `ip_list`（目标有效 IP 数组，未知/域名不解析）、`monitor_service_name`、`alarm_level`、`check_interval_seconds`（秒）、`expected_business_impact`（按类型生成的参考说明）。Shell 对象新增 `execution_label`：本机进程/磁盘为“适用于本机”，其他机器对我方 ICMP/TCP/HTTP 拨测为“适用于所有机器”，K8S 为“适用于所有机器（需配置集群访问权限）”。原 `execution` 字段继续返回。
+
+状态类 ICMP、TCP连通、HTTP状态、进程存在和K8S就绪为5级、120秒；耗时、磁盘容量与使用率为4级、300秒。检测间隔是参考排期，不是5秒拨测超时。影响说明不调用 AI，不代表已有故障；数值项的告警阈值需人工配置。Bash 普通进程命令使用 pgrep；PowerShell 命令交给独立 `powershell.exe -NoProfile -Command` 进程执行，失败 `exit 1` 会结束执行进程，不能通过调用块隔离交互会话。
+
+### Excel 下载
+
+前端可直接下载同一轮次的数据，无需自己拼接 Excel：
+
+- `GET /api/systems/{system_id}/monitor-commands.xlsx?run_id={run_id}`：概览只显示系统名称；六类监控 Sheet 每项一行，保留 Bash/PowerShell、IP列表、服务名、适用范围、间隔（分钟）、告警级别、预计业务影响和目标九列，不输出状态、来源与轮次辅助列。
+- `GET /api/systems/{system_id}/extractions.xlsx?run_id={run_id}`：数据页仅保留原字段、值、重复记录与空表头，不追加来源、轮次、状态、行号等信息，账号密码不恢复。概览只显示系统名称及已保存 AI 摘要（保留分段），不包含状态和来源映射；可选 K8S 未提交则不导出。
+- 两种导出所有表格单元格使用四边细边框，所有行固定24磅，自动换行但不自动增加行高。长命令、摘要仍完整存于单元格，可点选查看全文；JSON接口的来源和参数状态字段保持原样。
+
+下载仅供人工阅读复核，不是监控平台导入文件。不重读材料、不调用 AI、不执行命令；无数据也返回包含暂无内容提示的概览，历史轮次可直接下载。两种接口均成功返回 XLSX 二进制、`Content-Disposition` 文件名及 `Cache-Control: private, no-store`。run_id、404和参数422与原JSON接口一致。Excel行列或单元格上限超限返回 `422 XLSX_EXPORT_LIMIT_EXCEEDED`，不静默截断；错误为JSON，前端使用blob下载时需解析错误blob。完整固定列及错误契约见[后端接口清单](backend-api-inventory.md)。
+
+```bash
+curl -OJ "http://192.168.70.86:9089/api/systems/5/monitor-commands.xlsx?run_id=14"
+curl -OJ "http://192.168.70.86:9089/api/systems/5/extractions.xlsx?run_id=14"
+```
+
 ## 调用方式
 
 使用现有 `GET /api/systems/{system_id}/extractions?run_id={run_id}`。接口返回固定 Excel 清单的工作簿快照；没有独立的主机/程序实体接口，没有统一的 `hosts`、`programs` 数组，不通过 AI 识别或补齐表格值，也不自动关联主机与程序。审核报告中的 `fields` 是审核证据，AI `assets.summary.text` 是说明文字，两者都不能替代结构化资产台账。
@@ -70,6 +91,8 @@ BM/S 返回 `workbooks.interfaces`、`workbooks.assets`；BM 提交可选 K8S �
 OS 没有独立程序清单；主机名称可读取其账号表或规划表的实际值，但这些表不保证完整覆盖设备，后端也不做关联。BM/S `系统信息` 纳入 AI 概述而不返回普通 Sheet；`填写说明` 返回但不应作为资产。BM/S 后台账号管理中的其他文档不通过本接口提取。
 
 ## 返回结构与状态
+
+标准清单提取器允许上传 ZIP 中单个成员解压后最大 100 MiB、全部成员解压后累计最大 500 MiB，成员数最多 5000。大小统计包括不参与清单提取的 DOCX/PDF 等文档；超过限制会返回 `ARCHIVE_EXPANSION_LIMIT`。这与上传 ZIP 文件本身的大小限制独立。修改代码上限并重启后端后，既有提取失败快照不会自动修复，需要重新提交材料或执行历史回填。
 
 响应顶层：`system_id`、`review_run_id`、`run_no`、`workbooks`。每个工作簿含 `status`、`source_run_id`、`source_file`、`sheets`、`changes`、`error`，`assets` 有额外 `summary`。`source_file` 是模板相对路径而非服务器绝对路径。
 

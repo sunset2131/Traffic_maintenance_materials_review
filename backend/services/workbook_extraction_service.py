@@ -22,8 +22,8 @@ from services.material_privacy import redact_material_payload, redact_material_t
 
 logger = logging.getLogger(__name__)
 MAX_MEMBERS = 5000
-MAX_MEMBER_BYTES = 30 * 1024 * 1024
-MAX_TOTAL_BYTES = 100 * 1024 * 1024
+MAX_MEMBER_BYTES = 100 * 1024 * 1024
+MAX_TOTAL_BYTES = 500 * 1024 * 1024
 MAX_SHEETS = 40
 MAX_ROWS = 50000
 MAX_COLUMNS = 300

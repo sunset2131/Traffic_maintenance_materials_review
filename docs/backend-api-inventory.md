@@ -119,6 +119,10 @@ OS 响应示例（字段值按实际上传内容返回）：
 - 一项一个指标；TCP 与 HTTP 各拆状态/耗时，磁盘拆总量/可用量/使用率。每项含稳定于同一轮次的 `item_id`、`check_type`、`target`、总体及 Shell 级 `readiness`、`missing_parameters`、`warnings`、`source` 和 `commands.bash/powershell`。ready 仅表示参数完整，不表示目标可达。缺字段或 Shell 平台不兼容时返回 `template` 和明确占位符；禁止推测默认端口、容器 context 或跨表关联。
 - 仅读取 BM/S 资产工作表中的物理主机、云主机、数据库及特殊服务器、中间件、文件系统规划；OS 只从交维设备清单、文件系统规划取主机与磁盘，不读取 OS 账号表/6.1。OS `存储网IP` 参与主机拨测，`外接存储IP（如有使用需填写）` 不作为该主机地址。BM 可选 K8S 表以 Service 的 EndpointSlice 就绪端点作为容器检查。接口清单仅接受 HTTP/HTTPS URL，默认命令使用 GET；非 GET 方法附 `HTTP_METHOD_NOT_TESTED`。中间件端口与进程分开；Nginx、Keepalived、Tomcat、Hadoop 明确角色、Apache HTTP Server/httpd、Codis 明确角色、ZooKeeper 服务端角色、Storm 明确 Nimbus/Supervisor 角色有静态映射，未知产品或角色返回待填进程标识。材料中的启动/停止命令、密码和脚本不会用于命令。
 - 输出契约：存活/状态/进程/K8S 输出 `OK` 或 `ERROR`；TCP/HTTP 耗时为毫秒；磁盘大小为 bytes，使用率为 percent；失败输出 `ERROR` 并非零退出。命令执行位置为 `remote`、`local` 或 `kubeconfig`，依赖在每个 Shell 命令中列出。
+- `monitor-commands-v2` 返回单行 Bash/PowerShell 命令。item 新增 `ip_list`、`monitor_service_name`、`alarm_level`、`check_interval_seconds`、`expected_business_impact`；Shell 对象新增 `execution_label`，原字段保留。`local` 显示“适用于本机”（检查执行主机自身），`remote` 显示“适用于所有机器”（其他机器检查我方目标），`kubeconfig` 显示“适用于所有机器（需配置集群访问权限）”。前端可使用该标签替换原“监控机远程拨测”。
+- `ip_list` 为目标 IP 字符串数组，通常一个元素；未知绑定或域名目标为空，不做 DNS 查询或跨表关联。接口 URL 的 IP 字面量可进入列表，域名仍保留在 `target.url`。`monitor_service_name` 按目标及检查类型生成，通常等于 title，不保证唯一。检测命令直接使用 `commands.bash.command` / `commands.powershell.command`。
+- 告警参考配置：`icmp_alive`、`tcp_connect_status`、`process_exists`、`http_status`、`k8s_service_ready` 为 `alarm_level=5`、`check_interval_seconds=120`；TCP/HTTP 耗时与三种磁盘数值项为 `alarm_level=4`、`check_interval_seconds=300`。`expected_business_impact` 按类型生成中文说明，不调用 AI，不代表已经发生故障；数值告警阈值仍由监控平台配置。
+- Bash 普通进程命令依赖 `pgrep`，Java 类名检查依赖 ps/awk；完整依赖见响应。PowerShell 请由独立 `powershell.exe -NoProfile -Command` 进程执行，失败的 `exit 1` 会终止该进程；调用块不能隔离交互会话。磁盘使用率继续为 `(total - available) / total * 100`，不是 GNU df 的显示百分比。
 
 响应示例（命令文字缩短仅为文档展示；实际返回完整 Bash/PowerShell 命令）：
 
@@ -127,7 +131,7 @@ OS 响应示例（字段值按实际上传内容返回）：
   "system_id": 5,
   "review_run_id": 14,
   "run_no": 3,
-  "generator_version": "monitor-commands-v1",
+  "generator_version": "monitor-commands-v2",
   "workbook_states": {
     "assets": {"status": "ready", "source_run_id": 14, "error": null},
     "interfaces": {"status": "ready", "source_run_id": 14, "error": null}
@@ -141,6 +145,11 @@ OS 响应示例（字段值按实际上传内容返回）：
       {
         "item_id": "interface:interfaces:0:2:http_status:1:6:7",
         "title": "查询订单 HTTP 状态",
+        "monitor_service_name": "查询订单 HTTP 状态",
+        "ip_list": [],
+        "alarm_level": 5,
+        "check_interval_seconds": 120,
+        "expected_business_impact": "接口不可达或返回非预期状态时，相关调用和系统集成可能失败；本项仅检查 GET 可达性。",
         "check_type": "http_status",
         "target": {"url": "https://api.example.com/orders"},
         "readiness": "ready",
@@ -158,12 +167,12 @@ OS 响应示例（字段值按实际上传内容返回）：
         },
         "commands": {
           "bash": {
-            "execution": "remote", "readiness": "ready", "missing_parameters": [],
+            "execution": "remote", "execution_label": "适用于所有机器", "readiness": "ready", "missing_parameters": [],
             "command": "<完整 Bash 命令>", "dependencies": ["bash", "curl"],
             "output": {"type": "status", "success": "OK", "failure": "ERROR"}
           },
           "powershell": {
-            "execution": "remote", "readiness": "ready", "missing_parameters": [],
+            "execution": "remote", "execution_label": "适用于所有机器", "readiness": "ready", "missing_parameters": [],
             "command": "<完整 PowerShell 命令>", "dependencies": ["PowerShell", ".NET HttpWebRequest"],
             "output": {"type": "status", "success": "OK", "failure": "ERROR"}
           }
@@ -180,6 +189,27 @@ OS 响应示例（字段值按实际上传内容返回）：
 - Bash 面向 Linux Bash 4+，PowerShell 面向 Windows PowerShell 5.1+；HTTP 不跟随重定向、不跳过 TLS 校验，非 2xx 时状态和耗时均失败。磁盘采集实际路径所在文件系统，不返回清单填写的容量，不自动互译 Linux/Windows 路径；`主机名/主机组` 需人工绑定唯一执行主机。K8S 始终需要填写 `context`，不使用当前默认 context，禁用服务不生成项；启用状态未知附 `SERVICE_ENABLEMENT_UNKNOWN` 警告。
 - 监控项不持久化，升级生成器后同一历史轮次可能返回新版命令；需要保留原命令的调用方应自行存档。升级只需部署新的后端代码并重启，无新依赖、数据库迁移或历史摘要重新生成要求。
 - 调用示例：`curl "http://localhost:8000/api/systems/5/monitor-commands?run_id=14"`。完整字段映射与数据来源限制见 [提取数据对接指南](workbook-extraction-integration.md)。
+
+#### `GET /api/systems/{system_id}/monitor-commands.xlsx?run_id={run_id}`
+
+- 用途：下载供审核人员阅读的监控命令 Excel，不是平台导入文件。数据与同轮 `/monitor-commands` 一致，一项一行，同时包含 Bash、PowerShell 两列；不执行命令。
+- 文件包含“导出概览”和主机、磁盘、数据库、中间件业务、接口、容器六个 Sheet，空类别保留表头。概览只显示系统名称，不输出轮次、来源、提取状态等辅助信息。
+- 分类表固定九列：IP列表、监控服务名称、适用范围、检测命令（Bash）、检测命令（PowerShell）、检测间隔（分钟）、告警级别、预计业务影响、目标。
+- 间隔在 JSON 中是秒，在 Excel 中是分钟（2/5）；告警级别为数值 5/4。IP 未知留空，目标列保留 DNS/URL/路径等；参数状态、待填参数与警告、继承和 stale 来源信息仍通过 JSON 接口读取。
+
+#### `GET /api/systems/{system_id}/extractions.xlsx?run_id={run_id}`
+
+- 用途：下载指定轮次的材料提取快照。包含“导出概览”以及每个已有来源工作簿/Sheet 的数据页；不重新解析 ZIP、不触发 AI，不改变原 JSON 或历史数据。
+- 每个数据 Sheet 仅包含快照原表头和原值，不追加轮次、来源、状态、行号等辅助列；保留列顺序、重复/空表头、原行顺序和重复记录。示例/说明行按提取快照保留，账号密码已脱敏，不从原文件恢复。
+- Sheet 名使用工作簿简称和原 Sheet 名，处理非法字符、31字符上限及重名；概览只包含系统名称及已生成的系统资产概述（保留段落），不输出来源、状态、变化和映射。系统信息不输出原始 Sheet，不等待摘要生成。没有任何可用内容时概览显示暂无提取内容；未提交 K8S 不创建该表。
+- 数字、布尔值、空值及字符串按快照类型保存；公式对象保存为 JSON 文本。以 `= + - @` 开头的字符串强制文本，不执行公式；禁止字符会移除，其他空白保留。
+
+两种下载共同契约：所有表格单元格具有四边细边框，表头和数据行统一固定行高24磅，内容自动换行但不按内容撑高；长内容完整保留，可选中单元格查看。`run_id` 可选且为正整数，省略读取最新轮次；成功 `200`，MIME 为 `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`，`Content-Disposition` 提供当前系统显示名、轮次和导出类型的 UTF-8 文件名及 ASCII 回退，`Cache-Control: private, no-store`，`X-Content-Type-Options: nosniff`。系统不存在为 `404 SYSTEM_NOT_FOUND`，轮次不存在/不属于系统/尚无轮次为 `404 REVIEW_RUN_NOT_FOUND`，参数错误为 `422`。超过 Excel 单表 1,048,576行、16,384列或单元格 32,767字符时返回 `422 XLSX_EXPORT_LIMIT_EXCEEDED`，不静默截断。错误正文为 JSON；下载调用方应解析 blob 中的 JSON 错误。
+
+```bash
+curl -OJ "http://localhost:8000/api/systems/5/monitor-commands.xlsx?run_id=14"
+curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
+```
 
 #### `POST /api/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry`
 

@@ -4,11 +4,46 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from db.session import SessionLocal
+from db.models import System
+from services.report_export import ReportExportLimitError, report_response_headers, sanitize_filename_component, system_display_name
+from services.workbook_export import build_extractions_xlsx, build_monitor_xlsx
 from services.monitor_command_service import generate_monitor_commands
 from services.workbook_extraction_service import enqueue_summary_retry, list_run_extractions
 
 router = APIRouter(tags=["标准清单信息"])
 logger = logging.getLogger(__name__)
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _download_snapshot(system_id, run_id, export_type):
+    with SessionLocal() as db:
+        result = list_run_extractions(db, system_id, run_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail={"code": "SYSTEM_NOT_FOUND", "message": "系统不存在。"})
+        if result.get("not_found"):
+            raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
+        name = system_display_name(db.get(System, system_id))
+    try:
+        if export_type == "monitor-commands":
+            content = build_monitor_xlsx(generate_monitor_commands(result), name)
+        else:
+            content = build_extractions_xlsx(result, name)
+    except ReportExportLimitError as exc:
+        raise HTTPException(status_code=422, detail={"code": "XLSX_EXPORT_LIMIT_EXCEEDED", "message": str(exc)}) from exc
+    prefix = sanitize_filename_component(name) or f"system-{system_id}"
+    filename = f"{prefix}-第{result['run_no']}轮-{export_type}.xlsx"
+    headers = report_response_headers(filename, result["review_run_id"], "xlsx")
+    return Response(content=content, media_type=XLSX_MIME, headers=headers)
+
+
+@router.get("/systems/{system_id}/monitor-commands.xlsx", summary="下载监控命令参考表")
+def download_monitor_commands(system_id: int, run_id: int | None = Query(None, ge=1)):
+    return _download_snapshot(system_id, run_id, "monitor-commands")
+
+
+@router.get("/systems/{system_id}/extractions.xlsx", summary="下载材料提取信息表")
+def download_extractions(system_id: int, run_id: int | None = Query(None, ge=1)):
+    return _download_snapshot(system_id, run_id, "extractions")
 
 
 @router.get("/systems/{system_id}/extractions")
