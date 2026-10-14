@@ -1,8 +1,8 @@
 # 后端接口清单
 
-更新时间：2026-10-12
+更新时间：2026-10-13
 
-本文档面向独立实现前端的调用方。除特别说明外，接口返回 JSON，错误返回 FastAPI 标准 `{"detail": ...}`。审核任务上传文件均为 `.zip`，字段名为 `file`。
+本文档面向独立实现前端及对接提取数据的外部应用。除特别说明外，接口返回 JSON，错误返回 FastAPI 标准 `{"detail": ...}`。审核任务上传文件均为 `.zip`，字段名为 `file`。
 
 ## 调用顺序
 
@@ -117,7 +117,9 @@ OS 响应示例（字段值按实际上传内容返回）：
 - 成功 `202` 返回 `{"status":"pending","system_id":12,"review_run_id":45}`。已在排队或生成时幂等返回当前摘要状态。
 - `404 REVIEW_RUN_NOT_FOUND` 表示审核轮次不属于该系统；`409 ASSET_EXTRACTION_UNAVAILABLE` 表示无可用资产快照/摘要输入；`503 EXTRACTION_SUMMARY_WORKER_UNAVAILABLE` 表示摘要后台服务不可用。
 
-前端对接顺序：审核任务到达 `succeeded` 后用返回的 `system_id`、`review_run_id` 调用 GET；后续查看历史轮次时传对应 `run_id`。摘要 pending/generating 时轮询 GET，failed 时显示错误并可调用重试接口。接口只供已授权页面读取，不应公开分享原始资产表值。
+对接顺序：审核任务到达 `succeeded` 后用返回的 `system_id`、`review_run_id` 调用 GET；后续查看历史轮次时传对应 `run_id`。摘要 pending/generating 时轮询 GET，failed 时显示错误并可调用重试接口。读取结构化数据无需等待摘要。外部应用获取主机、程序、端口和路径的字段映射、状态处理、访问方式及 Python 示例见 [提取数据对接指南](workbook-extraction-integration.md)。
+
+当前接口返回工作簿快照，不提供统一的 `hosts`、`programs` 等实体数组。提取响应不包含系统名称或 `domain`，调用方需结合系统/轮次对象；BM/S 程序信息来自 `assets.sheets` 的“中间件清单”，OS 的设备工作簿没有独立程序清单。普通表保留示例和重复行，提取成功不代表每行都是已审核合格的真实资产。当前接口未内置鉴权或跨域 CORS，外部应用的访问控制应结合部署环境配置。
 
 ## 交维进度里程碑
 
