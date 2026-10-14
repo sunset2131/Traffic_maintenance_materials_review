@@ -4,6 +4,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from db.session import SessionLocal
+from services.monitor_command_service import generate_monitor_commands
 from services.workbook_extraction_service import enqueue_summary_retry, list_run_extractions
 
 router = APIRouter(tags=["标准清单信息"])
@@ -24,6 +25,23 @@ def get_system_extractions(system_id: int, response: Response, run_id: int | Non
         raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+@router.get("/systems/{system_id}/monitor-commands", summary="按审核轮次生成双 Shell 监控参考命令")
+def get_system_monitor_commands(system_id: int, response: Response, run_id: int | None = Query(None, ge=1)):
+    """只读已提取清单，不调用 AI、不执行命令；缺参返回待填模板。"""
+    try:
+        with SessionLocal() as db:
+            result = list_run_extractions(db, system_id, run_id)
+    except Exception:
+        logger.exception("生成监控命令参考失败: system_id=%s run_id=%s", system_id, run_id)
+        raise
+    if result is None:
+        raise HTTPException(status_code=404, detail={"code": "SYSTEM_NOT_FOUND", "message": "系统不存在。"})
+    if result.get("not_found"):
+        raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
+    response.headers["Cache-Control"] = "no-store"
+    return generate_monitor_commands(result)
 
 
 @router.post("/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry", status_code=202)

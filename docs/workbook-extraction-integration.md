@@ -1,8 +1,30 @@
 # 提取数据对接指南
 
-更新时间：2026-10-13
+更新时间：2026-10-14
 
 本文面向需要获取主机、程序、接口、容器和账号数据的外部应用，描述当前后端的实际行为。完整接口清单见 [后端接口清单](backend-api-inventory.md)。
+
+## 监控命令参考接口
+
+除原始工作簿快照外，后端另提供 `GET /api/systems/{system_id}/monitor-commands?run_id={run_id}`，按已有提取快照返回六类双 Shell 监控命令参考。该端点仍是只读生成接口：不解析上传 ZIP、不调用 AI、不访问被监控目标、不执行或保存命令，也不改动原 `/extractions` JSON。此后端改动不包含前端视图；调用方自行展示与选择 Bash/PowerShell 命令。
+
+- `run_id` 可选，必须为正整数；省略时读取最新轮次。成功为 HTTP `200`、`Cache-Control: no-store`；系统不存在为 `404 SYSTEM_NOT_FOUND`，轮次不存在/不属于系统为 `404 REVIEW_RUN_NOT_FOUND`，非法参数为 `422`。
+- 顶层返回 `system_id`、`review_run_id`、`run_no`、`generator_version`、`workbook_states`、`categories`。类别固定顺序为 `host`、`disk`、`database`、`middleware_business`、`interface`、`container`；无数据类别仍返回空 `items`。
+- 各类只从本文字段映射中的指定 Sheet 与表头读取：OS 主机不从账号清单推断；OS `6.1` 仍不作为来源；BM/S 数据库主机与服务端口分列生成；接口仅使用接口清单 URL；容器 context 不从集群名猜测。明确标注的模板示例和全空行跳过；不能自动识别所有示例或说明文字，不去重或跨行、跨表关联。
+- `item_id` 在同一快照中唯一，不能用作跨轮资产主键。每项含标题、`check_type`、可确认的 `target`、总体 `readiness`、`missing_parameters`、`warnings`、`source` 及 `commands.bash/powershell`。来源保留工作簿、原始来源轮次、提取状态、Sheet 下标/名称、原 Excel 行号和命令所用列名/下标。重复目标仍逐行保留。
+- OS 交维设备清单中的 `存储网IP` 是该主机地址，会生成主机检查；`外接存储IP（如有使用需填写）` 属于另一设备，不会作为该行主机目标。
+- 每种 Shell 命令对象含 `execution`（`remote|local|kubeconfig`）、自身 `readiness`、缺失参数、完整命令、依赖和 `output` 契约。`ready` 只说明目标参数齐全，绝不表示服务可达、命令已执行或审核合格；`template` 表示需先人工补齐参数。单个 item 可出现 Bash ready、PowerShell template 的情况。
+- IP/主机、端口、URL、路径、命名空间等均按字段白名单和类型校验；未知、冲突、多个值不猜测，使用固定待填参数。命令对值进行 Shell 引用，不拼接材料中的启停命令；调用方也不要把不可信用户输入直接拼接进返回脚本文本。
+- ICMP/TCP/HTTP 状态、进程及容器检查输出 `OK` 或 `ERROR`；TCP/HTTP 耗时输出毫秒，磁盘容量输出 bytes、使用率输出 percent。失败输出 `ERROR` 并非零退出。接口的非 GET 请求方法只产生安全 GET 拨测并带 `HTTP_METHOD_NOT_TESTED` 警告；HTTP 命令不应被当作无副作用保证。
+- 进程检查是静态产品名映射的参考检查，不执行清单命令；不能识别的产品返回进程名待填模板。Hadoop、Apache、Codis、ZooKeeper、Storm、BES 等具体角色可能无法唯一确定，因此端口项仍独立生成，进程项按映射/待填状态提示。命令交由外部受控监控平台选择、审核、配置与运行；该 API 本身不负责这些工作。
+
+示例调用：
+
+```bash
+curl "http://192.168.70.86:9089/api/systems/5/monitor-commands?run_id=14"
+```
+
+类别和 Shell 命令对象示例见 [后端接口清单的监控命令接口章节](backend-api-inventory.md)。
 
 ## 调用方式
 

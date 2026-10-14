@@ -1,6 +1,6 @@
 # 后端接口清单
 
-更新时间：2026-10-13
+更新时间：2026-10-14
 
 本文档面向独立实现前端及对接提取数据的外部应用。除特别说明外，接口返回 JSON，错误返回 FastAPI 标准 `{"detail": ...}`。审核任务上传文件均为 `.zip`，字段名为 `file`。
 
@@ -110,6 +110,76 @@ OS 响应示例（字段值按实际上传内容返回）：
 - assets 额外含 `summary`：`status`（`pending|generating|ready|failed`）、`text`、`source_run_id`、`input_truncated` 和 `error`。摘要独立于 Sheet 数据，失败不影响其可读性。
 - `workbooks.k8s`（可选）与其他工作簿使用同一状态、Sheet、变化和错误结构，不含 `summary`。K8S模板的首行是分组标题，第二行是真正字段表头；返回的每个数据行保留 `row_number` 和 `values`，跳过“分类”分组行及首列标有“【示例】”的模板示例行。字段包含环境状态、集群名称、命名空间、服务名称、是否启用、映射端口、内存/CPU配额、功能用途、所属域、负责人、镜像及部署信息。压缩包未提供该可选文件时，整个 `k8s` 键省略，而非返回 `status: missing`。
 - 系统不存在返回 `404 SYSTEM_NOT_FOUND`；审核轮次不存在或不属于该系统返回 `404 REVIEW_RUN_NOT_FOUND`。响应设置 `Cache-Control: no-store`。
+
+#### `GET /api/systems/{system_id}/monitor-commands?run_id={run_id}`
+
+- 用途：根据指定审核轮次已经保存的标准清单快照，生成主机、磁盘、数据库、中间件/业务、接口、容器六类 Bash 与 PowerShell 监控命令参考。此接口只生成字符串，不执行、不保存命令；不重读 ZIP、不调用 AI、不访问监控目标、不改变审核或提取数据。前端及调用方由其他实现负责展示、选择 Shell 和执行。
+- `run_id` 可选并须为正整数；省略时与信息提取接口一致读取系统最新审核轮次。成功返回 `200` 及 `Cache-Control: no-store`；系统不存在 `404 SYSTEM_NOT_FOUND`；轮次不存在或不属于该系统 `404 REVIEW_RUN_NOT_FOUND`；非法参数 `422`。尚无审核轮次时返回 `404 REVIEW_RUN_NOT_FOUND`。
+- 无可用清单仍返回 `200`、固定六类空数组及 `workbook_states`。`ready`、`inherited`、`stale` 且有 Sheet 快照时才生成项；继承/过期来源保留 `source_run_id`、状态，`stale` 项带 `STALE_SOURCE` 警告。
+- 一项一个指标；TCP 与 HTTP 各拆状态/耗时，磁盘拆总量/可用量/使用率。每项含稳定于同一轮次的 `item_id`、`check_type`、`target`、总体及 Shell 级 `readiness`、`missing_parameters`、`warnings`、`source` 和 `commands.bash/powershell`。ready 仅表示参数完整，不表示目标可达。缺字段或 Shell 平台不兼容时返回 `template` 和明确占位符；禁止推测默认端口、容器 context 或跨表关联。
+- 仅读取 BM/S 资产工作表中的物理主机、云主机、数据库及特殊服务器、中间件、文件系统规划；OS 只从交维设备清单、文件系统规划取主机与磁盘，不读取 OS 账号表/6.1。OS `存储网IP` 参与主机拨测，`外接存储IP（如有使用需填写）` 不作为该主机地址。BM 可选 K8S 表以 Service 的 EndpointSlice 就绪端点作为容器检查。接口清单仅接受 HTTP/HTTPS URL，默认命令使用 GET；非 GET 方法附 `HTTP_METHOD_NOT_TESTED`。中间件端口与进程分开；Nginx、Keepalived、Tomcat、Hadoop 明确角色、Apache HTTP Server/httpd、Codis 明确角色、ZooKeeper 服务端角色、Storm 明确 Nimbus/Supervisor 角色有静态映射，未知产品或角色返回待填进程标识。材料中的启动/停止命令、密码和脚本不会用于命令。
+- 输出契约：存活/状态/进程/K8S 输出 `OK` 或 `ERROR`；TCP/HTTP 耗时为毫秒；磁盘大小为 bytes，使用率为 percent；失败输出 `ERROR` 并非零退出。命令执行位置为 `remote`、`local` 或 `kubeconfig`，依赖在每个 Shell 命令中列出。
+
+响应示例（命令文字缩短仅为文档展示；实际返回完整 Bash/PowerShell 命令）：
+
+```json
+{
+  "system_id": 5,
+  "review_run_id": 14,
+  "run_no": 3,
+  "generator_version": "monitor-commands-v1",
+  "workbook_states": {
+    "assets": {"status": "ready", "source_run_id": 14, "error": null},
+    "interfaces": {"status": "ready", "source_run_id": 14, "error": null}
+  },
+  "categories": [
+    {"key": "host", "name": "主机", "items": []},
+    {"key": "disk", "name": "磁盘", "items": []},
+    {"key": "database", "name": "数据库", "items": []},
+    {"key": "middleware_business", "name": "中间件/业务", "items": []},
+    {"key": "interface", "name": "接口", "items": [
+      {
+        "item_id": "interface:interfaces:0:2:http_status:1:6:7",
+        "title": "查询订单 HTTP 状态",
+        "check_type": "http_status",
+        "target": {"url": "https://api.example.com/orders"},
+        "readiness": "ready",
+        "missing_parameters": [],
+        "warnings": [],
+        "source": {
+          "workbook": "interfaces", "sheet_index": 0,
+          "fields": [
+            {"name": "接口名称", "column_index": 1},
+            {"name": "URL/地址", "column_index": 6},
+            {"name": "请求方法", "column_index": 7}
+          ],
+          "source_run_id": 14, "extraction_status": "ready",
+          "sheet": "接口信息", "row_number": 2
+        },
+        "commands": {
+          "bash": {
+            "execution": "remote", "readiness": "ready", "missing_parameters": [],
+            "command": "<完整 Bash 命令>", "dependencies": ["bash", "curl"],
+            "output": {"type": "status", "success": "OK", "failure": "ERROR"}
+          },
+          "powershell": {
+            "execution": "remote", "readiness": "ready", "missing_parameters": [],
+            "command": "<完整 PowerShell 命令>", "dependencies": ["PowerShell", ".NET HttpWebRequest"],
+            "output": {"type": "status", "success": "OK", "failure": "ERROR"}
+          }
+        }
+      }
+    ]},
+    {"key": "container", "name": "容器", "items": []}
+  ]
+}
+```
+
+- `missing_parameters[].reason` 为 `missing`、`invalid`、`ambiguous`、`platform_mismatch` 或 `unsupported_mapping`；`host_binding` placeholder 为 null。每个 item 的 Shell 命令可有不同 readiness，例如 Linux 挂载点只使 Bash 磁盘命令 ready，PowerShell 保持 template。
+- `check_type` 固定为 `icmp_alive`、`tcp_connect_status`、`tcp_connect_latency_ms`、`process_exists`、`disk_total_bytes`、`disk_free_bytes`、`disk_used_percent`、`http_status`、`http_latency_ms`、`k8s_service_ready`。`source.sheet_index/fields[].column_index` 为返回快照内零基下标，`row_number` 为原始 Excel 一基行号。
+- Bash 面向 Linux Bash 4+，PowerShell 面向 Windows PowerShell 5.1+；HTTP 不跟随重定向、不跳过 TLS 校验，非 2xx 时状态和耗时均失败。磁盘采集实际路径所在文件系统，不返回清单填写的容量，不自动互译 Linux/Windows 路径；`主机名/主机组` 需人工绑定唯一执行主机。K8S 始终需要填写 `context`，不使用当前默认 context，禁用服务不生成项；启用状态未知附 `SERVICE_ENABLEMENT_UNKNOWN` 警告。
+- 监控项不持久化，升级生成器后同一历史轮次可能返回新版命令；需要保留原命令的调用方应自行存档。升级只需部署新的后端代码并重启，无新依赖、数据库迁移或历史摘要重新生成要求。
+- 调用示例：`curl "http://localhost:8000/api/systems/5/monitor-commands?run_id=14"`。完整字段映射与数据来源限制见 [提取数据对接指南](workbook-extraction-integration.md)。
 
 #### `POST /api/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry`
 
