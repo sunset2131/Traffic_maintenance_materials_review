@@ -83,6 +83,40 @@ class WorkbookExtractionTest(unittest.TestCase):
                 validate_requested_domain(directory, "BM")
             self.assertEqual(raised.exception.code, "REVIEW_DOMAIN_MISMATCH")
 
+    def test_bm_system_asset_inventory_name_is_rejected_for_s_domain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "广东移动AI应用平台"
+            assets_dir = root / "8.资产配置管理"
+            assets_dir.mkdir(parents=True)
+            (assets_dir / "8.1系统资产清单.xlsx").write_bytes(b"fixture")
+            (root / "1.统一服务台").mkdir()
+
+            with self.assertRaises(DomainStructureError) as raised:
+                validate_requested_domain(directory, "S")
+
+            self.assertEqual(raised.exception.code, "REVIEW_DOMAIN_MISMATCH")
+
+    def test_bm_directory_signatures_reject_s_domain_with_renamed_workbooks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "广东移动AI应用平台"
+            (root / "1.统一服务台").mkdir(parents=True)
+            (root / "3.巡检服务").mkdir()
+            (root / "8.资产配置管理").mkdir()
+            (root / "8.资产配置管理" / "资产表-新版本.xlsx").write_bytes(b"fixture")
+
+            with self.assertRaises(DomainStructureError) as raised:
+                validate_requested_domain(directory, "S")
+
+            self.assertEqual(raised.exception.code, "REVIEW_DOMAIN_MISMATCH")
+
+    def test_unrecognized_legacy_structure_is_not_rejected_as_s_domain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "legacy-system"
+            (root / "服务材料").mkdir(parents=True)
+            (root / "服务材料" / "资产清单-旧版.xlsx").write_bytes(b"fixture")
+
+            self.assertEqual(validate_requested_domain(directory, "S")["domain"], "S")
+
     def test_explicit_domain_validation_rejects_mixed_markers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "package"

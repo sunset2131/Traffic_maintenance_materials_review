@@ -149,13 +149,19 @@ def validate_requested_domain(extract_dir: str, requested_domain: str) -> dict:
             paths.append("/".join(re.sub(r"^(\d+[.\-])\s*", r"\1", part).casefold() for part in parts))
 
     evidence = {
-        "BM": any(re.search(r"(?:^|/)8\.1\s*.*系统资产表\.xlsx$", path) for path in paths),
+        "BM": any(re.search(r"(?:^|/)8\.1\s*.*系统资产(?:表|清单)\.xlsx$", path) for path in paths),
         "S": any(re.search(r"(?:^|/)5\.1\s*.*系统资产表\.xlsx$", path) or re.search(r"(?:^|/)2\.4\s*.*与其他系统的接口列表\.xlsx$", path) for path in paths),
         "OS": any(re.search(r"(?:^|/)1\.1\s*.*交维设备清单\.xlsx$", path) or re.search(r"(?:^|/)11\.1\s*.*主机账号清单\.xlsx$", path) for path in paths),
     }
     matched_domains = [name for name, matched in evidence.items() if matched]
     if len(matched_domains) > 1:
         raise DomainStructureError("REVIEW_DOMAIN_AMBIGUOUS", "压缩包同时包含多个域的专属清单，请仅上传一个域的完整材料。")
+    detected_domain = detected["domain"]
+    if detected_domain in {"BM", "OS"} and detected_domain != domain:
+        raise DomainStructureError(
+            "REVIEW_DOMAIN_MISMATCH",
+            f"所选审核域为 {domain}，但材料目录结构明确属于 {detected_domain} 域，请选择匹配的域或上传对应材料。",
+        )
     conflicting = [name for name in matched_domains if name != domain]
     if conflicting:
         found = "/".join(conflicting)
