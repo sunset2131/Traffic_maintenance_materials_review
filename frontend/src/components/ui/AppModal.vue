@@ -3,7 +3,8 @@
     <Transition :name="name">
       <div
         v-if="modelValue"
-        class="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-slate-900/25 backdrop-blur-xs p-4"
+        class="fixed inset-0 flex items-center justify-center overflow-y-auto bg-slate-900/25 backdrop-blur-xs p-4"
+        :class="layerClass"
         @click.self="close"
         @keydown.esc="close"
       >
@@ -48,6 +49,8 @@ const props = defineProps({
   subtitle: { type: String, default: '' },
   width: { type: String, default: 'lg' }, // sm | md | lg | xl
   name: { type: String, default: 'modal' },
+  // 叠放层级：同层弹窗靠 DOM 顺序决定谁在上面，需要盖住另一个弹窗时传更高的 z。
+  layerClass: { type: String, default: 'z-[80]' },
 })
 
 const emit = defineEmits(['update:modelValue'])

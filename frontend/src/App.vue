@@ -242,6 +242,12 @@
     <UploadChecklistModal
       v-model="uploadChecklistOpen"
       @confirm="confirmUploadChecklist"
+      @open-templates="uploadTemplateOpen = true"
+    />
+
+    <!-- 模板下载窗口叠在确认弹窗之上：layer-class 传了更高的 z，不依赖挂载顺序。 -->
+    <MaterialTemplateModal
+      v-model="uploadTemplateOpen"
       @notify="showToast"
     />
 
@@ -334,6 +340,7 @@ import TasksView from './components/views/TasksView.vue'
 import AddressBookView from './components/views/AddressBookView.vue'
 import UploadModal from './components/system/UploadModal.vue'
 import UploadChecklistModal from './components/system/UploadChecklistModal.vue'
+import MaterialTemplateModal from './components/system/MaterialTemplateModal.vue'
 import ReportMenu from './components/report/ReportMenu.vue'
 import EvidenceDrawer from './components/report/EvidenceDrawer.vue'
 import FieldsModal from './components/report/FieldsModal.vue'
@@ -376,6 +383,7 @@ const query = ref('')
 const navOpen = ref(false)
 const uploadOpen = ref(false)
 const uploadChecklistOpen = ref(false)
+const uploadTemplateOpen = ref(false)
 const uploadMode = ref('new')
 const uploadError = ref('')
 const reviewSubmitting = ref(false)
