@@ -3,8 +3,10 @@
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <div class="card card-hover p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">系统 / 域</p>
-        <p class="mt-1.5 truncate text-base font-bold text-slate-900">{{ report?.system_name || '—' }}</p>
-        <p class="mt-0.5 text-xs text-slate-500">{{ report?.domain || '—' }} 域业务系统</p>
+        <p class="mt-1.5 truncate text-base font-bold text-slate-900">{{ systemTitle }}</p>
+        <p class="mt-0.5 text-xs text-slate-500">
+          {{ roundDomain || '—' }} 域业务系统<template v-if="run?.domain_changed && run.previous_domain"> · 本轮由 {{ run.previous_domain }} 域切换</template>
+        </p>
       </div>
       <div class="card card-hover p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">检查项结论</p>
@@ -109,11 +111,22 @@ import { formatDate, formatPercent, formatScore } from '../../lib/format'
 
 const props = defineProps({
   report: { type: Object, default: null },
+  run: { type: Object, default: null },
   runId: { type: [Number, String], default: null },
   rounds: { type: Array, default: () => [] },
+  system: { type: Object, default: null },
 })
 
 defineEmits(['open-item', 'open-fields'])
+
+// 系统名称优先用当前名称（可能是用户改过的别名），报告里的 system_name 只是该轮当时的历史值。
+const systemTitle = computed(() => props.system?.display_name
+  || props.system?.system_name
+  || props.report?.system_name
+  || '—')
+
+// 历史轮次按当时的域展示，不跟随系统当前域；切换只体现在带 domain_changed 的那一轮。
+const roundDomain = computed(() => props.run?.domain || props.report?.domain || '')
 
 const filters = [
   { label: '全部', value: 'all' },

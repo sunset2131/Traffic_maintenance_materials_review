@@ -13,7 +13,9 @@
               <p class="truncate text-sm font-semibold text-slate-900" :title="task.source_file_name">{{ task.source_file_name }}</p>
               <span v-if="task.progress?.phaseLabel" class="badge border border-blue-200/60 bg-blue-50 text-blue-600">{{ task.progress.phaseLabel }}</span>
             </div>
-            <p class="text-xs text-slate-500">{{ taskTypeText(task.task_type) }} · 任务 #{{ task.id }}</p>
+            <p class="text-xs text-slate-500">
+              {{ taskTypeText(task.task_type) }} · 任务 #{{ task.id }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
+            </p>
             <p v-if="task.progress?.counts" class="mt-0.5 text-xs text-slate-500">{{ task.progress.counts }}</p>
             <p v-if="task.progress?.currentFile" class="mt-0.5 truncate text-xs text-slate-400" :title="task.progress.currentFile">
               正在处理：{{ task.progress.currentFile }}
@@ -45,7 +47,9 @@
             <p class="truncate text-sm text-[color:var(--color-ink-soft)]" :title="task.source_file_name">
               {{ task.source_file_name }} <span class="text-[color:var(--color-faint)]">#{{ task.id }}</span>
             </p>
-            <p class="text-xs text-[color:var(--color-muted)]">{{ taskTypeText(task.task_type) }} · {{ formatDate(task.finished_at || task.created_at) }}</p>
+            <p class="text-xs text-[color:var(--color-muted)]">
+              {{ taskTypeText(task.task_type) }} · {{ formatDate(task.finished_at || task.created_at) }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
+            </p>
             <p v-if="task.status === 'failed'" class="mt-0.5 break-words text-xs text-[color:var(--color-bad)]">{{ task.error_message || '审核失败。' }}</p>
           </div>
           <button v-if="task.status === 'succeeded' && task.review_run_id" type="button" class="btn h-8 shrink-0 px-2.5 text-xs" @click="$emit('view-report', task)">查看报告</button>
@@ -64,7 +68,7 @@ import IconChip from '../ui/IconChip.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
 import SkeletonList from '../ui/SkeletonList.vue'
-import { formatDate, taskProgress, taskTypeText } from '../../lib/format'
+import { formatDate, taskDomainText, taskProgress, taskTypeText } from '../../lib/format'
 
 const props = defineProps({
   activeTasks: { type: Array, default: () => [] },

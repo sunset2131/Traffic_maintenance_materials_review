@@ -13,7 +13,7 @@
         <div class="min-w-0 flex-1">
           <p class="truncate text-sm font-medium text-[color:var(--color-ink)]" :title="task.source_file_name">{{ task.source_file_name }}</p>
           <p class="text-xs text-[color:var(--color-muted)]">
-            {{ taskTypeText(task.task_type) }} · {{ formatDate(task.created_at) }}
+            {{ taskTypeText(task.task_type) }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template> · {{ formatDate(task.created_at) }}
             <span v-if="task.progress?.phaseLabel" class="text-[color:var(--color-primary)]">· {{ task.progress.phaseLabel }}</span>
           </p>
           <p v-if="task.progress?.counts || task.progress?.currentFile" class="mt-0.5 truncate text-xs text-[color:var(--color-muted)]">
@@ -72,7 +72,7 @@ import { computed } from 'vue'
 import { CircleCheck, CircleX, LoaderCircle } from 'lucide-vue-next'
 import StatusBadge from '../ui/StatusBadge.vue'
 import SkeletonList from '../ui/SkeletonList.vue'
-import { formatDate, formatScore, taskProgress, taskTypeText } from '../../lib/format'
+import { formatDate, formatScore, taskDomainText, taskProgress, taskTypeText } from '../../lib/format'
 
 const props = defineProps({
   activeTasks: { type: Array, default: () => [] },

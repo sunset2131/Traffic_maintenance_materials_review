@@ -3,6 +3,14 @@
 const REVIEW_TYPES = { full: '完整审核', recheck: '复审', force_pass: '人工确认通过' }
 const TASK_TYPES = { new_full: '新系统完整审核', existing_full: '重新完整审核', recheck: '复审未通过项' }
 
+// 审核域：不同域的检查项、模板目录与清单路径完全不同，投递时必须显式选择。
+// hint 给出各域独有的清单路径，用户对照材料即可判断该选哪个域（选错会被判定为材料类型不匹配）。
+export const DOMAIN_OPTIONS = [
+  { value: 'BM', label: 'BM 域', hint: '含 8.资产配置管理/8.1 系统资产表.xlsx（BM 模板独有路径）。' },
+  { value: 'S', label: 'S 域', hint: '含 5.资产配置管理/5.1 系统资产表.xlsx 或 2.系统故障处理服务/2.4 与其他系统的接口列表.xlsx（S 模板独有路径）。' },
+  { value: 'OS', label: 'OS 域', hint: '含 1.交维设备清单/1.1 交维设备清单.xlsx 或 11.后台账号/11.1 主机账号清单.xlsx（OS 模板独有路径）。' },
+]
+
 const STATUSES = {
   passed: { text: '通过', tone: 'ok' },
   warning: { text: '预警', tone: 'warn' },
@@ -92,6 +100,15 @@ export function reviewTypeText(type) {
 
 export function taskTypeText(value) {
   return TASK_TYPES[value] || '审核任务'
+}
+
+// 任务上冻结的目标域只是提交时的意图：只有报告保存成功，系统当前域才会改变。
+export function taskDomainText(task) {
+  if (!task?.requested_domain) return ''
+  if (task.domain_changed && task.previous_domain) {
+    return `目标 ${task.previous_domain} → ${task.requested_domain} 域切换`
+  }
+  return `${task.requested_domain} 域`
 }
 
 export function statusMeta(status) {

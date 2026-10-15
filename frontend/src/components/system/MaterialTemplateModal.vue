@@ -2,7 +2,7 @@
   <AppModal
     :model-value="modelValue"
     width="md"
-    layer-class="z-[90]"
+    layer-class="z-[92]"
     title="下载纳管材料模板"
     subtitle="模板由服务器实际文件提供，按审核域选择对应模板。"
     @update:model-value="close"
@@ -20,12 +20,6 @@
     </p>
 
     <template v-else-if="templates.length">
-      <p
-        v-if="showContainerHint"
-        class="mb-2.5 rounded-[var(--radius-ctl)] border border-amber-200/70 bg-amber-50/70 px-3.5 py-2.5 text-xs leading-5 text-amber-800"
-      >
-        {{ CONTAINER_TEMPLATE_HINT }}
-      </p>
       <ul class="divide-y divide-slate-100/80 overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/70">
         <li v-for="template in templates" :key="template.id">
           <button
@@ -57,11 +51,11 @@
 </template>
 
 <script setup>
-import { computed, watch } from 'vue'
+import { watch } from 'vue'
 import { Download, FileArchive, LoaderCircle } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
 import IconChip from '../ui/IconChip.vue'
-import { CONTAINER_TEMPLATE_HINT, hasContainerTemplate, useMaterialTemplates } from '../../composables/useMaterialTemplates'
+import { useMaterialTemplates } from '../../composables/useMaterialTemplates'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -70,9 +64,6 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'notify'])
 
 const { templates, loading, error, downloadingId, load, download } = useMaterialTemplates()
-
-// 只有服务端确实提供容器模板时才提示按域选择，避免没有该类模板的部署出现误导文案。
-const showContainerHint = computed(() => hasContainerTemplate(templates.value))
 
 // 每次打开都拉一次，避免服务端调整模板文件后弹窗还停在旧列表上。
 watch(() => props.modelValue, (open) => {

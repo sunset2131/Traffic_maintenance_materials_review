@@ -22,7 +22,14 @@
           <span class="num text-sm font-bold text-slate-900">第 {{ round.run_no }} 轮</span>
           <StatusBadge :status="round.status" />
         </span>
-        <span class="mt-1 text-xs text-slate-500">{{ reviewTypeText(round.review_type) }}</span>
+        <span class="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
+          <span class="truncate">{{ reviewTypeText(round.review_type) }} · {{ round.domain || '—' }} 域</span>
+          <span
+            v-if="round.domain_changed && round.previous_domain"
+            class="shrink-0 rounded border border-amber-200/60 bg-amber-50 px-1 text-[0.62rem] font-medium text-amber-700"
+            :title="`本轮为域切换：由 ${round.previous_domain} 域切换为 ${round.domain} 域`"
+          >切换</span>
+        </span>
         <span class="mt-1 flex items-baseline gap-1">
           <span class="num text-base font-semibold text-slate-900">{{ formatScore(round.average_score) }}</span>
           <span class="text-[0.65rem] text-slate-400">平均分</span>

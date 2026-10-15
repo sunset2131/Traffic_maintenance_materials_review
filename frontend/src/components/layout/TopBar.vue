@@ -87,12 +87,6 @@
             <p class="border-b border-slate-100 bg-slate-50/60 px-3.5 py-2 text-[0.68rem] font-semibold text-slate-500">
               下载纳管材料模板
             </p>
-            <p
-              v-if="containerHintVisible"
-              class="border-b border-slate-100 bg-slate-50/40 px-3.5 py-2 text-[0.68rem] leading-4 text-slate-400"
-            >
-              {{ CONTAINER_TEMPLATE_HINT }}
-            </p>
             <p v-if="templatesLoading" class="flex items-center gap-2 px-3.5 py-4 text-xs text-slate-500">
               <LoaderCircle :size="13" class="animate-spin text-blue-500" /> 正在加载模板…
             </p>
@@ -143,7 +137,7 @@ import {
   Menu, Plus, RefreshCw, Search, ShieldCheck, TriangleAlert,
 } from 'lucide-vue-next'
 import IconChip from '../ui/IconChip.vue'
-import { CONTAINER_TEMPLATE_HINT, hasContainerTemplate, useMaterialTemplates } from '../../composables/useMaterialTemplates'
+import { useMaterialTemplates } from '../../composables/useMaterialTemplates'
 import { formatScore } from '../../lib/format'
 
 const props = defineProps({
@@ -170,9 +164,6 @@ const {
   load: loadTemplates,
   download: downloadTemplateFile,
 } = useMaterialTemplates()
-
-// 只有服务端确实提供容器模板时才提示按域选择，避免没有该类模板的部署出现误导文案。
-const containerHintVisible = computed(() => hasContainerTemplate(templates.value))
 
 const matches = computed(() => {
   const keyword = term.value.trim().toLowerCase()
