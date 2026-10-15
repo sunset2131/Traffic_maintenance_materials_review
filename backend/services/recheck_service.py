@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from db.models import ReviewRun, System
+from services.domain_catalog import category_fields, stored_review_domain
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.report_builder import build_report
 
@@ -49,6 +50,7 @@ def get_recheck_basis(
         raise RecheckStateError("该系统暂无可复审的审核记录")
 
     previous_report = _loads_report(latest_run.merged_report_json)
+    previous_report.update(category_fields(stored_review_domain(latest_run.review_domain, latest_run.domain)))
     failed_item_names = _recheck_item_names(previous_report)
     return {
         "system_id": system.id,
@@ -141,7 +143,7 @@ def merge_recheck_report(
     )
     domain_info = {
         "system_name": previous_report.get("system_name") or raw_report.get("system_name") or "未知系统",
-        "domain": previous_report.get("domain") or raw_report.get("domain") or "未知",
+        **category_fields(previous_report.get("review_domain") or raw_report.get("review_domain") or previous_report.get("domain") or raw_report.get("domain") or "未知"),
     }
     merged_report = build_report(domain_info, merged_items, coverage)
     merged_report["review_scope"] = "merged"

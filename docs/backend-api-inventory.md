@@ -20,9 +20,35 @@
 
 `GET /` 返回服务健康信息：`{"status":"ok","service":"交维材料 AI 审核系统","review_service":"ok","review_task_manager":"ready","milestone_summary_manager":"ready","workbook_summary_manager":"ready","review_task_running":0,"review_task_queued":0,"source_preview_converter":"ready"}`。任务管理器、里程碑说明管理器、工作簿摘要管理器或源文件转换器未就绪时对应值为 `unavailable`；该健康接口仍返回 HTTP 200。
 
-正式审核由绑定数据库的单 API 协调器串行调度独立子进程，任务队列存于 SQLite（WAL）；保持单 API worker 和 `BACKEND_RELOAD=false`。同步数据库操作移入同步路由/工作线程，报告与清单导出、证据预览使用独立重请求线程池；任务查询不占用重请求槽。
+正式审核由绑定数据库的单 API 协调器串行调度独立子进程，任务队列存于 SQLite（WAL）；保持单 API worker 和 `BACKEND_RELOAD=false`。同步数据库操作移入同步路由/工作线程；审核详情、原始报告、全局/系统进度、人工确认通过、报告与清单导出、证据预览使用独立重请求线程池，JSON 编码也在池内完成。系统列表、任务查询、负责人和同名查询不占用重请求槽。
+
+## 业务域、类型与系统身份（2026-10-15）
+
+| 上传 `domain`（审核类别） | 响应 `domain`（业务域） | 响应 `system_type` | 响应 `review_domain` | 材料规则 |
+| --- | --- | --- | --- | --- |
+| B | B | 应用系统 | B | BM 模板 |
+| M | M | 应用系统 | M | BM 模板 |
+| S | S | 应用系统 | S | S 模板 |
+| S-OS | S | OS纳管 | S-OS | OS 模板 |
+
+请求 `domain` 保留原字段名，表示审核类别；输入兼容 `BM→B`、`OS→S-OS`，去首尾空白并转大写。空串、非字符串和其他值为 `400 REVIEW_DOMAIN_INVALID`。B/M 材料相同，只能根据上传选择区分。未传时新系统自动识别（BM→B），已有系统沿用当前 `review_domain`。S-OS 不能仅凭响应 `domain=S` 回填为 S。
+
+系统、轮次、报告、提取（完整/metadata/rows/assets-summary/retry）、监控命令及进度事件在对应归属对象返回上述三个响应字段。系统对象是当前类别；历史轮次、报告、提取、监控按所选轮次返回，切换不改历史。PDF/XLSX 报告显示业务域与类型；台账下载仍只保留提取内容。原始 Excel 值、既有 AI 正文及原文件名不重写。
+
+上传会话和任务另有 `requested_review_domain`、`previous_review_domain`、`requested_system_type`、`previous_system_type`；`requested_domain/previous_domain` 现在表示业务域。`domain_changed` 表示业务域变化，`review_domain_changed` 表示审核类别变化。例如 S→S-OS 的前者为 false、后者为 true。轮次同样返回 `previous_domain`、`previous_review_domain`、`previous_system_type` 和两个 changed 字段，第一轮 previous 为 null、changed 为 false。`system_key` 是稳定内部标识，历史后缀可能仍为 BM/OS，不能用它识别当前类别。
+
+新前端在上传前填写 `system_name`，先查同名候选；相同规范化登记名或展示别名在不同类别也算同名。用户明确选择已有候选后提交 `existing_full + system_id + base_run_id`，不提交新系统名称或负责人；或改成无冲突名称后提交 `new_full`。ZIP 识别名不会覆盖显式名称。旧客户端省略名称仍兼容目录识别，但后台发现同名会失败，不再静默归入已有系统。
+
+### `GET /api/systems/name-conflicts?system_name=订单系统`
+
+- `system_name` 必填，去首尾空白后 1～200 字，不含控制字符；比较时忽略空白。
+- 成功 `200 {"items":[{"id":8,"system_name":"原登记名","system_alias":"订单系统","display_name":"订单系统","domain":"S","system_type":"应用系统","review_domain":"S","latest_run_id":25,"latest_run_no":5}]}`；无同名为 `{"items":[]}`。显示名优先使用修改后的别名；多个候选需明确选择，不推测目标。
+- `Cache-Control: no-store`。查询是预检查，不预留名称；创建会话和入队会再次权威检查。参数缺失或过长为 422，空白/控制字符为 400。
+- 新系统重名：`409 REVIEW_SYSTEM_NAME_CONFLICT`，`detail.context.candidates` 为同结构候选数组。名称已有活动新建上传/任务占用：`409 REVIEW_SYSTEM_NAME_BUSY`，context 含 `upload_id/task_id`。取消、过期或失败后释放名称；并发新建只接受一个申请。
 
 原始 ZIP 内容流和 legacy multipart 上传共用接收准入，在读取请求体前限制并发，`API_UPLOAD_CONCURRENCY` 默认 2；重请求 `API_HEAVY_CONCURRENCY` 默认 2。槽满立即返回 `429`，分别为 `{"detail":{"code":"UPLOAD_BUSY","message":"上传接收繁忙，请稍后重试。"}}` 和 `{"detail":{"code":"HEAVY_REQUEST_BUSY","message":"文件处理繁忙，请稍后重试。"}}`，均带 `Retry-After: 5`。这是请求准入限制，任务排队上限仍由 `REVIEW_MAX_QUEUED_TASKS` 控制，默认 20，队列满的 `REVIEW_QUEUE_FULL` 保持 `Retry-After: 30`。
+
+其中审核详情 `GET /api/review-runs/{run_id}`、原始报告 `/raw`、全局及系统 `/milestones` 遇到槽满时允许最多等待 1 秒；等待名额最多为重请求并发数的 4 倍（默认 8），满额或超时才返回上述 429。等待使用异步方式，不占工作线程或数据库连接，取消请求会释放等待名额；已开始执行的工作完成后才释放执行槽。其他重请求仍直接拒绝。前端仅对 GET 的 `HEAVY_REQUEST_BUSY` 按 `Retry-After` 自动重试一次，离开页面或切换系统/轮次时取消旧请求；POST/PUT 不自动重试，避免重复操作。
 
 ## 审核与复审
 
@@ -32,8 +58,9 @@
 
 #### `POST /api/review-uploads`
 
-- 请求 `application/json`：`task_type` 为 `new_full`、`existing_full` 或 `recheck`；可选 `domain` 为 `BM|S|OS`。已有系统必须提供 `system_id`；显式选择域的完整审核还必须提供当前最新轮次 `base_run_id`，创建、入队、执行和保存均校验基准。复审的 `base_run_id` 始终必填，且 `domain` 如提供必须等于系统当前域。新系统的 `system_id` 为空并提供 `contacts` 数组，已有系统只能省略 `contacts` 或传空数组。
-- 新系统示例：`{"task_type":"new_full","domain":"BM","file_name":"材料.zip","file_size":43418586,"contacts":[...]}`。已有系统切换域示例：`{"task_type":"existing_full","system_id":8,"base_run_id":25,"domain":"S","file_name":"系统S域完整材料.zip","file_size":43418586}`。域冲突在后台任务解压后、解析/AI 前检查，PUT 返回 `202` 只表示入队，不代表域检查通过。
+- 请求 `application/json`：`task_type` 为 `new_full`、`existing_full` 或 `recheck`；可选 `domain` 为 `B|M|S|S-OS`。已有系统必须提供 `system_id`；显式选择类别的完整审核还必须提供当前最新轮次 `base_run_id`，创建、入队、执行和保存均校验基准。复审的 `base_run_id` 始终必填，且 `domain` 如提供必须等于当前审核类别。新系统的 `system_id` 为空并提供 `contacts`；已有系统只能省略 `contacts` 或传空数组。
+- 新系统新增 `system_name`（新前端必填，旧调用可省略），1～200 字，不得空白或包含控制字符；非法返回 `400 REVIEW_SYSTEM_NAME_INVALID`。只在 `new_full` 使用，已有系统必须使用 `system_id`，不能用此字段改名。会话和任务返回 `requested_system_name`（旧请求/已有系统为 null），任务结束后仍保留该字段以便重提。
+- 新系统示例：`{"task_type":"new_full","system_name":"订单系统","domain":"M","file_name":"材料.zip","file_size":43418586,"contacts":[...]}`。已有系统切换示例：`{"task_type":"existing_full","system_id":8,"base_run_id":25,"domain":"S-OS","file_name":"完整材料.zip","file_size":43418586}`。目录/清单冲突在后台解压后、解析/AI 前检查；PUT `202` 只表示入队。
 - 已有系统完整审核成功保存报告后创建下一轮并更新当前域，即使结果未通过也会切换；系统 ID、名称、别名和负责人不变。材料冲突时任务以 `REVIEW_DOMAIN_MISMATCH`、`REVIEW_DOMAIN_AMBIGUOUS` 或 `REVIEW_MATERIAL_STRUCTURE_INVALID` 失败且不新增轮次。复审跨域返回 `409 REVIEW_DOMAIN_SWITCH_REQUIRES_FULL`。
 - `file_name` 必须为 `.zip` 文件名，`file_size` 为正整数且不超过 `REVIEW_MAX_UPLOAD_BYTES`，默认 200 MiB（209715200 字节）。
 - 成功 `201`：`{"upload": {"id":"随机会话 ID","status":"created","file_size":41943040,"received_bytes":0,"progress":0,...}}`。会话 ID 是后续上传、查询和取消的凭证，不要把客户端本地路径发送给服务端。
@@ -42,7 +69,7 @@
 #### `PUT /api/review-uploads/{upload_id}/content`
 
 - 请求头 `Content-Type: application/zip`，请求体直接放 ZIP 二进制，不使用 multipart；非浏览器客户端建议提供准确的 `Content-Length`，浏览器自行管理此头。
-- Axios/XHR 使用上传进度回调 `loaded / total` 绘制进度条，100% 只表示浏览器已发送文件，仍须等待校验和入队的 `202`。服务端同时持久化 `received_bytes`，按至少 1 MiB 或 500 ms 更新，并在接收结束时刷新；查询进度也可能在入队前达到 100%，应以 `status` 判断阶段。
+- Axios/XHR 使用上传进度回调 `loaded / total` 绘制进度条，100% 只表示浏览器已发送文件，仍须等待校验和入队的 `202`。服务端同时持久化 `received_bytes`，接收期间每次更新至少间隔 500 ms（约每秒最多两次），并在接收结束时刷新，减少高速上传的 SQLite 写锁竞争；查询进度也可能在入队前达到 100%，应以 `status` 判断阶段。
 - 实际字节数必须等于会话 `file_size`；超过声明大小或配置上限返回 `413 REVIEW_UPLOAD_TOO_LARGE`，接收结束后大小不足返回 `400 REVIEW_UPLOAD_SIZE_MISMATCH`。
 - 入队前校验 ZIP 格式与元数据：最多 5000 个条目，单个条目声明解压大小最多 100 MiB，合计最多 500 MiB，拒绝越界路径和加密条目。此阶段不全量解压或校验成员 CRC，材料解压、解析和 AI 审核交给 worker；通过后自动创建原有 `ReviewTask`，返回 `202`：`{"upload":{"status":"review_queued","review_task_id":42,...},"task":{"id":42,"status":"queued",...}}`。
 - 入队成功后管理器不可用返回 `202`，附 `warning: {"code":"REVIEW_TASK_MANAGER_UNAVAILABLE","message":"..."}`；唤醒失败同样返回 `202`，警告码为 `REVIEW_TASK_MANAGER_WAKE_FAILED`。文件和任务已保存，继续查询任务，不重复上传，也不将会话改成失败。
@@ -50,7 +77,7 @@
 
 #### `GET /api/review-uploads/{upload_id}`
 
-返回 `{"upload": UploadSession}`。字段包括 `id`、`task_type`、`system_id`、`base_run_id`、`requested_domain`、`previous_domain`、`domain_changed`、`file_name`、`file_size`、`received_bytes`、`actual_file_size`、`progress`、`error_code`、`error_message`、`review_task_id`、`created_at`、`started_at`、`last_progress_at` 和 `finished_at`；域字段为会话冻结快照，表示目标域和切换意图，不代表审核完成前系统当前域已改变。时间使用 UTC ISO 格式，未发生的时间及实际大小允许 null。`status` 为 `created`、`uploading`、`validating`、`review_queued`、`failed` 或 `cancelled`。上传会话没有自动续传能力，页面刷新后先查询状态；已入队恢复任务轮询，未完成的旧会话先取消再重新上传。
+返回 `{"upload": UploadSession}`。字段包括 `id`、`task_type`、`system_id`、`base_run_id`、`requested_system_name`、本页分类表中的目标/来源字段和两个 changed 字段，以及 `file_name`、`file_size`、`received_bytes`、`actual_file_size`、`progress`、`error_code`、`error_message`、`review_task_id`、`created_at`、`started_at`、`last_progress_at` 和 `finished_at`。分类为冻结快照，不代表审核完成前系统当前类别已改变。时间使用 UTC ISO 格式，未发生的时间及实际大小允许 null。`status` 为 `created`、`uploading`、`validating`、`review_queued`、`failed` 或 `cancelled`。刷新后先查询状态，未入队先取消再重传，不能断点续传。
 
 #### `DELETE /api/review-uploads/{upload_id}`
 
@@ -63,7 +90,7 @@
 ### Legacy multipart：`POST /api/review/full`
 
 - 用途：新系统完整审核。
-- 请求：`multipart/form-data`；必填 `file`（ZIP）、`contacts_json`（负责人 JSON 数组）。
+- 请求：`multipart/form-data`；必填 `file`（ZIP）、`contacts_json`（负责人 JSON 数组）；可选 `domain=B|M|S|S-OS`、`system_name`，名称与同名限制同新上传接口。
 - 示例（以服务地址 `http://localhost:8000` 为例）：`curl -F 'file=@materials.zip' -F 'contacts_json=[{"name":"运维负责人","email":"ops@example.com","enabled":true}]' http://localhost:8000/api/review/full`。
 - 至少一名负责人；每名负责人必须有合法、不重复的 `email`；可选 `name`、`role`、`phone`、`enabled`（默认 true）。
 - 成功：`202`，返回 `{"task": Task}`（完整 Task 字段见后文），响应头 `Location: /api/review-tasks/{id}`、`Cache-Control: no-store`。
@@ -72,7 +99,7 @@
 ### Legacy multipart：`POST /api/systems/{system_id}/review/full`
 
 - 用途：已有系统重新完整审核。
-- 请求：`multipart/form-data`；必填 `file`。
+- 请求：`multipart/form-data`；必填 `file`；可选 `domain=B|M|S|S-OS`，显式选类别须提交当前 `base_run_id`。
 - 成功：同上，`task_type` 为 `existing_full`。
 - 常见错误：`400` 文件无效，`404` 系统不存在，`409` 存在冲突任务，`413` 超过上传限制，`429` 上传接收繁忙或任务队列满，`503` 服务不可用。
 
@@ -97,13 +124,13 @@
 
 ## 材料模板下载
 
-`GET /api/material-templates` 返回当前磁盘存在的模板数组，每项为 `{"id":"s-container-v2.1","name":"S域容器模板","filename":"统一运维纳管文档_S域_容器_V2.1.zip"}`。
+`GET /api/material-templates` 返回当前磁盘存在的模板数组，每项为 `{"id":"s-container-v2.1","name":"S域容器模板","filename":"统一运维纳管文档_S域_容器_V2.1.zip","review_domains":["S"]}`。B/M 两模板适用 `["B","M"]`；OS 模板适用 `["S-OS"]`（S 域 OS纳管）。
 
 | ID | 名称 | ZIP 文件 |
 | --- | --- | --- |
-| `container-v1.2` | BM域容器模板 | `统一运维纳管文档_BM域_容器_V1.2.zip` |
+| `container-v1.2` | B/M域容器模板 | `统一运维纳管文档_BM域_容器_V1.2.zip` |
 | `s-container-v2.1` | S域容器模板 | `统一运维纳管文档_S域_容器_V2.1.zip` |
-| `bm-v2.1` | BM域模板 | `统一运维纳管文档_BM域_V2.1.zip` |
+| `bm-v2.1` | B/M域模板 | `统一运维纳管文档_BM域_V2.1.zip` |
 | `s-v2.1` | S域模板 | `统一运维纳管文档_S域_V2.1.zip` |
 | `os-v1` | OS操作系统模板 | `统一运维纳管文档_OS操作系统_V1.zip` |
 
@@ -114,6 +141,8 @@
 ### `GET /api/systems`
 
 返回 `{"items":[System]}`，每个 System 额外包含 `run_count`；空列表返回 `{"items":[]}`。
+
+可选 `domain=B|M|S` 按业务域筛选（S 包括应用系统与 OS纳管）；`review_domain=B|M|S|S-OS` 精确筛选审核类别；`system_type=应用系统|OS纳管` 筛选类型。多条件取交集，非法值返回 400；`domain=BM` 兼容 B，`review_domain=OS` 兼容 S-OS。`run_count` 包含所有历史类别轮次。
 
 ### `PUT /api/systems/{system_id}/alias`
 
@@ -130,7 +159,7 @@
 
 #### `GET /api/systems/{system_id}/extractions?run_id={run_id}`
 
-- 新增 OS 域：返回 `workbooks.devices` 和 `workbooks.accounts`，不返回 `interfaces`、`assets`、`k8s` 或 AI `summary`。审核及系统响应的 `domain` 新增值 `OS`；BM/S 响应结构保持原有约定。
+- OS纳管（`review_domain=S-OS, domain=S, system_type=OS纳管`）返回 `workbooks.devices/accounts`，不返回 `interfaces/assets/k8s` 或 AI `summary`。B/M/S 应用系统继续返回 `interfaces/assets` 及可选 `k8s`。
 - `devices` 精确匹配 `1.交维设备清单/1.1 交维设备清单.xlsx`，返回全部工作表，目前依次为：交维设备清单、文件系统规划、用户规划、网络映射关系。设备主表增加存储网IP、网卡、HBA卡、登陆端口等字段，前端应遍历 `sheets[].headers` 动态渲染。
 - `accounts` 精确匹配 `11.后台账号/11.1 主机账号清单.xlsx`，返回主机账号清单工作表。密码/口令/登录密码列在处理前剔除，表头与值保持对应，提取快照和变化比较均不保存密码；仅修改密码不产生变化提示。账号清单中的公式和批注也清除，避免间接复述密码。原始上传 ZIP 保留原文件，审核 AI 输入、报告证据和来源预览使用已屏蔽密码列的内容。
 - OS 不提取 `6.1 监控接入清单.xlsx`，该表仍参与监控交接审核；已删除的 1.3 表不列为检查要求。设备和账号表不调用 AI 生成概述。
@@ -287,7 +316,7 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 对接顺序：审核任务到达 `succeeded` 后用返回的 `system_id`、`review_run_id` 调用 GET；后续查看历史轮次时传对应 `run_id`。摘要 pending/generating 时轮询 GET，failed 时显示错误并可调用重试接口。读取结构化数据无需等待摘要。外部应用获取主机、程序、端口和路径的字段映射、状态处理、访问方式及 Python 示例见 [提取数据对接指南](workbook-extraction-integration.md)。
 
-当前接口返回工作簿快照，不提供统一的 `hosts`、`programs` 等实体数组。提取响应不包含系统名称或 `domain`，调用方需结合系统/轮次对象；BM/S 程序信息来自 `assets.sheets` 的“中间件清单”，OS 的设备工作簿没有独立程序清单。普通表保留示例和重复行，提取成功不代表每行都是已审核合格的真实资产。当前接口未内置鉴权或跨域 CORS，外部应用的访问控制应结合部署环境配置。
+当前接口返回工作簿快照，不提供统一的 `hosts`、`programs` 实体数组。提取顶层返回 `domain/system_type/review_domain`，名称需结合系统对象；B/M/S 程序信息来自 `assets.sheets` 的“中间件清单”，OS 设备工作簿没有独立程序清单。普通表保留示例和重复行，提取成功不代表每行均为审核合格的真实资产。外部访问控制结合部署环境配置。
 
 ## 交维进度里程碑
 
@@ -325,7 +354,7 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 ```json
 {
   "event_id": "run:42",
-  "system": {"id": 7, "name": "订单系统", "system_name": "订单系统", "domain": "BM"},
+  "system": {"id": 7, "name": "订单系统", "system_name": "订单系统", "domain": "B", "review_domain": "B", "system_type": "应用系统"},
   "task_id": 91,
   "review_run_id": 42,
   "run_no": 3,
@@ -341,7 +370,7 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 }
 ```
 
-- `event_id` 为 `run:{run_id}` 或 `task:{task_id}`。全新材料在识别系统前处理失败时，`system` 可为 null；否则包含 `id`、`name`（别名优先的展示名）、`system_name` 和 `domain`。
+- `event_id` 为 `run:{run_id}` 或 `task:{task_id}`。全新材料在识别系统前处理失败时，`system` 可为 null；否则包含 `id`、`name`（别名优先的展示名）、`system_name` 和当前 `domain/review_domain/system_type`。事件顶层分类字段对应当次轮次或任务，历史事件的分类可能不同于系统当前分类。
 - `task_id` 对人工确认轮次为 null；人工确认轮次仍有 `review_run_id` 和 `run_no`。
 - `processing_status` 是任务处理状态；无上传任务但已有审核轮次时为 `succeeded`。
 - `review_status` 是审核轮次结论；无审核轮次时为 null。人工确认通过轮次为 `passed`，AI 说明必须区分人工确认与自动审核。
@@ -376,7 +405,7 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 ### `POST /api/systems/{system_id}/force-pass`
 
-无需请求体。成功 `200 {"system":System,"run":{"id":2,"system_id":1,"run_no":2,"review_type":"force_pass","status":"passed","result_message":"人工确认通过"},"report":Report,"message":"已人工确认通过。"}`。`400` 当前状态不允许、`404` 系统不存在、`409` 存在活动审核任务、`500` 持久化错误。进度说明进入 ready 或 failed 终态后，后台发送本轮审核通知；邮件和 PDF 含进度段落，发送状态不在此响应中返回。
+无需请求体。成功 `200 {"system":System,"run":{"id":2,"system_id":1,"run_no":2,"review_type":"force_pass","status":"passed","result_message":"人工确认通过","domain":"S","review_domain":"S-OS","system_type":"OS纳管"},"report":Report,"message":"已人工确认通过。"}`。精简 run 及报告使用被确认轮次的业务域、审核类别和类型。报告脱敏、JSON 编码和台账继承准备在写锁外完成；保存时锁内再次校验最新轮次和活动上传/任务，避免并发确认生成重复轮次或覆盖新提交。`400` 当前状态不允许、`404` 系统不存在、`409` 存在活动审核/上传或最新轮次已改变、`429 HEAVY_REQUEST_BUSY` 处理槽繁忙、`500` 持久化错误。进度说明进入 ready 或 failed 终态后，后台发送本轮审核通知；邮件和 PDF 含进度段落，发送状态不在此响应中返回。
 
 ## 负责人接口
 
@@ -451,9 +480,9 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 
 材料解析在文件范围复用全文和内容块；复审按需扩大解析索引；时间线通过 SQL 过滤、计数与分页后再读取本页报告事实。空任务/摘要队列先只读预检，减少轮询写锁。
 
-隔离负载实测：42,026,867 字节 ZIP、10 个查询客户端、2 次实际 multipart 上传，同时执行文件落盘、SQLite 操作、实际解压、3 个受控解析子进程（逐文件解析含 40 MiB 媒体的 DOCX、共 7,500 个数据行的 XLSX、12 页 PDF）、XLSX 报告导出和模拟 AI 等待。597 次查询错误 0，整体查询 P95 73.59 ms；两次上传均返回 202，各约 1.20 秒；负载测试全流程 4.21 秒。接口调用使用同进程 ASGI，不经过网络或静态服务代理，未调用真实 Office/AI；该耗时不代表真实完整审核耗时，也不保证服务器指标。结果记录在 `outputs/review-load-check.json`，场景见 `backend/tests/review_load_check.py`。
+隔离负载实测：42,026,878 字节 ZIP、10 个查询客户端、2 次实际上传会话内容流，同时执行文件落盘、SQLite 操作、实际解压、3 个受控解析子进程（逐文件解析含 40 MiB 媒体的 DOCX、共 7,500 个数据行的 XLSX、12 页 PDF）、XLSX 报告导出和模拟 AI 等待。677 次查询错误 0，整体查询 P95 48.28 ms；两次上传均返回 202，分别约 2.71、2.71 秒；负载测试全流程 4.95 秒。接口调用使用同进程 ASGI，不经过网络或静态服务代理，未调用真实 Office/AI；该耗时不代表真实完整审核耗时，也不保证服务器指标。结果记录在 `outputs/review-load-check.json`，场景见 `backend/tests/review_load_check.py`。
 
-增量部署保留生产 `.env`、`data/`、`uploads/` 和 `outputs/`，仅更新代码及所需离线依赖；本次异步上传没有新增依赖。后端启动自动创建 `review_uploads` 表和索引，并给旧 SQLite 表补充可空任务进度字段、审核汇总缓存及摘要通知字段，保留历史记录。Windows 必须具备 pywin32 的 Office COM、Job Object、Mutex 模块，即使禁用 Office 自动化也需要 Job/Mutex；启动器和离线脚本均检查这些依赖。
+增量部署保留生产 `.env`、`data/`、`uploads/` 和 `outputs/`，仅更新代码及所需离线依赖；本次异步上传没有新增依赖。后端启动自动创建 `review_uploads` 表和索引，并给旧 SQLite 表补充可空任务进度字段、审核汇总缓存及摘要通知字段，保留历史记录。类别/名称升级还会补充 `review_domain`、上传/任务的名称快照以及 `systems.normalized_alias`，规范化已有登记名/别名并创建索引；同名查询按索引检索，不逐个加载全部系统。Windows 必须具备 pywin32 的 Office COM、Job Object、Mutex 模块，即使禁用 Office 自动化也需要 Job/Mutex；启动器和离线脚本均检查这些依赖。
 
 ## 调试接口
 
@@ -466,10 +495,10 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 ### Task（完整）
 
 ```json
-{"id":1,"task_type":"new_full","status":"queued","system_id":null,"base_run_id":null,"requested_domain":"BM","previous_domain":null,"domain_changed":false,"review_run_id":null,"run_no":null,"average_score":null,"warning_count":null,"review_status":null,"source_file_name":"materials.zip","source_file_size":12345,"error_code":null,"error_message":null,"created_at":"2026-10-11T00:00:00+08:00","started_at":null,"finished_at":null,"phase":null,"phase_label":null,"current_file":null,"completed_files":null,"total_files":null,"completed_items":null,"total_items":null,"last_progress_at":null,"heartbeat_at":null}
+{"id":1,"task_type":"new_full","status":"queued","system_id":null,"system_name":null,"system_alias":null,"system_display_name":null,"base_run_id":null,"requested_system_name":"订单系统","requested_domain":"B","requested_review_domain":"B","requested_system_type":"应用系统","previous_domain":null,"previous_review_domain":null,"previous_system_type":null,"domain_changed":false,"review_domain_changed":false,"review_run_id":null,"run_no":null,"average_score":null,"warning_count":null,"review_status":null,"source_file_name":"materials.zip","source_file_size":12345,"error_code":null,"error_message":null,"created_at":"2026-10-11T00:00:00+08:00","started_at":null,"finished_at":null,"phase":null,"phase_label":null,"current_file":null,"completed_files":null,"total_files":null,"completed_items":null,"total_items":null,"last_progress_at":null,"heartbeat_at":null}
 ```
 
-成功后 `status=succeeded`，`system_id`、`review_run_id`、`finished_at` 有值；失败时 `status=failed`，`error_code` / `error_message` 说明原因。不包含百分比进度。任务含 `requested_domain`、`previous_domain`、`domain_changed` 冻结域切换意图；只有成功保存审核轮次后系统当前域才更新。任务成功不代表审核通过，要读 Run.status。关联审核记录时额外返回 `run_no`（轮次）、`average_score`（该轮均分）、`review_status`（该轮通过状态），未完成或未关联时三者均为 null。
+成功后 `status=succeeded`，`system_id`、`review_run_id`、`finished_at` 有值；失败时 `status=failed`，`error_code` / `error_message` 说明原因。不包含百分比进度。任务通过 `requested_review_domain`、`previous_review_domain`、`review_domain_changed` 冻结类别切换意图；`requested_domain/previous_domain/domain_changed` 对应业务域。只有成功保存审核轮次后系统当前类别才更新。任务成功不代表审核通过，要读 Run.status。关联审核记录时额外返回 `run_no`（轮次）、`average_score`（该轮均分）、`review_status`（该轮通过状态），未完成或未关联时三者均为 null。
 
 任务详情与列表新增下列可空进度字段；旧任务、排队任务或尚未进入相应阶段时允许 null。关联轮次时另有 `warning_count`（预警项数），未关联时为 null。
 
@@ -487,7 +516,7 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 ### System（完整）
 
 ```json
-{"id":1,"system_key":"订单系统_BM","system_name":"订单系统","system_alias":null,"display_name":"订单系统","normalized_name":"订单系统","domain":"BM","latest_run_id":1,"latest_status":"failed","latest_score":72.0,"latest_review_at":"2026-10-11T00:00:00+08:00","created_at":"2026-10-11T00:00:00+08:00","updated_at":"2026-10-11T00:00:00+08:00"}
+{"id":1,"system_key":"订单系统_BM","system_name":"订单系统","system_alias":null,"display_name":"订单系统","normalized_name":"订单系统","domain":"B","review_domain":"B","system_type":"应用系统","latest_run_id":1,"latest_status":"failed","latest_score":72.0,"latest_review_at":"2026-10-11T00:00:00+08:00","created_at":"2026-10-11T00:00:00+08:00","updated_at":"2026-10-11T00:00:00+08:00"}
 ```
 
 系统列表额外有 `run_count:int`；别名接口返回此结构，不含 run_count。
@@ -495,7 +524,7 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 ### Run（完整）
 
 ```json
-{"id":1,"system_id":1,"run_no":1,"review_type":"full","source_file_name":"materials.zip","source_file_size":12345,"status":"failed","result_message":"交维材料审核未通过，请复审","domain":"BM","previous_domain":null,"domain_changed":false,"system_name":"订单系统","total":1,"passed":0,"failed":1,"pass_rate":0.0,"average_score":72.0,"min_score":72.0,"max_score":72.0,"coverage_rate":0.5,"target_item_names":null,"created_at":"2026-10-11T00:00:00+08:00"}
+{"id":1,"system_id":1,"run_no":1,"review_type":"full","source_file_name":"materials.zip","source_file_size":12345,"status":"failed","result_message":"交维材料审核未通过，请复审","domain":"B","review_domain":"B","system_type":"应用系统","previous_domain":null,"previous_review_domain":null,"previous_system_type":null,"domain_changed":false,"review_domain_changed":false,"system_name":"订单系统","total":1,"passed":0,"failed":1,"pass_rate":0.0,"average_score":72.0,"min_score":72.0,"max_score":72.0,"coverage_rate":0.5,"target_item_names":null,"created_at":"2026-10-11T00:00:00+08:00"}
 ```
 
 `review_type`: full / recheck / force_pass。`status`: passed / failed。score、coverage_rate 等字段允许 null；`pass_rate`、`coverage_rate` 是 0..1，不是百分数。轮次对象包含 `warning_count` 整数及 `review_outcome`（passed / failed）。人工确认接口的 run 是精简结构，见该接口定义。
@@ -510,7 +539,7 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 
 ### Report 结构
 
-Report 顶层：`system_name:str`、`domain:str`、`check_results:CheckResult[]`、`rectification_items:RectificationItem[]`、`warning_items:CheckResult[]`、`coverage:dict[str,bool]`、`summary:Summary`。
+Report 顶层：`system_name:str`、`domain:B|M|S`、`system_type:应用系统|OS纳管`、`review_domain:B|M|S|S-OS`、`check_results:CheckResult[]`、`rectification_items:RectificationItem[]`、`warning_items:CheckResult[]`、`coverage:dict[str,bool]`、`summary:Summary`。兼容旧未知材料时分类可能为“未知”。
 
 Summary 字段：`total`、`passed`（通过项目数，含预警项）、`warning_count`、`failed`、`unknown`（兼容字段，固定为 0）、`pass_rate`、`review_outcome`（passed / failed）、`average_score`、`min_score`、`max_score`、`threshold`、`score_distribution`、`coverage_total`、`coverage_found`、`coverage_missing`、`coverage_rate`。
 
@@ -567,4 +596,4 @@ curl -X POST http://localhost:8000/api/systems/1/force-pass
 curl http://localhost:8000/api/systems/1/contacts
 ```
 
-前端创建审核任务后先保存 `task.id`，轮询成功后读取 `task.review_run_id`，通过审核详情展示检查项、评分、证据和整改建议。信息提取页面及相关列表应由前端单独移除，不再读取 `report.extracted_information`。
+前端创建审核任务后先保存 `task.id`，轮询成功后读取 `task.review_run_id`，通过审核详情展示检查项、评分、证据和整改建议。信息提取页面使用独立标准清单接口，不再读取旧 `report.extracted_information`。

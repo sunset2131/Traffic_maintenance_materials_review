@@ -78,6 +78,14 @@ class ReviewTaskTest(unittest.TestCase):
             self.assertEqual(len(run.system.contacts), 1)
             self.assertEqual(run.system.contacts[0].email, "owner@example.com")
 
+    def test_legacy_task_rejects_explicit_empty_category(self):
+        with self.Session() as db:
+            with self.assertRaises(ReviewTaskError) as raised:
+                create_review_task(db, task_type="new_full", system_id=None, base_run_id=None,
+                                   source_file_name="test.zip", source_file_path="test.zip",
+                                   source_file_size=3, requested_domain="")
+            self.assertEqual(raised.exception.code, "REVIEW_DOMAIN_INVALID")
+
     def test_unknown_name_new_uploads_create_separate_systems(self):
         first_id = self._create_new_task("first-unknown.zip")
         second_id = self._create_new_task("second-unknown.zip")

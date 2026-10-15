@@ -101,7 +101,7 @@ def generate_monitor_commands(extractions: dict) -> dict:
                            "extraction_status": workbook["status"], "sheet": sheet.get("name"),
                            "sheet_index": sheet_index, "row_number": row.get("row_number")}
                 handler(categories, context, sheet, values)
-    return {key: extractions[key] for key in ("system_id", "review_run_id", "run_no")} | {
+    return {key: extractions[key] for key in ("system_id", "review_run_id", "run_no", "domain", "review_domain", "system_type") if key in extractions} | {
         "generator_version": GENERATOR_VERSION, "workbook_states": states,
         "categories": list(categories.values()),
     }

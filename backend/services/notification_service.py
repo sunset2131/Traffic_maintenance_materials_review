@@ -242,7 +242,7 @@ def _summary_table(run: ReviewRun, summary: dict, system_name: str | None = None
     failed = summary.get("failed", run.failed)
     rows = [
         ("系统名称", system_name or run.system_name),
-        ("域类型", run.domain),
+        ("业务域 / 类型", f"{run.domain} / {'OS纳管' if getattr(run, 'review_domain', None) == 'S-OS' else '应用系统'}"),
         ("审核次数", f"第 {run.run_no} 次"),
         ("审核类型", _review_type_text(run.review_type)),
         ("审核时间", _format_datetime(run.created_at)),

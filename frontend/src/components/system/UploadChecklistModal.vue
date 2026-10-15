@@ -11,7 +11,7 @@
       <li
         v-for="(item, index) in items"
         :key="item.title"
-        class="flex gap-3 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-slate-50/50 px-3.5 py-3"
+        class="flex gap-3 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
       >
         <span class="num mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-500/10 text-[0.7rem] font-semibold text-blue-600">
           {{ index + 1 }}
@@ -23,7 +23,7 @@
       </li>
     </ul>
 
-    <p class="mt-3 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-white/60 px-3.5 py-2.5 text-xs leading-5 text-slate-500">
+    <p class="mt-3 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-slate-50/60 px-3.5 py-2.5 text-xs leading-5 text-slate-500">
       {{ note }}
     </p>
 
@@ -42,12 +42,12 @@
 import { computed } from 'vue'
 import { Download } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
+import { reviewDomainLabel } from '../../lib/format'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
-  // 目标审核域：BM/S/OS；投递新系统材料时域还没选，传空串走通用文案。
   domain: { type: String, default: '' },
-  // 当前审核域：与 domain 同时给出且不同即为「域切换提交前确认」，文案会说明切换后果。
+  // 系统当前审核类别：与 domain 同时给出且不同即为「类别切换提交前确认」，文案会说明切换后果。
   fromDomain: { type: String, default: '' },
 })
 
@@ -55,17 +55,17 @@ const emit = defineEmits(['update:modelValue', 'confirm', 'open-templates'])
 
 const isSwitch = computed(() => Boolean(props.domain && props.fromDomain && props.domain !== props.fromDomain))
 
-const title = computed(() => (isSwitch.value ? '切换审核域前确认材料' : '投递前确认材料'))
+const title = computed(() => (isSwitch.value ? '切换审核类别前确认材料' : '投递前确认材料'))
 
 const subtitle = computed(() => {
   if (isSwitch.value) {
-    return `即将从 ${props.fromDomain} 域切换为 ${props.domain} 域：本次需上传 ${props.domain} 域完整材料并执行完整审核，报告保存后系统当前域才改变。`
+    return `即将从 ${reviewDomainLabel(props.fromDomain)} 切换为 ${reviewDomainLabel(props.domain)}：本次需上传对应类别的完整材料并执行完整审核，报告保存后系统当前类别才改变。`
   }
-  if (props.domain) return `以下三项与 ${props.domain} 域材料模板保持一致，审核才能正确识别材料目录和标准清单。`
-  return '以下三项与所选审核域的材料模板保持一致，审核才能正确识别材料目录和标准清单。'
+  if (props.domain) return `以下三项与 ${reviewDomainLabel(props.domain)} 类别材料模板保持一致，审核才能正确识别材料目录和标准清单。`
+  return '以下三项与所选审核类别的材料模板保持一致，审核才能正确识别材料目录和标准清单。'
 })
 
-const confirmLabel = computed(() => (isSwitch.value ? `确认并上传 ${props.domain} 域完整材料` : '确认无误，去上传'))
+const confirmLabel = computed(() => (isSwitch.value ? `确认并上传 ${reviewDomainLabel(props.domain)} 类别完整材料` : '确认无误，去上传'))
 
 const note = computed(() => (isSwitch.value
   ? '三项都确认无误后开始上传。上传过程中可以随时取消，材料整理好之后重新投递即可。'
@@ -73,15 +73,17 @@ const note = computed(() => (isSwitch.value
 
 // 各域模板的解压目录与标准清单不同，文案按域区分，避免 OS 域材料看到资产表/接口表/K8s。
 const DIRECTORY_EXAMPLES = {
-  BM: '（1.统一服务台 ... 10.后台账号管理）',
+  B: '（1.统一服务台 ... 10.后台账号管理）',
+  M: '（1.统一服务台 ... 10.后台账号管理）',
   S: '（1.监控服务 ... 6.后台账号管理）',
-  OS: '（1.交维设备清单 ... 11.后台账号）',
+  'S-OS': '（1.交维设备清单 ... 11.后台账号）',
 }
 
 const WORKBOOK_LABELS = {
-  BM: '资产表、接口表、K8s 清单（选填）',
+  B: '资产表、接口表、K8s 清单（选填）',
+  M: '资产表、接口表、K8s 清单（选填）',
   S: '资产表、接口表、K8s 清单（选填）',
-  OS: '交维设备清单、主机账号清单',
+  'S-OS': '交维设备清单、主机账号清单',
 }
 
 // 与材料模板对齐的三项自检要求；不一致会直接影响目录识别与标准清单解析。
@@ -97,7 +99,7 @@ const items = computed(() => {
       title: `${WORKBOOK_LABELS[domain] || '标准清单'}已填写完成`,
       detail: domain
         ? '按模板填写完整，非必要不要留空表或空白行列，否则容易被判定为材料缺失。'
-        : '按所选审核域对应的模板填写完整：BM/S 域为《系统资产表》《接口清单》（可选《容器K8S资产表》），OS 域为《交维设备清单》《主机账号清单》。非必要不要留空表或空白行列，否则容易被判定为材料缺失。',
+        : '按所选类别对应的模板填写完整：B/M/S 为应用系统材料（B/M 共用模板，S 使用 S 模板），S域OS纳管使用 OS 纳管材料。非必要不要留空表或空白行列，否则容易被判定为材料缺失。',
     },
     {
       title: '文件保留默认文件名',

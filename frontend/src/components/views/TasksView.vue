@@ -10,7 +10,8 @@
           <IconChip :icon="LoaderCircle" tone="primary" size="sm" class="radar-running animate-spin" />
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
-              <p class="truncate text-sm font-semibold text-slate-900" :title="task.source_file_name">{{ task.source_file_name }}</p>
+              <p class="truncate text-sm font-semibold text-slate-900" :title="taskTargetText(task)">{{ taskTargetText(task) }}</p>
+              <p class="truncate text-xs text-slate-500" :title="task.source_file_name">{{ task.source_file_name }}</p>
               <span v-if="task.progress?.phaseLabel" class="badge border border-blue-200/60 bg-blue-50 text-blue-600">{{ task.progress.phaseLabel }}</span>
             </div>
             <p class="text-xs text-slate-500">
@@ -44,9 +45,10 @@
         <li v-for="task in terminal" :key="task.id" class="row">
           <IconChip :icon="task.status === 'succeeded' ? CircleCheck : CircleX" :tone="task.status === 'succeeded' ? 'ok' : 'bad'" size="sm" />
           <div class="min-w-0 flex-1">
-            <p class="truncate text-sm text-[color:var(--color-ink-soft)]" :title="task.source_file_name">
-              {{ task.source_file_name }} <span class="text-[color:var(--color-faint)]">#{{ task.id }}</span>
+            <p class="truncate text-sm text-[color:var(--color-ink-soft)]" :title="taskTargetText(task)">
+              {{ taskTargetText(task) }} <span class="text-[color:var(--color-faint)]">#{{ task.id }}</span>
             </p>
+            <p class="truncate text-xs text-[color:var(--color-faint)]" :title="task.source_file_name">{{ task.source_file_name }}</p>
             <p class="text-xs text-[color:var(--color-muted)]">
               {{ taskTypeText(task.task_type) }} · {{ formatDate(task.finished_at || task.created_at) }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
             </p>
@@ -68,7 +70,7 @@ import IconChip from '../ui/IconChip.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
 import SkeletonList from '../ui/SkeletonList.vue'
-import { formatDate, taskDomainText, taskProgress, taskTypeText } from '../../lib/format'
+import { formatDate, taskDomainText, taskProgress, taskTargetText, taskTypeText } from '../../lib/format'
 
 const props = defineProps({
   activeTasks: { type: Array, default: () => [] },

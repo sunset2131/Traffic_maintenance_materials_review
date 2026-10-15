@@ -60,6 +60,7 @@ from services.source_evidence import (
     office_converter_available,
 )
 from services.system_service import SystemAliasValidationError
+from services.domain_catalog import category_fields, stored_review_domain
 from services.review_task_manager import ReviewTaskManager
 from services.milestone_summary_manager import MilestoneSummaryManager
 from services.workbook_summary_manager import WorkbookSummaryManager
@@ -239,10 +240,17 @@ async def review_archive(file: UploadFile = File(...)):
 
 
 @app.get("/api/systems")
-def get_system_list():
+def get_system_list(
+    domain: str | None = Query(default=None),
+    review_domain: str | None = Query(default=None),
+    system_type: str | None = Query(default=None),
+):
     """获取已审核系统列表。"""
     with SessionLocal() as db:
-        return list_systems(db)
+        try:
+            return list_systems(db, domain=domain, review_domain=review_domain, system_type=system_type)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.put("/api/systems/{system_id}/alias")
@@ -265,7 +273,11 @@ def update_system_display_alias(system_id: int, payload: dict):
 
 @app.post("/api/systems/{system_id}/force-pass")
 async def force_pass_system_review(system_id: int, request: Request):
-    return await run_in_threadpool(_force_pass_system_review, system_id)
+    return await run_heavy(_force_pass_system_response, system_id)
+
+
+def _force_pass_system_response(system_id: int):
+    return JSONResponse(_force_pass_system_review(system_id), headers={"Cache-Control": "no-store"})
 
 
 def _force_pass_system_review(system_id: int):
@@ -325,42 +337,44 @@ def get_system_run_history(system_id: int):
 
 
 @app.get("/api/review-runs/{run_id}")
-def get_review_run(run_id: int):
+async def get_review_run(run_id: int):
     """获取某次审核的合并报告详情。"""
+    return await run_heavy(_review_run_response, run_id, False, wait_timeout=1)
+
+
+def _review_run_response(run_id: int, raw: bool):
     with SessionLocal() as db:
-        result = get_review_run_detail(db, run_id)
+        result = get_review_run_raw(db, run_id) if raw else get_review_run_detail(db, run_id)
     if result is None:
         raise HTTPException(status_code=404, detail="审核记录不存在")
-    return result
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/review-runs/{run_id}/raw")
-def get_review_run_raw_report(run_id: int):
+async def get_review_run_raw_report(run_id: int):
     """获取某次审核的原始 JSON 和合并后 JSON。"""
-    with SessionLocal() as db:
-        result = get_review_run_raw(db, run_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="审核记录不存在")
-    return result
+    return await run_heavy(_review_run_response, run_id, True, wait_timeout=1)
 
 
 @app.get("/api/milestones")
-def get_milestone_timeline(
+async def get_milestone_timeline(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     processing_status: str | None = Query(None, pattern="^(queued|running|succeeded|failed)$"),
     status: str | None = Query(None, pattern="^(passed|failed)$"),
     summary_status: str | None = Query(None, pattern="^(pending|generating|ready|failed)$"),
 ):
+    return await run_heavy(_milestone_response, None, limit, offset, processing_status, status, summary_status, wait_timeout=1)
+
+
+def _milestone_response(system_id, limit, offset, processing_status, status, summary_status):
     with SessionLocal() as db:
-        return list_milestones(
-            db,
-            limit=limit,
-            offset=offset,
-            processing_status=processing_status,
-            review_status=status,
-            summary_status=summary_status,
-        )
+        result = list_milestones(db, system_id=system_id, limit=limit, offset=offset,
+                                 processing_status=processing_status, review_status=status,
+                                 summary_status=summary_status)
+    if result is None:
+        raise HTTPException(status_code=404, detail="系统不存在")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/systems/{system_id}/milestones")
@@ -372,21 +386,7 @@ async def get_system_milestone_timeline(
     status: str | None = Query(None, pattern="^(passed|failed)$"),
     summary_status: str | None = Query(None, pattern="^(pending|generating|ready|failed)$"),
 ):
-    def load():
-        with SessionLocal() as db:
-            return list_milestones(
-                db,
-                system_id=system_id,
-                limit=limit,
-                offset=offset,
-                processing_status=processing_status,
-                review_status=status,
-                summary_status=summary_status,
-            )
-    result = await run_in_threadpool(load)
-    if result is None:
-        raise HTTPException(status_code=404, detail="系统不存在")
-    return result
+    return await run_heavy(_milestone_response, system_id, limit, offset, processing_status, status, summary_status, wait_timeout=1)
 
 
 @app.post("/api/review-runs/{run_id}/milestone-summary/retry", status_code=202)
@@ -515,6 +515,7 @@ def _load_review_export(db, run_id: int) -> tuple[ReviewRun, System | None, dict
         raise HTTPException(status_code=500, detail="审核记录 JSON 解析失败")
     if not isinstance(merged_report, dict):
         raise HTTPException(status_code=500, detail="审核记录 JSON 格式异常")
+    merged_report.update(category_fields(stored_review_domain(getattr(run, "review_domain", None), run.domain)))
     merged_report = redact_material_report(
         merged_report,
         redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
@@ -617,7 +618,7 @@ def _run_test_pipeline_steps(zip_bytes):
             sanitize_os_account_workbooks(extract_dir)
         steps["2_domain"] = {
             "status": "ok",
-            "domain": domain_info["domain"],
+            **category_fields(domain_info.get("review_domain") or domain_info["domain"]),
             "system_name": domain_info["system_name"],
             "check_dirs": [{"name": cd["name"]} for cd in domain_info["check_dirs"]],
         }
@@ -631,7 +632,7 @@ def _run_test_pipeline_steps(zip_bytes):
         items = match_check_items(domain_info["domain"], domain_info["check_dirs"], rules)
         steps["3_rules"] = {
             "status": "ok",
-            "domain": domain_info["domain"],
+            **category_fields(domain_info.get("review_domain") or domain_info["domain"]),
             "total_rules": len(rules),
             "matched_items": len(items),
             "items": [

@@ -16,7 +16,7 @@
                 v-model="aliasDraft"
                 type="text"
                 maxlength="255"
-                placeholder="输入展示别名，留空恢复登记名"
+                placeholder="输入显示名称，留空恢复原名称"
                 class="h-10 min-w-0 flex-1 rounded-[var(--radius-ctl)] border border-[color:var(--color-primary)] bg-white px-3 text-xl font-semibold outline-none sm:max-w-md"
                 :disabled="saving"
                 @keydown.enter.prevent="commit"
@@ -32,12 +32,11 @@
               <button type="button" class="btn btn-ghost h-8 w-8 p-0" title="编辑展示别名" aria-label="编辑展示别名" @click="begin">
                 <Pencil :size="15" />
               </button>
-              <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ system.domain || '—' }} 域</span>
+              <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ domainTypeText(system) }}</span>
             </template>
           </div>
 
           <p class="mt-2 text-sm text-[color:var(--color-muted)]">
-            <template v-if="system.system_alias">登记名 {{ system.system_name }} · </template>
             最近审核 {{ formatDate(system.latest_review_at) }} · 累计 {{ system.run_count ?? runs.length }} 轮
           </p>
           <p v-if="aliasError" class="mt-1 text-sm text-[color:var(--color-bad)]">{{ aliasError }}</p>
@@ -109,7 +108,7 @@ import { computed, nextTick, ref } from 'vue'
 import {
   ArrowLeft, Check, CircleCheck, Pencil, RefreshCw, RotateCcw, ShieldCheck, TriangleAlert, X,
 } from 'lucide-vue-next'
-import { formatDate, formatPercent, formatScore, reviewTypeText } from '../../lib/format'
+import { domainTypeText, formatDate, formatPercent, formatScore, reviewTypeText } from '../../lib/format'
 
 const props = defineProps({
   system: { type: Object, required: true },

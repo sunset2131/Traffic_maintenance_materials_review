@@ -11,7 +11,8 @@
       <div v-for="task in activeRows" :key="task.id" class="row">
         <LoaderCircle :size="16" class="shrink-0 text-[color:var(--color-primary)]" :class="task.status === 'running' && 'animate-spin'" />
         <div class="min-w-0 flex-1">
-          <p class="truncate text-sm font-medium text-[color:var(--color-ink)]" :title="task.source_file_name">{{ task.source_file_name }}</p>
+          <p class="truncate text-sm font-medium text-[color:var(--color-ink)]" :title="taskTargetText(task)">{{ taskTargetText(task) }}</p>
+          <p class="truncate text-xs text-[color:var(--color-ink-soft)]" :title="task.source_file_name">{{ task.source_file_name }}</p>
           <p class="text-xs text-[color:var(--color-muted)]">
             {{ taskTypeText(task.task_type) }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template> · {{ formatDate(task.created_at) }}
             <span v-if="task.progress?.phaseLabel" class="text-[color:var(--color-primary)]">· {{ task.progress.phaseLabel }}</span>
@@ -40,7 +41,8 @@
         <CircleX v-else :size="16" class="shrink-0 text-[color:var(--color-bad)]" />
 
         <div class="min-w-0 flex-1">
-          <p class="truncate text-sm text-[color:var(--color-ink-soft)]" :title="task.source_file_name">{{ task.source_file_name }}</p>
+          <p class="truncate text-sm text-[color:var(--color-ink-soft)]" :title="taskTargetText(task)">{{ taskTargetText(task) }}</p>
+          <p class="truncate text-xs text-[color:var(--color-faint)]" :title="task.source_file_name">{{ task.source_file_name }}</p>
           <p class="text-xs text-[color:var(--color-muted)]">{{ taskTypeText(task.task_type) }}{{ task.run_no ? ` · 第 ${task.run_no} 轮` : '' }}</p>
           <p v-if="task.status === 'failed'" class="mt-0.5 break-words text-xs text-[color:var(--color-bad)]">{{ task.error_message || '审核失败。' }}</p>
         </div>
@@ -72,7 +74,7 @@ import { computed } from 'vue'
 import { CircleCheck, CircleX, LoaderCircle } from 'lucide-vue-next'
 import StatusBadge from '../ui/StatusBadge.vue'
 import SkeletonList from '../ui/SkeletonList.vue'
-import { formatDate, formatScore, taskDomainText, taskProgress, taskTypeText } from '../../lib/format'
+import { formatDate, formatScore, taskDomainText, taskProgress, taskTargetText, taskTypeText } from '../../lib/format'
 
 const props = defineProps({
   activeTasks: { type: Array, default: () => [] },

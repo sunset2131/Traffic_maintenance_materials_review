@@ -1,15 +1,17 @@
 # 提取数据对接指南
 
-更新时间：2026-10-14
+更新时间：2026-10-15
 
 本文面向需要获取主机、程序、接口、容器和账号数据的外部应用，描述当前后端的实际行为。完整接口清单见 [后端接口清单](backend-api-inventory.md)。
+
+分类字段更新：业务域 `domain=B|M|S`，审核类别 `review_domain=B|M|S|S-OS`，类型 `system_type=应用系统|OS纳管`。B/M 共用原 BM 清单路径，S 应用系统使用 S 清单路径；S-OS 是 S 域 OS纳管，仍使用原 OS 清单。以下表格中的 BM/OS 指材料模板规则族。完整提取、元数据、分页行、摘要、重试和监控响应均携带所选轮次的三个分类字段，历史不随系统当前类别变化。跨连续审核类别区间不继承或比较快照，包括 B↔M、S↔S-OS 和切回原类别。
 
 ## 监控命令参考接口
 
 除原始工作簿快照外，后端另提供 `GET /api/systems/{system_id}/monitor-commands?run_id={run_id}`，按已有提取快照返回六类双 Shell 监控命令参考。该端点仍是只读生成接口：不解析上传 ZIP、不调用 AI、不访问被监控目标、不执行或保存命令，也不改动原 `/extractions` JSON。此后端改动不包含前端视图；调用方自行展示与选择 Bash/PowerShell 命令。
 
 - `run_id` 可选，必须为正整数；省略时读取最新轮次。成功为 HTTP `200`、`Cache-Control: no-store`；系统不存在为 `404 SYSTEM_NOT_FOUND`，轮次不存在/不属于系统为 `404 REVIEW_RUN_NOT_FOUND`，非法参数为 `422`。
-- 顶层返回 `system_id`、`review_run_id`、`run_no`、`generator_version`、`workbook_states`、`categories`。类别固定顺序为 `host`、`disk`、`database`、`middleware_business`、`interface`、`container`；无数据类别仍返回空 `items`。
+- 顶层返回 `system_id`、`review_run_id`、`run_no`、`domain`、`review_domain`、`system_type`、`generator_version`、`workbook_states`、`categories`。类别固定顺序为 `host`、`disk`、`database`、`middleware_business`、`interface`、`container`；无数据类别仍返回空 `items`。
 - 各类只从本文字段映射中的指定 Sheet 与表头读取：OS 主机不从账号清单推断；OS `6.1` 仍不作为来源；BM/S 数据库主机与服务端口分列生成；接口仅使用接口清单 URL；容器 context 不从集群名猜测。明确标注的模板示例和全空行跳过；不能自动识别所有示例或说明文字，不去重或跨行、跨表关联。
 - `item_id` 在同一快照中唯一，不能用作跨轮资产主键。每项含标题、`check_type`、可确认的 `target`、总体 `readiness`、`missing_parameters`、`warnings`、`source` 及 `commands.bash/powershell`。来源保留工作簿、原始来源轮次、提取状态、Sheet 下标/名称、原 Excel 行号和命令所用列名/下标。重复目标仍逐行保留。
 - OS 交维设备清单中的 `存储网IP` 是该主机地址，会生成主机检查；`外接存储IP（如有使用需填写）` 属于另一设备，不会作为该行主机目标。
@@ -58,8 +60,8 @@ curl -OJ "http://192.168.70.86:9089/api/systems/5/extractions.xlsx?run_id=14"
 
 ## 读取顺序
 
-1. 调用 `GET /api/systems`，返回 `{"items":[System]}`，取得 `id`、`domain`、`display_name` 和 `latest_run_id`。目前没有分页或按域筛选参数，需要自行选择系统。
-2. 调用 `GET /api/systems/{id}/extractions?run_id={latest_run_id}`，固定本次读取轮次。`latest_run_id` 为 null 时没有可读取轮次。省略 `run_id` 可读最新轮次，但新审核完成时结果可能切换。响应本身不含系统名称或 `domain`，需要结合系统/轮次对象。
+1. 调用 `GET /api/systems`，取得 `id`、`domain`、`system_type`、`review_domain`、`display_name` 和 `latest_run_id`。可选 `domain=B|M|S`（S 包括 OS）、`review_domain=B|M|S|S-OS`、`system_type=应用系统|OS纳管`，多个条件取交集；目前没有分页。
+2. 调用 `GET /api/systems/{id}/extractions?run_id={latest_run_id}` 固定轮次。省略 `run_id` 读取最新；响应包含该轮三个分类字段，名称结合系统对象读取。
 3. 根据工作簿键和 Sheet 名选择数据，按 `headers` 的下标对应每行 `values`；不要写死列下标。系统 `id` 用于识别系统，`display_name` 用于展示，名称可能重复或改名。
 4. 保存 `system_id`、`review_run_id`、工作簿 `source_run_id`、`status`、Sheet `name`、`row_number` 作为来源。轮次成功保存不等于审核通过，审核结论另读 Run.status；提取接口不会过滤未通过系统。
 5. 查历史时先读 `GET /api/systems/{id}/runs`，使用轮次对象的 `id` 作为 `run_id`，不是 `run_no`。原始 ZIP 被移动时已持久化快照仍可读取，但重解析或证据预览需要原 ZIP。
@@ -143,7 +145,7 @@ payload = get_json(
     f"/api/systems/{system['id']}/extractions",
     params={"run_id": system["latest_run_id"]},
 )
-kind = "devices" if system["domain"] == "OS" else "assets"
+kind = "devices" if system["review_domain"] == "S-OS" else "assets"
 workbook = payload["workbooks"].get(kind)
 if workbook and workbook["status"] in {"ready", "inherited", "stale"}:
     names = {"物理主机清单", "云主机清单", "数据库及特殊服务器", "交维设备清单", "中间件清单"}

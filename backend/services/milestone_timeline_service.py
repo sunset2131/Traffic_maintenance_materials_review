@@ -8,6 +8,7 @@ from sqlalchemy import String, cast, func, literal, select, union_all
 from sqlalchemy.orm import Session, load_only
 
 from db.models import ReviewMilestoneSummary, ReviewRun, ReviewTask, System
+from services.domain_catalog import category_fields, stored_review_domain
 from services.material_privacy import redact_material_text
 from services.milestone_summary_service import build_milestone_facts
 
@@ -38,6 +39,8 @@ def list_milestones(
             ReviewRun.review_type,
             ReviewRun.source_file_name,
             ReviewRun.status,
+            ReviewRun.domain,
+            ReviewRun.review_domain,
             ReviewRun.created_at,
         ))
         .join(System, System.id == ReviewRun.system_id)
@@ -90,6 +93,7 @@ def list_milestones(
             "system": _system_resource(system),
             "task_id": task.id if task else None,
             "review_run_id": run.id,
+            **category_fields(stored_review_domain(run.review_domain, run.domain)),
             "run_no": run.run_no,
             "event_at": _iso(run.created_at),
             "source_file_name": run.source_file_name or (task.source_file_name if task else None),
@@ -111,6 +115,7 @@ def list_milestones(
             "system": _system_resource(system),
             "task_id": task.id,
             "review_run_id": None,
+            **(category_fields(stored_review_domain(task.requested_review_domain, task.requested_domain)) if task.requested_review_domain or task.requested_domain else {"domain": None, "review_domain": None, "system_type": None}),
             "run_no": None,
             "event_at": _iso(event_at),
             "source_file_name": task.source_file_name,
@@ -133,13 +138,16 @@ def list_milestones(
                 facts = build_milestone_facts(run)
                 event["passed_items"] = facts["passed_items"]
                 event["failed_items"] = facts["failed_items"]
+                event["warning_items"] = facts["warning_items"]
             except Exception:
                 logger.exception("历史里程碑事实解析失败，返回空检查项: run_id=%s", run.id)
                 event["passed_items"] = []
                 event["failed_items"] = []
+                event["warning_items"] = []
         else:
             event["passed_items"] = []
             event["failed_items"] = []
+            event["warning_items"] = []
         page.append(event)
     response = {"items": page, "total": total, "limit": limit, "offset": offset}
     if system_id is not None and _include_current:
@@ -163,11 +171,12 @@ def _matches(event, processing_status, review_status, summary_status) -> bool:
 def _system_resource(system: System | None) -> dict | None:
     if system is None:
         return None
+    review_domain = stored_review_domain(system.review_domain, system.domain)
     return {
         "id": system.id,
         "name": system.system_alias or system.system_name,
         "system_name": system.system_name,
-        "domain": system.domain,
+        **category_fields(review_domain),
     }
 
 

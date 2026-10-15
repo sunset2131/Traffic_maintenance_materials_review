@@ -25,7 +25,7 @@
       </div>
       <p class="mt-3 text-sm font-semibold text-slate-700">暂无标准清单提取数据</p>
       <p class="mx-auto mt-1 max-w-md text-xs text-slate-400">
-        本功能自动提取 BM/S 模板中的《接口清单》《系统资产表》（两域都可另含可选的《容器K8S资产表》），以及 OS 模板中的《交维设备清单》《主机账号清单》。当前轮次尚未检测到匹配的标准 Excel 文件。
+        本功能自动提取 B/M/S 应用系统模板中的《接口清单》《系统资产表》（均可另含可选的《容器K8S资产表》），以及 S 域 OS 纳管模板中的《交维设备清单》《主机账号清单》。当前轮次尚未检测到匹配的标准 Excel 文件。
       </p>
     </div>
 
@@ -359,7 +359,7 @@ let pollTimer = null
 let pollCount = 0
 const MAX_POLLS = 24
 
-// 后端按审核域返回工作簿：BM/S 为接口清单与系统资产表（两域都可另含可选的容器 K8S），OS 为交维设备清单与主机账号清单。
+// 后端按审核类别返回工作簿：BM/S 为接口清单与系统资产表（两域都可另含可选的容器 K8S），OS 为交维设备清单与主机账号清单。
 const WORKBOOK_LABELS = {
   interfaces: '接口清单',
   assets: '系统资产表',

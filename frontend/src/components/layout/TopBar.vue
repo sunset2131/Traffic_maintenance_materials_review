@@ -56,7 +56,7 @@
                   <IconChip :icon="system.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="system.latest_status === 'passed' ? 'ok' : 'bad'" size="sm" />
                   <span class="min-w-0 flex-1">
                     <span class="block truncate text-sm font-semibold text-slate-800">{{ system.display_name || system.system_name }}</span>
-                    <span class="mt-0.5 block text-xs text-slate-500">{{ system.domain || '—' }} 域 · {{ system.run_count || 0 }} 轮审核</span>
+                    <span class="mt-0.5 block text-xs text-slate-500">{{ domainTypeCompact(system) }} · {{ system.run_count || 0 }} 轮审核</span>
                   </span>
                   <span class="num shrink-0 text-sm font-semibold text-slate-700">{{ formatScore(system.latest_score) }}分</span>
                 </button>
@@ -138,7 +138,7 @@ import {
 } from 'lucide-vue-next'
 import IconChip from '../ui/IconChip.vue'
 import { useMaterialTemplates } from '../../composables/useMaterialTemplates'
-import { formatScore } from '../../lib/format'
+import { domainTypeCompact, formatScore } from '../../lib/format'
 
 const props = defineProps({
   active: { type: String, default: 'overview' },

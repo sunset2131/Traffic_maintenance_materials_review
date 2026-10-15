@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import {
   fetchReviewRun,
   fetchSystemContacts,
@@ -25,6 +25,9 @@ export function useSystems() {
   const reportError = ref('')
 
   let reportRequest = 0
+  let runsRequest = 0
+  let reportController = null
+  let runsController = null
 
   const selectedSystem = computed(() => systems.value.find((item) => item.id === systemId.value) || null)
   const selectedRun = computed(() => runs.value.find((item) => item.id === runId.value) || null)
@@ -53,15 +56,23 @@ export function useSystems() {
 
   async function selectSystem(id) {
     if (systemId.value === id) return
+    clearSelection()
     systemId.value = id
     await loadRuns(id, true)
   }
 
   async function loadRuns(id, selectFirst = false) {
+    const request = ++runsRequest
+    runsController?.abort()
+    const controller = new AbortController()
+    runsController = controller
     runsLoading.value = true
     systemsError.value = ''
     try {
-      const data = await fetchSystemRuns(id)
+      const data = await fetchSystemRuns(id, controller.signal)
+      if (request !== runsRequest || systemId.value !== id) return
+      const index = systems.value.findIndex((item) => item.id === id)
+      if (index >= 0 && data.system) systems.value[index] = { ...systems.value[index], ...data.system }
       runs.value = data.runs || []
       runId.value = selectFirst ? runs.value[0]?.id || null : runId.value
       if (runId.value) {
@@ -70,9 +81,10 @@ export function useSystems() {
         report.value = null
       }
     } catch (error) {
+      if (request !== runsRequest) return
       systemsError.value = readError(error, '审核历史加载失败。')
     } finally {
-      runsLoading.value = false
+      if (request === runsRequest) runsLoading.value = false
     }
   }
 
@@ -85,11 +97,14 @@ export function useSystems() {
   // 同一系统内切换轮次：保留上一份报告直到新数据到达，避免闪成骨架屏。
   async function loadReport(id, { keepPrevious = false } = {}) {
     const request = ++reportRequest
+    reportController?.abort()
+    const controller = new AbortController()
+    reportController = controller
     reportLoading.value = true
     reportError.value = ''
     if (!keepPrevious) report.value = null
     try {
-      const data = await fetchReviewRun(id)
+      const data = await fetchReviewRun(id, controller.signal)
       if (request !== reportRequest || runId.value !== id) return null
       report.value = data.report || null
       return data
@@ -123,20 +138,44 @@ export function useSystems() {
   async function applySystemsRefresh(affectedSystemId = null) {
     const data = await fetchSystems()
     systems.value = data.items || []
-    if (!systemId.value || affectedSystemId !== systemId.value) return
-    const history = await fetchSystemRuns(systemId.value)
-    runs.value = history.runs || []
-    if (runId.value && !runs.value.some((run) => run.id === runId.value)) {
-      runId.value = runs.value[0]?.id || null
-      if (runId.value) await loadReport(runId.value)
+    const selectedId = systemId.value
+    if (!selectedId || affectedSystemId !== selectedId) return
+    const request = ++runsRequest
+    runsController?.abort()
+    const controller = new AbortController()
+    runsController = controller
+    runsLoading.value = true
+    try {
+      const history = await fetchSystemRuns(selectedId, controller.signal)
+      if (request !== runsRequest || systemId.value !== selectedId) return
+      const index = systems.value.findIndex((item) => item.id === selectedId)
+      if (index >= 0 && history.system) systems.value[index] = { ...systems.value[index], ...history.system }
+      runs.value = history.runs || []
+      if (!runId.value || !runs.value.some((run) => run.id === runId.value)) {
+        runId.value = runs.value[0]?.id || null
+        if (runId.value) await loadReport(runId.value)
+        else report.value = null
+      }
+    } catch (error) {
+      if (request === runsRequest && !controller.signal.aborted) throw error
+    } finally {
+      if (request === runsRequest) runsLoading.value = false
     }
   }
 
   function clearSelection() {
+    runsRequest += 1
+    reportRequest += 1
+    runsController?.abort()
+    reportController?.abort()
+    runsLoading.value = false
+    reportLoading.value = false
     runs.value = []
     runId.value = null
     report.value = null
   }
+
+  onBeforeUnmount(clearSelection)
 
   return {
     systems, runs, report, systemId, runId,

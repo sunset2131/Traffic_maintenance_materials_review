@@ -72,6 +72,52 @@ class WorkbookExtractionTest(unittest.TestCase):
             snapshot = extraction.list_run_extractions(db, system.id, bm_again.id)
             self.assertEqual(snapshot["workbooks"]["assets"]["status"], "missing")
 
+    def test_business_domain_same_but_review_category_changed_has_no_inheritance(self):
+        with self.Session() as db:
+            system = System(system_key="category", system_name="category", normalized_name="category", domain="S", review_domain="S")
+            db.add(system)
+            db.flush()
+            for number, category in enumerate(("S-OS", "S", "S-OS"), 1):
+                run = self._domain_run(db, system, number, domain="S")
+                run.review_domain = category
+                parsed = {"devices": {"status": "ready", "sheets": [{"name": "设备", "headers": ["IP"], "rows": [{"row_number": 2, "values": ["10.1.2.3"]}]}]}} if number == 1 else {}
+                extraction.stage_run_extractions(db, run, parsed)
+                db.flush()
+            result = extraction.list_run_extractions(db, system.id, run.id)
+            self.assertEqual(result["review_domain"], "S-OS")
+            self.assertEqual(result["workbooks"]["devices"]["status"], "missing")
+
+    def test_explicit_inheritance_cannot_cross_category_boundary_or_load_reports(self):
+        with self.Session() as db:
+            system = System(system_key="boundary", system_name="boundary", normalized_name="boundary", domain="B", review_domain="B")
+            db.add(system)
+            db.flush()
+            first = self._domain_run(db, system, 1, domain="B")
+            first.review_domain = "B"
+            extraction.stage_run_extractions(db, first, {"assets": {"status": "ready", "sheets": [{"name": "主机", "headers": ["IP"], "rows": [{"row_number": 2, "values": ["10.0.0.1"]}]}]}})
+            middle = self._domain_run(db, system, 2, domain="M")
+            middle.review_domain = "M"
+            current = self._domain_run(db, system, 3, domain="B")
+            current.review_domain = "B"
+            db.commit()
+            system_id, first_id, current_id = system.id, first.id, current.id
+        statements = []
+
+        def capture(_connection, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement)
+
+        with self.Session() as db:
+            current = db.get(ReviewRun, current_id)
+            event.listen(self.engine, "before_cursor_execute", capture)
+            try:
+                extraction.stage_inherited_extractions(db, first_id, current)
+                db.flush()
+            finally:
+                event.remove(self.engine, "before_cursor_execute", capture)
+            self.assertFalse(any("raw_report_json" in statement or "merged_report_json" in statement for statement in statements))
+            result = extraction.list_run_extractions(db, system_id, current_id)
+            self.assertEqual(result["workbooks"]["assets"]["status"], "missing")
+
     def test_explicit_domain_validation_uses_only_exclusive_workbook_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "package"
@@ -419,9 +465,34 @@ class WorkbookExtractionTest(unittest.TestCase):
                 self.assertLess(max(latencies), 0.5)
                 print(f"large_snapshot_bytes={len(result.content)} max_query_ms={max(latencies) * 1000:.1f}")
 
+        snapshot.update(domain="B", review_domain="B", system_type="应用系统")
         with patch.object(router_module, "SessionLocal", return_value=nullcontext(None)), patch.object(router_module, "list_run_extractions", return_value=snapshot), patch.object(router_module, "JSONResponse", side_effect=response):
             asyncio.run(exercise())
         self.assertTrue(all(name.startswith("api-heavy") for name in serialization_threads))
+
+    def test_k8s_metadata_query_does_not_read_full_workbook(self):
+        with self.Session() as db:
+            system = System(system_key="metadata-k8s", system_name="metadata-k8s", normalized_name="metadata-k8s", domain="B", review_domain="B")
+            db.add(system)
+            db.flush()
+            run = self._run(db, system, 1)
+            extraction.stage_run_extractions(db, run, {"k8s": {"status": "ready", "sheets": [{"name": "容器", "headers": ["名称"], "rows": [{"row_number": 3, "values": ["api"]}]}]}})
+            system.latest_run_id = run.id
+            db.commit()
+            system_id = system.id
+        statements = []
+
+        def capture(_connection, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement)
+
+        with self.Session() as db:
+            event.listen(self.engine, "before_cursor_execute", capture)
+            try:
+                result = extraction.list_run_extractions(db, system_id, metadata_only=True)
+            finally:
+                event.remove(self.engine, "before_cursor_execute", capture)
+            self.assertEqual(result["workbooks"]["k8s"]["sheets"][0]["row_count"], 1)
+            self.assertFalse(any("sheets_json" in statement or "comparison_json" in statement or "changes_json" in statement for statement in statements))
 
     def test_existing_database_initialization_creates_snapshot_tables(self):
         from sqlalchemy import inspect

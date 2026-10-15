@@ -110,7 +110,7 @@ def _build_overview(sheet, run, report, palette, border, title_font, header_font
     coverage_total = _number_or_default(summary.get("coverage_total"), 0)
     rows = [
         ("系统名称", report.get("system_name") or attr_or_item(run, "system_name", "未知系统")),
-        ("域类型", report.get("domain") or attr_or_item(run, "domain", "未知")),
+        ("业务域 / 类型", f"{report.get('domain') or attr_or_item(run, 'domain', '未知')} / {report.get('system_type') or ('OS纳管' if getattr(run, 'review_domain', None) == 'S-OS' else '应用系统')}"),
         ("审核轮次", attr_or_item(run, "run_no", "-")),
         ("审核 ID", attr_or_item(run, "id", "-")),
         ("审核类型", review_type_text(attr_or_item(run, "review_type"))),

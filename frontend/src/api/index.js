@@ -12,6 +12,31 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+api.interceptors.response.use(response => response, async (error) => {
+  const config = error.config
+  if (config?.method?.toLowerCase() !== 'get' || config.heavyRetried || error.response?.status !== 429) throw error
+  let data = error.response.data
+  if (typeof Blob !== 'undefined' && data instanceof Blob && data.size <= 16384) {
+    try { data = JSON.parse(await data.text()) } catch { throw error }
+  }
+  if (data?.detail?.code !== 'HEAVY_REQUEST_BUSY') throw error
+  config.heavyRetried = true
+  const delay = Math.min(30, Math.max(1, Number(error.response.headers['retry-after']) || 5)) * 1000
+  await new Promise((resolve, reject) => {
+    const signal = config.signal
+    let timer
+    const cancel = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+      reject(new axios.CanceledError('请求已取消'))
+    }
+    if (signal?.aborted) return cancel()
+    timer = setTimeout(() => { signal?.removeEventListener('abort', cancel); resolve() }, delay)
+    signal?.addEventListener('abort', cancel, { once: true })
+  })
+  return api.request(config)
+})
+
 // 材料投递走上传会话：先创建会话，再以原始 ZIP 二进制上传内容，校验通过后服务端自动创建审核任务。
 // 内容请求不是 multipart，也不要把整个文件读进 JSON；进度只能取 Axios/XHR 的上传回调。
 export function createReviewUpload(payload) {
@@ -47,12 +72,16 @@ export function fetchSystems() {
   return api.get('/systems').then((response) => response.data)
 }
 
-export function fetchSystemRuns(systemId) {
-  return api.get(`/systems/${systemId}/runs`).then((response) => response.data)
+export function fetchSystemRuns(systemId, signal) {
+  return api.get(`/systems/${systemId}/runs`, { signal }).then((response) => response.data)
 }
 
 export function fetchReviewTask(taskId) {
   return api.get(`/review-tasks/${taskId}`, { timeout: 15000 }).then((response) => response.data)
+}
+
+export function fetchSystemNameConflicts(systemName, signal) {
+  return api.get('/systems/name-conflicts', { params: { system_name: systemName }, signal, timeout: 15000 }).then((response) => response.data)
 }
 
 export function fetchActiveReviewTasks() {
@@ -77,8 +106,8 @@ export function saveSystemContacts(systemId, contacts) {
   }).then((response) => response.data)
 }
 
-export function fetchReviewRun(runId) {
-  return api.get(`/review-runs/${runId}`).then((response) => response.data)
+export function fetchReviewRun(runId, signal) {
+  return api.get(`/review-runs/${runId}`, { signal }).then((response) => response.data)
 }
 
 export function fetchItemEvidence(runId, itemId) {
@@ -106,12 +135,12 @@ export function fetchReviewRunRaw(runId) {
 
 // 交维进度里程碑：全局时间线、系统时间线与说明重试。
 // params 支持 limit、offset 以及 processing_status / status / summary_status 三类过滤。
-export function fetchMilestones(params = {}) {
-  return api.get('/milestones', { params }).then((response) => response.data)
+export function fetchMilestones(params = {}, signal) {
+  return api.get('/milestones', { params, signal }).then((response) => response.data)
 }
 
-export function fetchSystemMilestones(systemId, params = {}) {
-  return api.get(`/systems/${systemId}/milestones`, { params }).then((response) => response.data)
+export function fetchSystemMilestones(systemId, params = {}, signal) {
+  return api.get(`/systems/${systemId}/milestones`, { params, signal }).then((response) => response.data)
 }
 
 export function retryMilestoneSummary(runId) {

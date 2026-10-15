@@ -20,10 +20,27 @@ from config import API_HEAVY_CONCURRENCY, API_UPLOAD_CONCURRENCY, REVIEW_MAX_UPL
 logger = logging.getLogger(__name__)
 _heavy_pool = ThreadPoolExecutor(max_workers=API_HEAVY_CONCURRENCY, thread_name_prefix="api-heavy")
 _heavy_slots = threading.BoundedSemaphore(API_HEAVY_CONCURRENCY)
+_heavy_waiters = threading.BoundedSemaphore(API_HEAVY_CONCURRENCY * 4)
 
 
-async def run_heavy(function, *arguments):
-    if not _heavy_slots.acquire(blocking=False):
+async def _acquire_heavy_slot(wait_timeout):
+    if _heavy_slots.acquire(blocking=False):
+        return True
+    if wait_timeout <= 0 or not _heavy_waiters.acquire(blocking=False):
+        return False
+    try:
+        deadline = time.monotonic() + wait_timeout
+        while time.monotonic() < deadline:
+            await asyncio.sleep(min(0.01, max(0, deadline - time.monotonic())))
+            if _heavy_slots.acquire(blocking=False):
+                return True
+        return False
+    finally:
+        _heavy_waiters.release()
+
+
+async def run_heavy(function, *arguments, wait_timeout=0):
+    if not await _acquire_heavy_slot(wait_timeout):
         raise HTTPException(429, detail={"code": "HEAVY_REQUEST_BUSY", "message": "文件处理繁忙，请稍后重试。"}, headers={"Retry-After": "5"})
     context = contextvars.copy_context()
 

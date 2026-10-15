@@ -20,6 +20,7 @@ from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, MATERIAL_PRIVACY_REDA
 from db.models import K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
 from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook_bytes
 from services.material_privacy import redact_material_payload, redact_material_text
+from services.domain_catalog import category_fields, rule_family, stored_review_domain
 
 logger = logging.getLogger(__name__)
 MAX_MEMBERS = 5000
@@ -37,7 +38,30 @@ TEMPLATES = {
     "S": {"interfaces": "2.系统故障处理服务/2.4 与其他系统的接口列表.xlsx", "assets": "5.资产配置管理/5.1 系统资产表.xlsx", "k8s": "5.资产配置管理/5.2 容器K8S资产表.xlsx"},
     "OS": {"devices": "1.交维设备清单/1.1 交维设备清单.xlsx", "accounts": "11.后台账号/11.1 主机账号清单.xlsx"},
 }
+TEMPLATES["B"] = TEMPLATES["BM"]
+TEMPLATES["M"] = TEMPLATES["BM"]
+TEMPLATES["S-OS"] = TEMPLATES["OS"]
 PERSISTED_WORKBOOK_KINDS = ("interfaces", "assets", "devices", "accounts")
+
+
+def _run_review_domain(run: ReviewRun) -> str:
+    return stored_review_domain(getattr(run, "review_domain", None), run.domain)
+
+
+def prior_runs_in_review_domain(db: Session, run: ReviewRun) -> list[ReviewRun]:
+    category = _run_review_domain(run)
+    candidates = db.scalars(select(ReviewRun).options(load_only(
+        ReviewRun.id, ReviewRun.system_id, ReviewRun.run_no,
+        ReviewRun.domain, ReviewRun.review_domain,
+    )).where(
+        ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no,
+    ).order_by(ReviewRun.run_no.desc()))
+    prior_runs = []
+    for candidate in candidates:
+        if _run_review_domain(candidate) != category:
+            break
+        prior_runs.append(candidate)
+    return prior_runs
 
 
 class WorkbookExtractionError(Exception):
@@ -51,7 +75,7 @@ def _template_match_path(path: str) -> str:
 
 
 def extract_workbooks(archive_bytes: bytes, domain: str) -> dict:
-    templates = TEMPLATES.get(str(domain or "").upper())
+    templates = TEMPLATES.get(rule_family(str(domain or "").upper()))
     if not templates:
         return {kind: _failed("UNSUPPORTED_DOMAIN", "审核域不支持标准清单提取。") for kind in ("interfaces", "assets")}
     try:
@@ -208,29 +232,28 @@ def stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None = Non
 
 def _stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None, inherit_from_run_id: int | None, add_row) -> None:
     prior_rows = {}
+    run_category = _run_review_domain(run)
+    prior_runs = prior_runs_in_review_domain(db, run)
     if inherit_from_run_id:
-        source_run = db.get(ReviewRun, inherit_from_run_id)
-        if source_run is not None and source_run.system_id == run.system_id and source_run.domain == run.domain:
+        if any(prior.id == inherit_from_run_id for prior in prior_runs):
             prior_rows = {row.workbook_type: row for row in db.execute(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == inherit_from_run_id)).scalars()}
             prior_k8s = db.execute(select(K8SWorkbookExtraction).where(K8SWorkbookExtraction.review_run_id == inherit_from_run_id)).scalar_one_or_none()
         else:
             prior_k8s = None
     else:
         prior_k8s = None
-        latest_prior_run = db.execute(select(ReviewRun).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
-        same_domain_interval = latest_prior_run is not None and latest_prior_run.domain == run.domain
-        if same_domain_interval:
-            interval_start = db.execute(select(func.max(ReviewRun.run_no)).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no, ReviewRun.domain != run.domain)).scalar_one_or_none() or 0
+        if prior_runs:
+            first_run_no, latest_run_no = prior_runs[-1].run_no, prior_runs[0].run_no
             for kind in PERSISTED_WORKBOOK_KINDS:
-                if kind not in TEMPLATES.get(str(run.domain or "").upper(), {}):
+                if kind not in TEMPLATES.get(rule_family(run_category), {}):
                     continue
-                prior = db.execute(select(WorkbookExtraction).join(ReviewRun, ReviewRun.id == WorkbookExtraction.review_run_id).where(WorkbookExtraction.system_id == run.system_id, WorkbookExtraction.workbook_type == kind, ReviewRun.run_no > interval_start, ReviewRun.run_no <= latest_prior_run.run_no, ReviewRun.domain == run.domain, WorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+                prior = db.scalar(select(WorkbookExtraction).join(ReviewRun, ReviewRun.id == WorkbookExtraction.review_run_id).where(WorkbookExtraction.system_id == run.system_id, WorkbookExtraction.workbook_type == kind, ReviewRun.run_no >= first_run_no, ReviewRun.run_no <= latest_run_no, WorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1))
                 if prior is not None:
                     prior_rows[kind] = prior
-            prior_k8s = db.execute(select(K8SWorkbookExtraction).join(ReviewRun, ReviewRun.id == K8SWorkbookExtraction.review_run_id).where(K8SWorkbookExtraction.system_id == run.system_id, ReviewRun.run_no > interval_start, ReviewRun.run_no <= latest_prior_run.run_no, ReviewRun.domain == run.domain, K8SWorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+            prior_k8s = db.scalar(select(K8SWorkbookExtraction).join(ReviewRun, ReviewRun.id == K8SWorkbookExtraction.review_run_id).where(K8SWorkbookExtraction.system_id == run.system_id, ReviewRun.run_no >= first_run_no, ReviewRun.run_no <= latest_run_no, K8SWorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1))
     parsed = parsed or {}
     for kind in PERSISTED_WORKBOOK_KINDS:
-        if kind not in TEMPLATES.get(str(run.domain or "").upper(), {}):
+        if kind not in TEMPLATES.get(rule_family(_run_review_domain(run)), {}):
             continue
         current, prior = parsed.get(kind, {"status": "missing"}), prior_rows.get(kind)
         base_changes = {"status": "unavailable", "from_run_id": prior.source_run_id if prior else None, "added": [], "removed": [], "changed": []}
@@ -271,13 +294,7 @@ def _stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None, inh
 
 
 def stage_inherited_extractions(db: Session, source_run_id: int, run: ReviewRun) -> None:
-    source = db.get(ReviewRun, source_run_id)
-    previous = db.execute(select(ReviewRun).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
-    boundary = db.execute(select(func.max(ReviewRun.run_no)).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no, ReviewRun.domain != run.domain)).scalar_one_or_none() or 0
-    if source is not None and previous is not None and previous.domain == run.domain and source.system_id == run.system_id and source.domain == run.domain and boundary < source.run_no < run.run_no:
-        stage_run_extractions(db, run, inherit_from_run_id=source_run_id)
-        return
-    stage_run_extractions(db, run, {kind: {"status": "missing"} for kind in TEMPLATES.get(str(run.domain or "").upper(), {})})
+    stage_run_extractions(db, run, inherit_from_run_id=source_run_id)
 
 
 def compare_sheets(previous: list[dict], current: list[dict], from_run_id: int | None) -> dict:
@@ -304,7 +321,7 @@ def list_run_extractions(db: Session, system_id: int, run_id: int | None = None,
         statement = statement.where(WorkbookExtraction.workbook_type == workbook_type)
     records = {r.workbook_type: r for r in db.execute(statement).scalars()}
     workbooks = {}
-    domain_kinds = tuple(kind for kind in PERSISTED_WORKBOOK_KINDS if kind in TEMPLATES.get(str(run.domain or system.domain or "").upper(), {}))
+    domain_kinds = tuple(kind for kind in PERSISTED_WORKBOOK_KINDS if kind in TEMPLATES.get(rule_family(_run_review_domain(run)), {}))
     for kind in domain_kinds:
         if (summary_only and kind != "assets") or (workbook_type and kind != workbook_type):
             continue
@@ -316,7 +333,7 @@ def list_run_extractions(db: Session, system_id: int, run_id: int | None = None,
             sheets = []
         elif metadata_only:
             metadata = _loads_json(row.metadata_json, [])
-            if not metadata:
+            if not metadata and row.status in {"ready", "inherited", "stale"}:
                 metadata = _sheet_metadata(_loads_json(row.sheets_json, []))
             sheets = metadata if isinstance(metadata, list) else []
         else:
@@ -329,13 +346,17 @@ def list_run_extractions(db: Session, system_id: int, run_id: int | None = None,
                 summary_row = db.execute(select(WorkbookExtraction).options(load_only(WorkbookExtraction.summary_status, WorkbookExtraction.summary_text, WorkbookExtraction.summary_input_truncated, WorkbookExtraction.summary_error_code, WorkbookExtraction.summary_error)).where(WorkbookExtraction.review_run_id == row.summary_source_run_id, WorkbookExtraction.workbook_type == "assets")).scalar_one_or_none() or row
             item["summary"] = {"status": summary_row.summary_status or "unavailable", "text": summary_row.summary_text, "source_run_id": row.summary_source_run_id, "input_truncated": summary_row.summary_input_truncated, "error": _error(summary_row.summary_error_code, summary_row.summary_error)}
         workbooks[kind] = item
-    k8s_row = db.execute(select(K8SWorkbookExtraction).options(defer(K8SWorkbookExtraction.comparison_json)).where(K8SWorkbookExtraction.review_run_id == run.id)).scalar_one_or_none() if not summary_only and workbook_type in (None, "k8s") else None
+    k8s_statement = select(K8SWorkbookExtraction).options(defer(K8SWorkbookExtraction.comparison_json)).where(K8SWorkbookExtraction.review_run_id == run.id)
+    if metadata_only:
+        k8s_statement = k8s_statement.options(defer(K8SWorkbookExtraction.sheets_json), defer(K8SWorkbookExtraction.changes_json))
+    k8s_row = db.scalar(k8s_statement) if not summary_only and workbook_type in (None, "k8s") else None
     if k8s_row is not None:
         k8s_sheets = _loads_json(k8s_row.metadata_json, []) if metadata_only else _loads_json(k8s_row.sheets_json, [])
-        if metadata_only and not k8s_sheets:
+        if metadata_only and not k8s_sheets and k8s_row.status in {"ready", "inherited", "stale"}:
             k8s_sheets = _sheet_metadata(_loads_json(k8s_row.sheets_json, []))
         workbooks["k8s"] = {"status": k8s_row.status, "source_run_id": k8s_row.source_run_id, "source_file": k8s_row.source_file, "sheets": k8s_sheets, "changes": _loads_json(k8s_row.changes_json, {}) if not metadata_only else {}, "error": _error(k8s_row.error_code, k8s_row.error_message)}
-    return {"system_id": system.id, "review_run_id": run.id, "run_no": run.run_no, "workbooks": workbooks}
+    category = category_fields(_run_review_domain(run))
+    return {"system_id": system.id, "review_run_id": run.id, "run_no": run.run_no, **category, "workbooks": workbooks}
 
 
 def enqueue_summary_retry(db: Session, system_id: int, run_id: int):

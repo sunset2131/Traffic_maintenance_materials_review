@@ -45,12 +45,24 @@ from services.review_upload_service import (
     _validate_upload_identity,
 )
 from services.request_runtime import UploadIdleTimeout, UploadLimitExceeded
+from services.system_identity import SystemIdentityError, name_conflicts, validate_system_name
+from services.system_identity import ensure_new_name
 
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 TEMP_UPLOAD_MAX_AGE_SECONDS = 24 * 60 * 60
+
+
+@router.get("/systems/name-conflicts")
+def check_system_name(system_name: str = Query(..., min_length=1, max_length=200)):
+    try:
+        name = validate_system_name(system_name)
+    except SystemIdentityError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": str(exc)}) from exc
+    with SessionLocal() as db:
+        return JSONResponse(content={"items": name_conflicts(db, name)}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/review-uploads", status_code=201)
@@ -62,6 +74,7 @@ async def create_review_upload(payload: dict, request: Request):
     file_size = payload.get("file_size")
     contacts = payload.get("contacts")
     domain = payload.get("domain")
+    system_name = payload.get("system_name")
     if task_type == "new_full":
         try:
             contacts = validate_contacts_payload(contacts or [])
@@ -79,6 +92,7 @@ async def create_review_upload(payload: dict, request: Request):
             file_size,
             contacts,
             domain,
+            system_name,
         )
     except ReviewUploadError as exc:
         _raise_upload_error(exc)
@@ -188,6 +202,7 @@ async def submit_new_full_review(
     file: UploadFile = File(...),
     contacts_json: str = Form(...),
     domain: str | None = Form(default=None),
+    system_name: str | None = Form(default=None),
 ):
     try:
         contacts = validate_contacts_payload(json.loads(contacts_json))
@@ -201,6 +216,7 @@ async def submit_new_full_review(
         task_type="new_full",
         request_payload={"contacts": contacts},
         requested_domain=domain,
+        system_name=system_name,
     )
 
 
@@ -271,6 +287,7 @@ async def _submit_task(
     base_run_id: int | None = None,
     request_payload: dict | None = None,
     requested_domain: str | None = None,
+    system_name: str | None = None,
 ):
     manager = _manager(request)
     _require_manager(manager)
@@ -305,6 +322,7 @@ async def _submit_task(
             size,
             request_payload,
             requested_domain,
+            system_name,
         )
     except ReviewTaskError as exc:
         await run_in_threadpool(_unlink_if_exists, temp_path)
@@ -349,7 +367,7 @@ def _manager(request: Request):
     return getattr(request.app.state, "review_task_manager", None)
 
 
-def _create_upload(task_type, system_id, base_run_id, file_name, file_size, contacts, domain=None):
+def _create_upload(task_type, system_id, base_run_id, file_name, file_size, contacts, domain=None, system_name=None):
     with SessionLocal() as db:
         return create_upload(
             db,
@@ -360,6 +378,7 @@ def _create_upload(task_type, system_id, base_run_id, file_name, file_size, cont
             file_size=file_size,
             contacts=contacts,
             domain=domain,
+            system_name=system_name,
         )
 
 
@@ -400,14 +419,15 @@ def _preflight_upload(upload_id: str) -> dict | None:
         if upload is not None and upload.status == "created":
             try:
                 _validate_upload_identity(db, upload.task_type, upload.system_id, upload.base_run_id, exclude_upload_id=upload_id)
-            except ReviewTaskError as exc:
+                if upload.requested_system_name:
+                    ensure_new_name(db, upload.requested_system_name, exclude_upload_id=upload.id)
+            except (ReviewTaskError, SystemIdentityError) as exc:
                 raise ReviewUploadError(exc.status_code, exc.code, exc.message, exc.context) from exc
         return upload_to_dict(upload) if upload is not None else None
 
 
 async def _stream_upload(request: Request, upload, destination: Path) -> int:
     received = 0
-    last_persisted = 0
     last_update = time.monotonic()
     last_log = last_update
     async with await anyio.open_file(destination, "wb") as output:
@@ -419,9 +439,8 @@ async def _stream_upload(request: Request, upload, destination: Path) -> int:
                 raise ReviewUploadError(413, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过声明大小或系统限制。")
             for offset in range(0, len(chunk), UPLOAD_CHUNK_BYTES):
                 await output.write(chunk[offset:offset + UPLOAD_CHUNK_BYTES])
-            if received - last_persisted >= UPLOAD_CHUNK_BYTES or time.monotonic() - last_update >= 0.5:
+            if time.monotonic() - last_update >= 0.5:
                 await run_in_threadpool(_update_progress, upload.id, received)
-                last_persisted = received
                 last_update = time.monotonic()
                 if last_update - last_log >= 5:
                     logger.info("上传接收进度: upload_id=%s bytes=%s total=%s", upload.id, received, upload.file_size)
@@ -470,11 +489,9 @@ def _create_task(
     size: int,
     request_payload: dict | None,
     requested_domain: str | None = None,
+    system_name: str | None = None,
 ):
     with SessionLocal() as db:
-        system = db.get(System, system_id) if system_id else None
-        if task_type == "existing_full" and base_run_id is None and system is not None:
-            base_run_id = system.latest_run_id
         return create_review_task(
             db,
             task_type=task_type,
@@ -484,8 +501,9 @@ def _create_task(
             source_file_path=relative_path,
             source_file_size=size,
             request_payload=request_payload,
-            requested_domain=requested_domain or (system.domain if system else None),
-            previous_domain=system.domain if system else None,
+            requested_domain=requested_domain,
+            requested_review_domain=requested_domain,
+            system_name=system_name,
         )
 
 

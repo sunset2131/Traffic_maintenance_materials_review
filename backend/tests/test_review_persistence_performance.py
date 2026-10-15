@@ -16,6 +16,7 @@ from db.models import Base, K8SWorkbookExtraction, ReviewItem, ReviewMilestoneSu
 from services import review_store as store
 from services import review_task_runner as runner
 from services import workbook_extraction_service as extraction
+from services import force_pass_service as force_pass
 
 
 class ReviewPersistencePerformanceTest(unittest.TestCase):
@@ -48,7 +49,11 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
 
     def _seed(self):
         with self.Session() as db:
-            system, run = store.stage_full_review(db, self.report)
+            existing = db.scalar(select(System).where(System.system_name == self.report["system_name"]))
+            if existing:
+                system, run = store.stage_full_review_for_system(db, existing.id, self.report)
+            else:
+                system, run = store.stage_full_review(db, self.report)
             extraction.stage_run_extractions(db, run, self.parsed)
             db.commit()
             return system.id, run.id
@@ -90,6 +95,70 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
 
     def _result(self):
         return {"report": copy.deepcopy(self.report), "extractions": copy.deepcopy(self.parsed)}
+
+    def test_force_pass_prepares_report_and_workbooks_before_write_lock(self):
+        system_id, base_run_id = self._seed()
+        locked = []
+
+        def track_lock(_connection, _cursor, statement, _parameters, _context, _many):
+            if statement == "BEGIN IMMEDIATE":
+                locked.append(True)
+
+        def verify_preparation(original):
+            def checked(*args, **kwargs):
+                self.assertFalse(locked)
+                return original(*args, **kwargs)
+            return checked
+
+        event.listen(self.engine, "before_cursor_execute", track_lock)
+        try:
+            with self.Session() as db, \
+                 patch.object(store, "_report_for_storage", side_effect=verify_preparation(store._report_for_storage)), \
+                 patch.object(extraction, "_json", side_effect=verify_preparation(extraction._json)):
+                result = force_pass.force_pass_system(db, system_id)
+                self.assertEqual(result["run"]["run_no"], 2)
+                self.assertTrue(locked)
+                for kind in (WorkbookExtraction, K8SWorkbookExtraction):
+                    self.assertTrue(db.scalars(select(kind).where(kind.review_run_id == result["run"]["id"])).all())
+                report = json.loads(db.get(ReviewRun, result["run"]["id"]).merged_report_json)
+                self.assertTrue(all(item["evidence_run_id"] == base_run_id for item in report["check_results"]))
+        finally:
+            event.remove(self.engine, "before_cursor_execute", track_lock)
+
+    def test_force_pass_rejects_upload_started_during_preparation(self):
+        from services.review_upload_service import create_upload
+        system_id, base_run_id = self._seed()
+        original = force_pass.prepare_run_extractions
+
+        def prepare(*args, **kwargs):
+            rows = original(*args, **kwargs)
+            with self.Session() as db:
+                create_upload(db, task_type="existing_full", system_id=system_id, base_run_id=base_run_id,
+                              domain="B", file_name="parallel.zip", file_size=3, contacts=None)
+            return rows
+
+        with self.Session() as db, patch.object(force_pass, "prepare_run_extractions", side_effect=prepare):
+            with self.assertRaises(force_pass.ForcePassError) as caught:
+                force_pass.force_pass_system(db, system_id)
+            self.assertEqual(caught.exception.status_code, 409)
+            self.assertEqual(db.get(System, system_id).latest_run_id, base_run_id)
+            self.assertEqual(db.query(ReviewRun).count(), 1)
+
+    def test_force_pass_rejects_round_changed_during_preparation(self):
+        system_id, base_run_id = self._seed()
+        original = force_pass.prepare_run_extractions
+
+        def prepare(*args, **kwargs):
+            rows = original(*args, **kwargs)
+            self._seed()
+            return rows
+
+        with self.Session() as db, patch.object(force_pass, "prepare_run_extractions", side_effect=prepare):
+            with self.assertRaises(force_pass.ForcePassError) as caught:
+                force_pass.force_pass_system(db, system_id)
+            self.assertEqual(caught.exception.status_code, 409)
+            self.assertNotEqual(db.get(System, system_id).latest_run_id, base_run_id)
+            self.assertEqual(db.query(ReviewRun).count(), 2)
 
     def _after_preparation(self, action):
         original = runner._prepare_result
@@ -250,6 +319,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
             saved = store.save_full_review(db, self.report, "fixture.zip", 3)
             run = db.get(ReviewRun, saved["run"]["id"])
             expected = copy.deepcopy(original)
+            expected.update(domain="B", review_domain="B", system_type="应用系统")
             expected.pop("extracted_information")
             for item in expected["check_results"]:
                 item["evidence_run_id"] = run.id

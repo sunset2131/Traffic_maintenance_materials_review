@@ -166,6 +166,7 @@ const statusFilters = [
 ]
 
 let pollTimer = null
+let loadController = null
 let pollCount = 0
 const MAX_POLLS = 24
 
@@ -180,6 +181,10 @@ function changeFilter(val) {
 }
 
 async function load(resetPoll = true) {
+  clearTimeout(pollTimer)
+  loadController?.abort()
+  const controller = new AbortController()
+  loadController = controller
   if (resetPoll) pollCount = 0
   loading.value = true
   error.value = ''
@@ -188,19 +193,21 @@ async function load(resetPoll = true) {
       const params = { limit: 50 }
       if (selectedStatus.value === 'passed') params.status = 'passed'
       if (selectedStatus.value === 'failed') params.status = 'failed'
-      const data = await fetchMilestones(params)
+      const data = await fetchMilestones(params, controller.signal)
+      if (controller.signal.aborted) return
       items.value = data.items || []
       current.value = null
     } else {
-      const data = await fetchSystemMilestones(props.systemId, { limit: 50 })
+      const data = await fetchSystemMilestones(props.systemId, { limit: 50 }, controller.signal)
+      if (controller.signal.aborted) return
       items.value = data.items || []
       current.value = data.current || null
     }
     schedulePoll()
   } catch (err) {
-    error.value = readError(err, '里程碑加载失败。')
+    if (!controller.signal.aborted) error.value = readError(err, '里程碑加载失败。')
   } finally {
-    loading.value = false
+    if (loadController === controller) loading.value = false
   }
 }
 
@@ -249,5 +256,8 @@ watch(
   { immediate: true },
 )
 
-onBeforeUnmount(() => clearTimeout(pollTimer))
+onBeforeUnmount(() => {
+  clearTimeout(pollTimer)
+  loadController?.abort()
+})
 </script>

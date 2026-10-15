@@ -5,6 +5,8 @@
 
 import re
 
+from services.domain_catalog import category_fields
+
 
 PASS_THRESHOLD = 80
 
@@ -108,7 +110,7 @@ def build_report(
 
     return {
         "system_name": domain_info.get("system_name", "未知"),
-        "domain": domain_info.get("domain", "未知"),
+        **category_fields(domain_info.get("review_domain") or domain_info.get("domain", "未知")),
         "check_results": normalized_decisions,
         "rectification_items": build_rectification_items(normalized_decisions),
         "warning_items": [d for d in normalized_decisions if d.get("pass") is True and (d.get("review_status") == "warning" or d.get("semantic_findings"))],

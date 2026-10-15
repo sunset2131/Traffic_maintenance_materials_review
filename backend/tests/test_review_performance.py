@@ -28,6 +28,7 @@ from services.milestone_timeline_service import list_milestones
 from services.process_control import InstanceLock, OwnedProcess, start_process_runtime
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
 import services.request_runtime as runtime
+import main
 
 
 class ReviewPerformanceTest(unittest.TestCase):
@@ -175,6 +176,77 @@ class ReviewPerformanceTest(unittest.TestCase):
                 finally:
                     release.set()
                     await asyncio.gather(*requests)
+        asyncio.run(exercise())
+
+    def test_real_report_routes_keep_serialization_off_loop_and_busy_pool_releases(self):
+        from contextlib import nullcontext
+        from fastapi.responses import JSONResponse
+        started = threading.Event()
+        release = threading.Event()
+        threads = []
+        large_report = {"report": {"fields": [{"value": "material" * 40} for _ in range(16000)]}}
+
+        def encode(payload, **kwargs):
+            threads.append(threading.current_thread().name)
+            started.set()
+            release.wait(10)
+            return JSONResponse(payload, **kwargs)
+
+        paths = ("/api/review-runs/1", "/api/review-runs/1/raw", "/api/milestones?limit=1", "/api/systems/1/milestones?limit=1")
+
+        async def exercise():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+                pending = [asyncio.create_task(client.get(paths[position % len(paths)])) for position in range(runtime.API_HEAVY_CONCURRENCY)]
+                try:
+                    deadline = time.monotonic() + 3
+                    while not started.is_set() and time.monotonic() < deadline:
+                        await asyncio.sleep(0.005)
+                    self.assertTrue(started.is_set())
+                    rejected = await client.get(paths[0])
+                    self.assertEqual(rejected.status_code, 429)
+                    started_at = time.monotonic()
+                    with patch.object(main, "list_systems", return_value={"items": []}):
+                        queries = await asyncio.gather(*[client.get("/api/systems") for _ in range(10)])
+                    self.assertTrue(all(response.status_code == 200 for response in queries))
+                    self.assertLess(time.monotonic() - started_at, 1)
+                finally:
+                    release.set()
+                    responses = await asyncio.gather(*pending)
+                self.assertTrue(all(response.status_code == 200 for response in responses))
+                for path in paths:
+                    self.assertEqual((await client.get(path)).status_code, 200)
+
+        with patch.object(main, "SessionLocal", return_value=nullcontext(None)), \
+             patch.object(main, "get_review_run_detail", return_value=large_report), \
+             patch.object(main, "get_review_run_raw", return_value=large_report), \
+             patch.object(main, "list_milestones", return_value={"items": [], "total": 0}), \
+             patch.object(main, "JSONResponse", side_effect=encode):
+            asyncio.run(exercise())
+        self.assertTrue(threads)
+        self.assertTrue(all(name.startswith("api-heavy") for name in threads))
+
+    def test_short_heavy_wait_is_bounded_cancellable_and_uses_released_slot(self):
+        async def exercise():
+            with patch.object(runtime, "_heavy_slots", threading.BoundedSemaphore(1)), \
+                 patch.object(runtime, "_heavy_waiters", threading.BoundedSemaphore(1)):
+                self.assertTrue(await runtime._acquire_heavy_slot(0))
+                waiting = asyncio.create_task(runtime._acquire_heavy_slot(1))
+                await asyncio.sleep(0.02)
+                started = time.monotonic()
+                self.assertFalse(await runtime._acquire_heavy_slot(1))
+                self.assertLess(time.monotonic() - started, 0.1)
+                waiting.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await waiting
+                waiting = asyncio.create_task(runtime._acquire_heavy_slot(1))
+                await asyncio.sleep(0.02)
+                runtime._heavy_slots.release()
+                self.assertTrue(await waiting)
+                self.assertFalse(await runtime._acquire_heavy_slot(0.02))
+                runtime._heavy_slots.release()
+                self.assertEqual(await runtime.run_heavy(lambda: "done", wait_timeout=1), "done")
+                self.assertTrue(runtime._heavy_waiters.acquire(blocking=False))
+                runtime._heavy_waiters.release()
         asyncio.run(exercise())
 
     def test_bundle_preserves_docx_and_xlsx_flat_text(self):
@@ -326,6 +398,8 @@ class ReviewPerformanceTest(unittest.TestCase):
             with engine.begin() as connection:
                 connection.exec_driver_sql("CREATE TABLE review_uploads (id TEXT PRIMARY KEY)")
                 connection.exec_driver_sql("CREATE TABLE review_tasks (id INTEGER PRIMARY KEY)")
+                connection.exec_driver_sql("CREATE TABLE systems (id INTEGER PRIMARY KEY, domain TEXT)")
+                connection.exec_driver_sql("CREATE TABLE review_runs (id INTEGER PRIMARY KEY, domain TEXT)")
             with patch.object(initializer, "engine", engine):
                 initializer._migrate_review_domains()
                 initializer._migrate_review_domains()

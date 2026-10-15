@@ -11,7 +11,7 @@
           <div class="flex items-center gap-2">
             <h2 class="label text-slate-800">在管系统列表</h2>
             <span class="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-600 border border-blue-200/60">
-              共 {{ systems.length }} 个
+              {{ hasFilters ? `匹配 ${filtered.length} / 共 ${systems.length} 个` : `共 ${systems.length} 个` }}
             </span>
           </div>
           <p class="mt-0.5 text-xs text-[color:var(--color-muted)]">按最近审核时间倒序排列</p>
@@ -30,6 +30,30 @@
           {{ option.label }}
         </button>
       </div>
+      <!-- 业务域与纳管类型是并列的业务筛选，和状态筛选一起放在卡片头部，不另占一行。 -->
+      <span class="mx-0.5 hidden h-5 w-px bg-slate-200/80 sm:block" aria-hidden="true" />
+      <label class="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+        业务域
+        <span class="relative">
+          <select v-model="domainFilter" class="h-8 appearance-none rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pr-7 pl-2.5 text-xs font-medium text-slate-700 shadow-2xs outline-none transition-[border-color,box-shadow] focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15" aria-label="筛选业务域">
+            <option value="all">全部业务域</option>
+            <option v-for="domain in ['B', 'M', 'S']" :key="domain" :value="domain">{{ domain }} 域</option>
+          </select>
+          <ChevronDown :size="13" class="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-slate-400" />
+        </span>
+      </label>
+      <label class="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+        类型
+        <span class="relative">
+          <select v-model="typeFilter" class="h-8 appearance-none rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pr-7 pl-2.5 text-xs font-medium text-slate-700 shadow-2xs outline-none transition-[border-color,box-shadow] focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15" aria-label="筛选系统类型">
+            <option value="all">全部类型</option>
+            <option value="应用系统">应用系统</option>
+            <option value="OS纳管">OS纳管</option>
+          </select>
+          <ChevronDown :size="13" class="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-slate-400" />
+        </span>
+      </label>
+      <button v-if="domainFilter !== 'all' || typeFilter !== 'all' || filter !== 'all'" type="button" class="btn btn-ghost h-8 px-2.5 text-xs" @click="resetFilters">重置筛选</button>
     </template>
 
     <div v-if="loading" class="space-y-2 p-4">
@@ -37,7 +61,7 @@
     </div>
 
     <div v-else-if="!filtered.length" class="p-5">
-      <EmptyState :icon="Layers" :title="systems.length ? '没有匹配的系统' : '还没有系统'" :hint="systems.length ? '换个关键词试试。' : '投递第一份交维材料 ZIP 建立台账。'">
+      <EmptyState :icon="Layers" :title="systems.length ? '没有匹配的系统' : '还没有系统'" :hint="systems.length ? '调整业务域、类型、状态或搜索关键词后重试。' : '投递第一份交维材料 ZIP 建立台账。'">
         <button type="button" class="btn btn-primary" @click="$emit('upload')">投递材料</button>
       </EmptyState>
     </div>
@@ -48,6 +72,7 @@
           <tr class="border-b border-slate-200/70 bg-slate-50/50 text-xs font-semibold text-slate-500">
             <th class="px-5 py-3 font-semibold">系统名称</th>
             <th class="px-4 py-3 font-semibold">业务域</th>
+            <th class="px-4 py-3 font-semibold">类型</th>
             <th class="px-4 py-3 font-semibold">审核轮次</th>
             <th class="px-4 py-3 font-semibold">最新状态</th>
             <th class="px-4 py-3 font-semibold">最新均分</th>
@@ -67,11 +92,18 @@
                 <IconChip :icon="system.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="system.latest_status === 'passed' ? 'ok' : 'bad'" size="sm" />
                 <div class="flex h-10 min-w-0 flex-col justify-center">
                   <p class="truncate text-sm font-semibold leading-5 text-slate-900">{{ system.display_name || system.system_name }}</p>
-                  <p v-if="system.system_alias" class="truncate text-xs leading-4 text-slate-400">登记名 {{ system.system_name }}</p>
                 </div>
               </div>
             </td>
-            <td class="px-4 py-3"><span class="badge border border-slate-200/60 bg-slate-100/80 text-slate-600">{{ system.domain || '—' }}</span></td>
+            <td class="px-4 py-3">
+              <span class="badge border border-slate-200/60 bg-slate-100/80 text-slate-600">{{ system.domain ? `${system.domain} 域` : '—' }}</span>
+            </td>
+            <td class="px-4 py-3">
+              <span
+                class="badge border"
+                :class="systemTypeLabel(system) === 'OS纳管' ? 'border-purple-200/60 bg-purple-50/80 text-purple-700' : 'border-blue-200/60 bg-blue-50/80 text-blue-700'"
+              >{{ systemTypeLabel(system) }}</span>
+            </td>
             <td class="num px-4 py-3 text-slate-600">{{ system.run_count || 0 }} 轮</td>
             <td class="px-4 py-3"><StatusBadge :status="system.latest_status" fixed /></td>
             <td class="num px-4 py-3 font-bold text-slate-900">{{ formatScore(system.latest_score) }} <span class="text-xs font-normal text-slate-400">分</span></td>
@@ -89,12 +121,12 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { CircleCheck, Layers, TriangleAlert } from 'lucide-vue-next'
+import { ChevronDown, CircleCheck, Layers, TriangleAlert } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import IconChip from '../ui/IconChip.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
-import { formatDate, formatScore } from '../../lib/format'
+import { formatDate, formatScore, systemTypeLabel } from '../../lib/format'
 
 const props = defineProps({
   systems: { type: Array, default: () => [] },
@@ -105,6 +137,16 @@ const props = defineProps({
 defineEmits(['open-system', 'upload'])
 
 const filter = ref('all')
+const domainFilter = ref('all')
+const typeFilter = ref('all')
+const hasFilters = computed(() => filter.value !== 'all' || domainFilter.value !== 'all' || typeFilter.value !== 'all' || Boolean(props.query.trim()))
+
+function resetFilters() {
+  filter.value = 'all'
+  domainFilter.value = 'all'
+  typeFilter.value = 'all'
+}
+
 const filters = [
   { label: '全部', value: 'all' },
   { label: '通过', value: 'passed' },
@@ -114,10 +156,12 @@ const filters = [
 const filtered = computed(() => {
   const keyword = props.query.trim().toLowerCase()
   return props.systems.filter((system) => {
+    if (domainFilter.value !== 'all' && system.domain !== domainFilter.value) return false
+    if (typeFilter.value !== 'all' && systemTypeLabel(system) !== typeFilter.value) return false
     if (filter.value === 'passed' && system.latest_status !== 'passed') return false
     if (filter.value === 'failed' && system.latest_status !== 'failed') return false
     if (!keyword) return true
-    const haystack = [system.display_name, system.system_name, system.domain].filter(Boolean).join(' ').toLowerCase()
+    const haystack = [system.display_name, system.system_name, system.domain, system.review_domain, system.system_type].filter(Boolean).join(' ').toLowerCase()
     return haystack.includes(keyword)
   })
 })

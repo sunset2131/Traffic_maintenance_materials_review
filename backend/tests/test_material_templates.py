@@ -19,7 +19,7 @@ class MaterialTemplatesTest(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             templates = {entry["id"]: entry for entry in response.json()}
             self.assertEqual(set(templates), {"container-v1.2", "s-container-v2.1", "bm-v2.1", "s-v2.1", "os-v1"})
-            for template_id, name in (("container-v1.2", "BM域容器模板"), ("s-container-v2.1", "S域容器模板")):
+            for template_id, name in (("container-v1.2", "B/M域容器模板"), ("s-container-v2.1", "S域容器模板")):
                 with self.subTest(template_id=template_id):
                     self.assertEqual(templates[template_id]["name"], name)
                     download = client.get(f"/api/material-templates/{template_id}/download")

@@ -10,7 +10,7 @@
       <template #footer>
         <div class="rounded-[var(--radius-card)] bg-[#f8f9fb] p-3">
           <p class="text-xs font-semibold text-[color:var(--color-ink-soft)]">交维材料 AI 审核</p>
-          <p class="mt-0.5 text-[0.68rem] leading-4 text-[color:var(--color-muted)]">上传 ZIP 并选择审核域，自动识别系统，生成审核报告并归档轮次。</p>
+          <p class="mt-0.5 text-[0.68rem] leading-4 text-[color:var(--color-muted)]">上传 ZIP 并选择审核类别，自动识别系统，生成审核报告并归档轮次。</p>
         </div>
       </template>
     </SideNav>
@@ -258,7 +258,7 @@
     <UploadModal
       v-model="uploadOpen"
       :mode="uploadMode"
-      :system="uploadSystem || selectedSystem"
+      :system="uploadMode === 'new' ? null : uploadSystem || selectedSystem"
       :loading="reviewSubmitting"
       :preparing="uploadPreparing"
       :recovery-required="uploadRecoveryRequired"
@@ -269,6 +269,7 @@
       :upload-file-name="uploadFileName"
       :upload-file-size="uploadFileSize"
       :initial-domain="uploadDomain"
+      :initial-system-name="uploadSystemName"
       @submit-file="handleUpload"
       @cancel-upload="cancelUpload"
       @cancel-previous="recoverUploadSession(true)"
@@ -354,9 +355,9 @@ import { useReviewTasks } from './composables/useReviewTasks'
 import {
   downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
   createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload,
-  fetchReviewTask,
+  fetchReviewTask, fetchSystemRuns,
 } from './api'
-import { readBlobError, readError, readErrorInfo, toneClass } from './lib/format'
+import { readBlobError, readError, readErrorInfo, reviewDomainLabel, toneClass } from './lib/format'
 import { rememberUploadSession, readUploadSession, forgetUploadSession } from './lib/uploadSession'
 
 const {
@@ -393,6 +394,7 @@ const uploadChecklistFromDomain = ref('')
 const uploadTemplateOpen = ref(false)
 const uploadMode = ref('new')
 const uploadDomain = ref('')
+const uploadSystemName = ref('')
 const uploadError = ref('')
 const reviewSubmitting = ref(false)
 const uploadPreparing = ref(false)
@@ -542,17 +544,17 @@ async function saveContactsHandler(contacts) {
   }
 }
 
-// domain 只在“重新提交上次失败的上传”时传入：把当时的审核域带回来，避免用户重选。
-// 新系统不传：材料与域不匹配是最常见的失败原因，宁可让用户重新确认一次审核域。
-function openUpload(mode, domain = '') {
+// 新系统不传：材料与类别不匹配是最常见的失败原因，宁可让用户重新确认一次审核类别。
+function openUpload(mode, domain = '', name = '') {
   // 上传进行中再次点投递：只把弹窗弹回来展示进度，不重置状态。
   if (reviewSubmitting.value) {
     uploadOpen.value = true
     return
   }
   uploadDomain.value = domain || ''
+  uploadSystemName.value = name
   // 投递新系统材料前先让用户确认材料自检项，确认后才打开投递窗口。
-  // 此时还没选审核域，自检弹窗走通用文案。
+  // 此时还没选审核类别，自检弹窗走通用文案。
   if (mode === 'new') {
     uploadChecklistDomain.value = ''
     uploadChecklistFromDomain.value = ''
@@ -659,22 +661,16 @@ async function waitBeforeRetry(attempt, info) {
 
 // 已有系统的审核基准 = 该系统当前最新轮次；完整审核与复审都必须带上它，服务端会校验是否过期。
 function basisRunId() {
-  return selectedSystem.value?.latest_run_id ?? selectedRun.value?.id ?? null
+  return uploadSystem.value?.latest_run_id ?? selectedSystem.value?.latest_run_id ?? selectedRun.value?.id ?? null
 }
 
 // 基准过期说明该系统已经有更新的一轮：刷新系统与轮次并选中最新一轮，
 // 让下一次提交带上正确的 base_run_id（同时更新页面上的轮次条与系统域）。
 async function refreshLatestBasis(id) {
   if (!id) return null
-  try {
-    await loadSystems()
-  } catch (_error) {
-    // 系统列表刷新失败时仍然刷新轮次，基准取不到就交给调用方按失败处理。
-  }
-  await loadRuns(id, true)
-  // 弹窗里的 system 是打开时的快照，刷新后同步一次，避免“当前域”还停在被替换掉的旧对象上。
-  if (uploadSystem.value?.id === id && selectedSystem.value) uploadSystem.value = selectedSystem.value
-  return basisRunId()
+  const data = await fetchSystemRuns(id)
+  if (uploadSystem.value?.id === id) uploadSystem.value = data.system
+  return data.system?.latest_run_id ?? null
 }
 
 // 内容 PUT 的 429 重发前先确认会话还能写。
@@ -691,12 +687,13 @@ async function canResendContent(uploadId) {
 
 // 提交时的当前域：与弹窗里显示的来源保持一致（弹窗用的是打开时的系统快照）。
 function currentUploadDomain() {
-  return uploadSystem.value?.domain || selectedSystem.value?.domain || ''
+  const system = uploadSystem.value || selectedSystem.value
+  return system?.review_domain || system?.domain || ''
 }
 
 // 域切换提交前的自检：拦下来先把材料三项确认一遍，确认后再走原来的上传流程。
-function isDomainSwitch({ mode, domain }) {
-  const current = currentUploadDomain()
+function isDomainSwitch({ mode, domain, system }) {
+  const current = system?.review_domain || system?.domain || currentUploadDomain()
   return mode === 'full' && Boolean(domain) && Boolean(current) && domain !== current
 }
 
@@ -705,16 +702,19 @@ async function handleUpload(payload) {
   if (isDomainSwitch(payload)) {
     pendingSwitchUpload = payload
     uploadChecklistDomain.value = payload.domain
-    uploadChecklistFromDomain.value = currentUploadDomain()
+    uploadChecklistFromDomain.value = payload.system?.review_domain || payload.system?.domain || currentUploadDomain()
     uploadChecklistOpen.value = true
     return
   }
   await startUploadRequest(payload)
 }
 
-async function startUploadRequest({ file, mode, contacts, domain }) {
+async function startUploadRequest({ file, mode, contacts, domain, system, systemName }) {
   if (reviewSubmitting.value || uploadPreparing.value) return
-  const targetSystemId = mode === 'new' ? null : systemId.value
+  const targetSystem = mode === 'new' ? null : system || uploadSystem.value || selectedSystem.value
+  const targetSystemId = targetSystem?.id || null
+  const targetBaseRunId = targetSystem?.latest_run_id || null
+  if (targetSystem) uploadSystem.value = targetSystem
   uploadPreparing.value = true
   try {
     if (readUploadSession()?.id) {
@@ -731,7 +731,7 @@ async function startUploadRequest({ file, mode, contacts, domain }) {
     uploadError.value = '请先选择要提交的系统。'
     return
   }
-  if (mode !== 'new' && !basisRunId()) {
+  if (mode !== 'new' && !targetBaseRunId) {
     uploadError.value = '该系统还没有可用的审核轮次，请先投递材料完成首次完整审核。'
     return
   }
@@ -745,7 +745,7 @@ async function startUploadRequest({ file, mode, contacts, domain }) {
   const attempt = { controller: new AbortController(), id: '', systemId: targetSystemId, cancelRequested: false, cancelled: false, cancelling: null, retryController: null, running: true, awaitingCancellation: false, queued: false }
   uploadAttempt = attempt
   try {
-    await runUpload(attempt, { file, mode, contacts, domain, systemId: targetSystemId })
+    await runUpload(attempt, { file, mode, contacts, domain, systemName, systemId: targetSystemId, baseRunId: targetBaseRunId })
   } catch (error) {
     if (isCancelledError(error)) return
     // 取消期间内容请求必然报错，先等取消结果，只有确认取消成功才不显示上传失败。
@@ -773,14 +773,15 @@ async function startUploadRequest({ file, mode, contacts, domain }) {
 
 // 创建会话 → 上传内容 → 自动入队。整个过程复用同一个 attempt，
 // 否则前一次请求的 finally 会把新一次的状态提前清掉。
-async function runUpload(attempt, { file, mode, contacts, domain, systemId: targetSystemId }) {
+async function runUpload(attempt, { file, mode, contacts, domain, systemName, systemId: targetSystemId, baseRunId: initialBaseRunId }) {
   const taskType = mode === 'recheck' ? 'recheck' : mode === 'full' ? 'existing_full' : 'new_full'
   // 复审不接受域参数：跨域必须走完整审核，服务端会按系统当前域复审。
   const requestedDomain = mode === 'recheck' ? '' : String(domain || '')
   const payload = { task_type: taskType, system_id: targetSystemId, file_name: file.name, file_size: file.size }
   if (requestedDomain) payload.domain = requestedDomain
+  if (mode === 'new') payload.system_name = systemName
   // 已有系统的完整审核与复审都要冻结当前最新轮次作为基准；新系统没有基准。
-  let baseRunId = mode === 'new' ? null : basisRunId()
+  let baseRunId = mode === 'new' ? null : initialBaseRunId
   let basisRebuilds = mode === 'new' ? 0 : 1
   let retriesLeft = 1
 
@@ -817,7 +818,7 @@ async function runUpload(attempt, { file, mode, contacts, domain, systemId: targ
     id: attempt.id,
     mode,
     systemId: targetSystemId,
-    systemName: mode === 'new' ? '' : (selectedSystem.value?.display_name || selectedSystem.value?.system_name || ''),
+    systemName: mode === 'new' ? systemName : (uploadSystem.value?.display_name || uploadSystem.value?.system_name || ''),
     domain: requestedDomain,
     fileName: file.name,
     fileSize: file.size,
@@ -1042,9 +1043,9 @@ async function viewTaskReport(task) {
 
 async function resubmitTask(task) {
   // 任务上冻结的 requested_domain 是当时的意图，重提时带回来，避免用户重选域。
-  const domain = task?.requested_domain || ''
+  const domain = task?.requested_review_domain || task?.requested_domain || ''
   if (task?.task_type === 'new_full') {
-    openUpload('new')
+    openUpload('new', domain, task?.requested_system_name || '')
     return
   }
   if (!task?.system_id) return
@@ -1185,10 +1186,10 @@ function showUploadRecoveryError(error) {
   })
 }
 
-// 恢复提示里的“重新提交”：先把系统选回来，复审才能取到最新基准；并把当时的审核域带回去。
+// 恢复提示里的“重新提交”：先把系统选回来，复审才能取到最新基准；并把当时的审核类别带回去。
 async function resumeSavedUpload(saved) {
   if (saved.mode === 'new' || !saved.systemId) {
-    openUpload('new')
+    openUpload('new', saved.domain, saved.systemName || '')
     return
   }
   try {
@@ -1207,10 +1208,10 @@ async function handleTaskTerminal(task) {
   }
 
   // 域切换以报告成功保存为准：任务失败只是保留切换意图，系统当前域仍是原来的。
-  const switched = Boolean(task.domain_changed && task.requested_domain && task.previous_domain)
+  const switched = Boolean((task.review_domain_changed || task.domain_changed) && (task.requested_review_domain || task.requested_domain) && (task.previous_review_domain || task.previous_domain))
 
   if (task.status === 'succeeded') {
-    const switchNote = switched ? `，系统当前域已切换为 ${task.requested_domain} 域` : ''
+    const switchNote = switched ? `，审核类别已切换为 ${reviewDomainLabel(task.requested_review_domain || task.requested_domain)}` : ''
     showToast({
       title: '材料审核已完成',
       message: `${task.source_file_name} 审核完成${task.average_score ? `（得分 ${task.average_score} 分）` : ''}${switchNote}`,
@@ -1225,7 +1226,7 @@ async function handleTaskTerminal(task) {
       } : null,
     })
   } else if (task.status === 'failed') {
-    const switchNote = switched ? `（本次未切换系统域，仍为 ${task.previous_domain} 域）` : ''
+    const switchNote = switched ? `（本次未切换审核类别，仍为 ${reviewDomainLabel(task.previous_review_domain || task.previous_domain)}）` : ''
     showToast({
       title: '材料审核未通过/失败',
       message: `${task.source_file_name}：${task.error_message || '任务执行失败'}${switchNote}`,

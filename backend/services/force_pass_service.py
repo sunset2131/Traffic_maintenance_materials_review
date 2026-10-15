@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import copy
 import json
+from types import SimpleNamespace
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from db.models import ReviewRun, System
-from services.review_store import save_force_pass_review, system_to_dict
+from services.domain_catalog import category_fields, stored_review_domain
+from services.review_store import _json_dumps, _report_for_storage, prepare_review_report, save_force_pass_review, system_to_dict
 from services.review_task_service import ReviewTaskError, ensure_system_has_no_active_task
+from services.workbook_extraction_service import prepare_run_extractions
 
 
 class ForcePassError(Exception):
@@ -40,17 +44,46 @@ def force_pass_system(db: Session, system_id: int) -> dict:
 
     merged_report = _load_report(base_run.merged_report_json)
     raw_report = _load_report(base_run.raw_report_json) or copy.deepcopy(merged_report)
+    category = category_fields(stored_review_domain(base_run.review_domain, base_run.domain))
+    merged_report.update(category)
+    raw_report.update(category)
     merged_report["force_pass"] = True
     merged_report["force_pass_base_run_id"] = base_run.id
     merged_report["force_pass_base_run_no"] = base_run.run_no
 
-    system, run = save_force_pass_review(
-        db,
-        system=system,
-        base_run=base_run,
-        merged_report=merged_report,
-        raw_report=raw_report,
-    )
+    base = SimpleNamespace(**{name: getattr(base_run, name) for name in (
+        "id", "run_no", "domain", "review_domain", "source_file_name", "source_file_size",
+    )})
+    prepared = prepare_review_report(merged_report, set())
+    raw_json = _json_dumps(_report_for_storage(raw_report))
+    candidate_run = ReviewRun(system_id=system_id, run_no=base.run_no + 1, domain=category["domain"], review_domain=category["review_domain"])
+    extractions = prepare_run_extractions(db, candidate_run, inherit_from_run_id=base.id)
+    db.rollback()
+    try:
+        if db.get_bind().dialect.name == "sqlite":
+            db.execute(text("BEGIN IMMEDIATE"))
+        system = db.get(System, system_id, populate_existing=True)
+        if system is None:
+            raise ForcePassError(404, "系统不存在")
+        if system.latest_run_id != base.id:
+            raise ForcePassError(409, "系统最新轮次已变化，请刷新后重新确认。")
+        try:
+            ensure_system_has_no_active_task(db, system_id)
+        except ReviewTaskError as exc:
+            raise ForcePassError(exc.status_code, exc.message) from exc
+        system, run = save_force_pass_review(
+            db,
+            system=system,
+            base_run=base,
+            merged_report=merged_report,
+            raw_report=raw_report,
+            prepared=prepared,
+            prepared_raw_json=raw_json,
+            prepared_extractions=extractions,
+        )
+    except Exception:
+        db.rollback()
+        raise
     return {
         "system": system_to_dict(system),
         "run": {
@@ -60,6 +93,7 @@ def force_pass_system(db: Session, system_id: int) -> dict:
             "review_type": run.review_type,
             "status": run.status,
             "result_message": run.result_message,
+            **category,
         },
         "report": merged_report,
         "message": "已人工确认通过。",

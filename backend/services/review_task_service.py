@@ -10,6 +10,9 @@ from sqlalchemy.orm import Session, defer
 
 from config import REVIEW_MAX_QUEUED_TASKS
 from db.models import ReviewRun, ReviewTask, ReviewUpload, System
+from services.domain_catalog import ReviewDomainError, business_domain, category_fields, normalize_review_domain, stored_review_domain
+from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
+from services.system_service import normalize_system_name
 
 
 TASK_TYPES = {"new_full", "existing_full", "recheck"}
@@ -63,32 +66,52 @@ def create_review_task(
     request_payload: dict | None = None,
     requested_domain: str | None = None,
     previous_domain: str | None = None,
+    requested_review_domain: str | None = None,
+    previous_review_domain: str | None = None,
+    system_name: str | None = None,
 ) -> ReviewTask:
     """Atomically validate and create a queued review task."""
     _validate_task_identity(task_type, system_id, base_run_id)
     _begin_immediate(db)
     try:
         _ensure_system_exists(db, task_type, system_id)
-        if requested_domain is not None:
-            requested_domain = str(requested_domain).strip().upper()
-            if requested_domain not in {"BM", "S", "OS"}:
-                raise ReviewTaskError(400, "REVIEW_DOMAIN_INVALID", "审核域必须为 BM、S 或 OS。")
+        try:
+            if system_name is not None:
+                if task_type != "new_full":
+                    raise SystemIdentityError(400, "REVIEW_SYSTEM_NAME_INVALID", "已有系统请使用 system_id 指定身份。")
+                system_name = validate_system_name(system_name)
+                ensure_new_name(db, system_name)
+        except SystemIdentityError as exc:
+            raise ReviewTaskError(exc.status_code, exc.code, str(exc), exc.context) from exc
+        try:
+            selected_review = normalize_review_domain(requested_review_domain if requested_review_domain is not None else requested_domain, allow_none=True)
+        except ReviewDomainError as exc:
+            raise ReviewTaskError(400, "REVIEW_DOMAIN_INVALID", str(exc)) from exc
+        requested_domain = business_domain(selected_review) if selected_review else None
+        domain_was_explicit = selected_review is not None
+        if task_type == "existing_full" and selected_review is None:
+            system = db.get(System, system_id)
+            selected_review = stored_review_domain(system.review_domain, system.domain) if system else None
+        if domain_was_explicit:
             if task_type == "existing_full" and base_run_id is None:
                 raise ReviewTaskError(400, "REVIEW_BASE_RUN_REQUIRED", "已有系统完整审核需提供当前最新轮次编号。")
         if task_type == "existing_full" and base_run_id is not None:
             system = db.get(System, system_id)
             if system is None or system.latest_run_id != base_run_id:
                 raise ReviewTaskError(409, "REVIEW_BASE_RUN_STALE", "系统最新轮次已变化，请刷新后重新提交。")
-        if task_type == "recheck" and requested_domain is not None:
+        if task_type == "recheck" and selected_review is not None:
             system = db.get(System, system_id)
-            if system is not None and requested_domain != system.domain:
-                raise ReviewTaskError(409, "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL", "切换审核域需上传完整材料并执行重新完整审核。")
+            current_review = stored_review_domain(system.review_domain, system.domain) if system else None
+            if system is not None and selected_review != current_review:
+                raise ReviewTaskError(409, "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL", "切换审核类别需上传完整材料并执行重新完整审核。")
         system = db.get(System, system_id) if system_id is not None else None
         if system is not None:
-            if previous_domain is None:
-                previous_domain = system.domain
-            if requested_domain is None:
-                requested_domain = system.domain
+            if task_type == "existing_full" and base_run_id is None:
+                base_run_id = system.latest_run_id
+            previous_review_domain = previous_review_domain or system.review_domain or normalize_review_domain(system.domain)
+            previous_domain = business_domain(previous_review_domain)
+            selected_review = selected_review or previous_review_domain
+            requested_domain = business_domain(selected_review)
         _ensure_no_system_activity(db, system_id)
         _ensure_queue_capacity(db)
         task = ReviewTask(
@@ -98,6 +121,10 @@ def create_review_task(
             base_run_id=base_run_id,
             requested_domain=requested_domain,
             previous_domain=previous_domain,
+            requested_review_domain=selected_review,
+            previous_review_domain=previous_review_domain,
+            requested_system_name=system_name,
+            requested_normalized_name=normalize_system_name(system_name) if system_name else None,
             source_file_name=str(source_file_name or "材料.zip")[:512],
             source_file_path=source_file_path,
             source_file_size=int(source_file_size),
@@ -221,7 +248,8 @@ def get_review_task(db: Session, task_id: int) -> dict | None:
     task = db.get(ReviewTask, task_id)
     if task is None:
         return None
-    return review_task_to_dict(task, _load_run(db, task.review_run_id))
+    system = db.get(System, task.system_id) if task.system_id is not None else None
+    return review_task_to_dict(task, _load_run(db, task.review_run_id), system)
 
 
 def list_review_tasks(db: Session, *, active: bool, limit: int = 20) -> dict:
@@ -235,7 +263,13 @@ def list_review_tasks(db: Session, *, active: bool, limit: int = 20) -> dict:
         query = query.order_by(ReviewTask.created_at.desc(), ReviewTask.id.desc()).limit(limit)
     tasks = db.execute(query).scalars().all()
     runs = _load_runs(db, [task.review_run_id for task in tasks])
-    return {"items": [review_task_to_dict(task, runs.get(task.review_run_id)) for task in tasks]}
+    systems = _load_systems(db, [task.system_id for task in tasks])
+    return {
+        "items": [
+            review_task_to_dict(task, runs.get(task.review_run_id), systems.get(task.system_id))
+            for task in tasks
+        ]
+    }
 
 
 def _load_run(db: Session, run_id: int | None) -> ReviewRun | None:
@@ -252,6 +286,14 @@ def _load_runs(db: Session, run_ids: list[int | None]) -> dict[int, ReviewRun]:
     return {run.id: run for run in rows}
 
 
+def _load_systems(db: Session, system_ids: list[int | None]) -> dict[int, System]:
+    ids = sorted({system_id for system_id in system_ids if system_id is not None})
+    if not ids:
+        return {}
+    rows = db.execute(select(System).where(System.id.in_(ids))).scalars().all()
+    return {system.id: system for system in rows}
+
+
 def review_task_counts(db: Session) -> tuple[int, int]:
     rows = db.execute(
         select(ReviewTask.status, func.count(ReviewTask.id))
@@ -262,16 +304,35 @@ def review_task_counts(db: Session) -> tuple[int, int]:
     return int(counts.get("running", 0)), int(counts.get("queued", 0))
 
 
-def review_task_to_dict(task: ReviewTask, run: ReviewRun | None = None) -> dict:
+def review_task_to_dict(
+    task: ReviewTask,
+    run: ReviewRun | None = None,
+    system: System | None = None,
+) -> dict:
+    requested_review = task.requested_review_domain or (stored_review_domain(None, task.requested_domain) if task.requested_domain else None)
+    previous_review = task.previous_review_domain or (stored_review_domain(None, task.previous_domain) if task.previous_domain else None)
+    requested_fields = category_fields(requested_review) if requested_review else {"domain": None, "system_type": None, "review_domain": None}
+    previous_fields = category_fields(previous_review) if previous_review else {"domain": None, "system_type": None, "review_domain": None}
     return {
         "id": task.id,
         "task_type": task.task_type,
         "status": task.status,
         "system_id": task.system_id,
+        "system_name": system.system_name if system is not None else None,
+        "system_alias": system.system_alias if system is not None else None,
+        "system_display_name": (
+            (system.system_alias or system.system_name) if system is not None else None
+        ),
+        "requested_system_name": task.requested_system_name,
         "base_run_id": task.base_run_id,
-        "requested_domain": task.requested_domain,
-        "previous_domain": task.previous_domain,
-        "domain_changed": bool(task.previous_domain and task.requested_domain and task.previous_domain != task.requested_domain),
+        "requested_domain": requested_fields["domain"],
+        "previous_domain": previous_fields["domain"],
+        "requested_review_domain": requested_fields["review_domain"],
+        "previous_review_domain": previous_fields["review_domain"],
+        "requested_system_type": requested_fields["system_type"],
+        "previous_system_type": previous_fields["system_type"],
+        "domain_changed": bool(previous_review and requested_review and previous_fields["domain"] != requested_fields["domain"]),
+        "review_domain_changed": bool(previous_review and requested_review and previous_review != requested_review),
         "review_run_id": task.review_run_id,
         # 关联审核记录的快照字段，供前端展示轮次与成绩；未完成时为空。
         "run_no": run.run_no if run is not None else None,

@@ -6,76 +6,151 @@
     :subtitle="subtitle"
     @update:model-value="closeModal"
   >
-    <div class="flex flex-col gap-4">
-      <div
-        class="flex min-h-36 flex-col items-center justify-center rounded-[var(--radius-card)] border-2 border-dashed px-4 py-6 text-center transition-[background-color,box-shadow]"
-        :class="dragActive
-          ? 'border-blue-500 bg-blue-50/60 shadow-sm'
-          : 'border-slate-200/90 bg-slate-50/50 hover:bg-white hover:border-slate-300'"
-        @dragenter.prevent="dragActive = true"
-        @dragover.prevent="dragActive = true"
-        @dragleave.prevent="dragActive = false"
-        @drop.prevent="onDrop"
-      >
-        <span class="chip h-12 w-12 border border-blue-500/20 bg-blue-500/10 text-blue-600 shadow-xs">
-          <UploadCloud :size="24" />
-        </span>
-        <p class="mt-3 text-sm font-semibold text-slate-800">{{ file ? file.name : '拖入 ZIP，或点击选择文件' }}</p>
-        <p class="mt-1 text-xs text-slate-400">仅支持 .zip 压缩包（内含 Word/Excel/PDF 架构、接口与运维材料）</p>
-        <div class="mt-3.5 flex flex-wrap justify-center gap-2">
-          <button type="button" class="btn h-8.5 px-3.5" :disabled="loading" @click="input?.click()">
-            {{ file ? '更换文件' : '选择文件' }}
-          </button>
+    <div class="flex flex-col gap-3.5">
+      <!-- 系统身份：只在新投递时决定；同名时归入已有系统即成为它的新一轮。 -->
+      <section v-if="mode === 'new'" class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3 class="label">系统身份</h3>
+          <span class="text-xs text-[color:var(--color-muted)]">同名系统可归入，成为它的新一轮</span>
         </div>
-        <input ref="input" type="file" accept=".zip" class="hidden" @change="onPick">
-      </div>
 
-      <!-- 审核域决定检查项、目录匹配与清单路径，必须与材料一致；已有系统选择不同域即为域切换。 -->
-      <div v-if="mode !== 'recheck'" class="rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/50 px-3.5 py-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-xs font-semibold text-slate-700">材料审核域</p>
-          <span class="text-xs text-slate-400">
-            {{ mode === 'new' ? '必选，决定审核规则与清单路径' : `当前 ${system?.domain || '—'} 域，选择其他域即为切换` }}
-          </span>
+        <label for="upload-system-name" class="mt-2.5 block text-xs font-medium text-slate-500">系统名称</label>
+        <div class="relative mt-1.5">
+          <input
+            id="upload-system-name"
+            v-model="systemName"
+            type="text"
+            maxlength="200"
+            placeholder="请输入系统名称"
+            class="h-10 w-full rounded-[var(--radius-ctl)] border bg-white pr-9 pl-3 text-sm text-slate-800 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 disabled:bg-slate-50"
+            :class="nameError ? 'border-rose-300 focus:border-rose-400 focus:ring-rose-500/15' : 'border-slate-200'"
+            :disabled="loading || preparing"
+          >
+          <LoaderCircle v-if="checkingName" :size="15" class="absolute top-1/2 right-3 -translate-y-1/2 animate-spin text-slate-400" aria-label="正在检查同名系统" />
         </div>
-        <div class="mt-2 flex w-full overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
+        <p class="mt-1.5 text-xs text-[color:var(--color-muted)]">按填写的名称登记；压缩包目录中的名称不会覆盖它。</p>
+        <p v-if="nameError" class="mt-1.5 text-xs text-rose-600">{{ nameError }}</p>
+
+        <div v-if="candidates.length" class="mt-3 rounded-[var(--radius-ctl)] border border-amber-200/70 bg-amber-50/60 p-3">
+          <p class="flex items-center gap-1.5 text-xs font-semibold text-amber-800">
+            <TriangleAlert :size="13" class="shrink-0" />
+            已存在同名系统
+          </p>
+          <p class="mt-1 text-xs leading-5 text-amber-700/90">选择归入已有系统作为新一轮，或修改上方名称后新建。</p>
+          <div class="mt-2.5 flex flex-col gap-1.5">
+            <button
+              v-for="candidate in candidates"
+              :key="candidate.id"
+              type="button"
+              class="flex w-full items-start gap-2.5 rounded-[var(--radius-ctl)] border bg-white px-3 py-2 text-left transition-[border-color,background-color,box-shadow]"
+              :class="selectedCandidate?.id === candidate.id
+                ? 'border-blue-400 shadow-[0_0_0_1px_rgba(59,130,246,0.35)]'
+                : 'border-amber-200/70 hover:border-amber-300 hover:bg-amber-50/40'"
+              :disabled="loading || preparing"
+              @click="toggleCandidate(candidate)"
+            >
+              <span
+                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors"
+                :class="selectedCandidate?.id === candidate.id ? 'border-blue-500 bg-blue-500 text-white' : 'border-slate-300 bg-white'"
+              >
+                <Check v-if="selectedCandidate?.id === candidate.id" :size="10" :stroke-width="3.5" />
+              </span>
+              <span class="min-w-0">
+                <span class="block truncate text-xs font-semibold text-slate-800">归入「{{ candidate.display_name || candidate.system_name }}」</span>
+                <span class="mt-0.5 block truncate text-xs text-slate-500">{{ domainTypeText(candidate) }} · 最新第 {{ candidate.latest_run_no || 0 }} 轮</span>
+              </span>
+            </button>
+          </div>
+          <p v-if="selectedCandidate" class="mt-2 text-xs leading-5 text-amber-800/90">
+            将作为该系统的新一轮完整审核，保留负责人与历史；下方审核类别决定本轮材料的规则。
+          </p>
+        </div>
+      </section>
+
+      <!-- 审核类别决定检查项、目录匹配与清单路径，必须与材料一致；已有系统选择其他类别即为类别切换。 -->
+      <section v-if="mode !== 'recheck'" class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3 class="label">材料审核类别</h3>
+          <span v-if="targetSystem" class="text-xs" :class="isSwitching ? 'font-medium text-amber-700' : 'text-[color:var(--color-muted)]'">
+            {{ isSwitching
+              ? `将由 ${reviewDomainLabel(currentDomain)} 切换为 ${reviewDomainLabel(domain)}`
+              : `当前 ${reviewDomainLabel(currentDomain)}，选择其他类别即为切换` }}
+          </span>
+          <span v-else class="text-xs text-[color:var(--color-muted)]">必选，决定审核规则与清单路径</span>
+        </div>
+        <div class="mt-2.5 grid gap-1.5 sm:grid-cols-2 xl:grid-cols-4">
           <button
             v-for="option in domainOptions"
             :key="option.value"
             type="button"
-            class="h-8 flex-1 rounded-[8px] text-xs font-medium transition-[background-color,color]"
-            :class="domain === option.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
+            class="relative flex flex-col rounded-[var(--radius-ctl)] border px-3 py-2.5 pr-7 text-left transition-[border-color,background-color,box-shadow]"
+            :class="domain === option.value
+              ? 'border-blue-400 bg-blue-50/60 shadow-[0_0_0_1px_rgba(59,130,246,0.35)]'
+              : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'"
             :disabled="loading"
             @click="domain = option.value"
           >
-            {{ option.label }}
+            <span class="text-xs font-semibold" :class="domain === option.value ? 'text-blue-800' : 'text-slate-700'">{{ option.label }}</span>
+            <span class="mt-1 text-[0.68rem] leading-4" :class="domain === option.value ? 'text-blue-600/90' : 'text-slate-400'">{{ option.affiliation }}</span>
+            <CircleCheck v-if="domain === option.value" :size="14" class="absolute top-2.5 right-2.5 shrink-0 text-blue-600" />
           </button>
         </div>
-        <p class="mt-2 text-xs leading-5 text-slate-500">{{ domainHint }}</p>
-      </div>
+        <p class="mt-2.5 text-xs leading-5 text-slate-500">{{ domainHint }}</p>
+      </section>
 
-      <p v-else class="rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/50 px-3.5 py-3 text-xs leading-5 text-slate-500">
-        复审沿用系统当前域 <span class="font-semibold text-slate-700">{{ system?.domain || '—' }} 域</span>，只会复审上一轮未通过项；切换审核域需要上传新域的完整材料并执行重新完整审核。
+      <p v-else class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white px-4 py-3 text-xs leading-5 text-slate-500 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        复审沿用系统当前类别 <span class="font-semibold text-slate-700">{{ reviewDomainLabel(currentDomain) }}</span>，只会复审上一轮未通过项；切换审核类别需要上传对应的完整材料并执行重新完整审核。
       </p>
 
-      <div v-if="mode === 'new'" class="px-1 flex items-center justify-between">
-        <span class="text-xs text-slate-500">负责人将接收审核结论及整改通知，可从列表选择或存入常用联系人</span>
-      </div>
+      <!-- 材料文件 -->
+      <section class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3 class="label">材料压缩包</h3>
+          <span class="text-xs text-[color:var(--color-muted)]">仅支持 .zip，单包不超过 200 MiB</span>
+        </div>
+        <div
+          class="mt-2.5 flex min-h-32 flex-col items-center justify-center rounded-[var(--radius-ctl)] border-2 border-dashed px-4 py-6 text-center transition-[background-color,border-color]"
+          :class="dragActive
+            ? 'border-blue-500 bg-blue-50/60'
+            : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 hover:bg-slate-50'"
+          @dragenter.prevent="dragActive = true"
+          @dragover.prevent="dragActive = true"
+          @dragleave.prevent="dragActive = false"
+          @drop.prevent="onDrop"
+        >
+          <span class="chip h-12 w-12 border border-blue-500/20 bg-blue-500/10 text-blue-600 shadow-xs">
+            <UploadCloud :size="24" />
+          </span>
+          <p class="mt-3 max-w-full truncate text-sm font-semibold text-slate-800" :title="file?.name">{{ file ? file.name : '拖入 ZIP，或点击选择文件' }}</p>
+          <p class="mt-1 text-xs text-[color:var(--color-muted)]">{{ file ? formatBytes(file.size) : '内含 Word/Excel/PDF 架构、接口与运维材料' }}</p>
+          <div class="mt-3.5 flex flex-wrap justify-center gap-2">
+            <button type="button" class="btn h-8.5 px-3.5" :disabled="loading" @click="input?.click()">
+              {{ file ? '更换文件' : '选择文件' }}
+            </button>
+          </div>
+          <input ref="input" type="file" accept=".zip" class="hidden" @change="onPick">
+        </div>
+      </section>
+
+      <p v-if="mode === 'new' && !selectedCandidate" class="px-1 text-xs text-[color:var(--color-muted)]">
+        负责人将接收审核结论及整改通知，可从列表选择或存入常用联系人。
+      </p>
 
       <ContactsView
-        v-if="mode === 'new'"
+        v-if="mode === 'new' && !selectedCandidate"
         ref="contactsRef"
         title="首批负责人"
         :items="contacts"
         :loading="loading"
       />
 
-      <p v-if="localError || errorMessage" class="rounded-[var(--radius-ctl)] border border-rose-200 bg-rose-50/80 px-3 py-2 text-sm text-rose-700">
-        {{ localError || errorMessage }}
+      <p v-if="localError || errorMessage" class="flex items-start gap-2 rounded-[var(--radius-ctl)] border border-rose-200 bg-rose-50/80 px-3.5 py-2.5 text-sm leading-5 font-medium text-rose-700">
+        <TriangleAlert :size="15" class="mt-0.5 shrink-0" />
+        <span>{{ localError || errorMessage }}</span>
       </p>
 
       <!-- 上传进度：文件名、阶段说明、已上传/总大小与百分比；100% 只代表文件已发送，仍在等待校验入队。 -->
-      <div v-if="loading && uploadFileName" class="rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/70 px-3.5 py-3">
+      <div v-if="loading && uploadFileName" class="rounded-[var(--radius-card)] border border-blue-200 bg-blue-50/70 px-4 py-3">
         <div class="flex items-center justify-between gap-3 text-xs font-semibold text-blue-900">
           <span class="min-w-0 truncate" :title="uploadFileName">{{ uploadFileName }}</span>
           <span class="num shrink-0">{{ progress }}%</span>
@@ -94,19 +169,20 @@
       <button v-if="recoveryRequired && !loading" type="button" class="btn" :disabled="preparing" @click="emit('cancel-previous')">取消上次上传</button>
       <button v-if="loading" type="button" class="btn" @click="emit('cancel-upload')">取消上传</button>
       <button type="button" class="btn" @click="closeModal">{{ loading ? '后台上传' : '取消' }}</button>
-      <button type="button" class="btn btn-primary" :disabled="!file || loading || preparing" @click="submit">
-        {{ preparing ? '正在检查上次上传…' : loading ? '上传中…' : submitLabel }}
+      <button type="button" class="btn btn-primary" :disabled="!file || loading || preparing || checkingName" @click="submit">
+        {{ preparing ? '正在准备上传…' : loading ? '上传中…' : submitLabel }}
       </button>
     </template>
   </AppModal>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { UploadCloud } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Check, CircleCheck, LoaderCircle, TriangleAlert, UploadCloud } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
 import ContactsView from '../views/ContactsView.vue'
-import { DOMAIN_OPTIONS, formatBytes as formatSize } from '../../lib/format'
+import { DOMAIN_OPTIONS, domainTypeText, formatBytes as formatSize, readError, reviewDomainLabel, reviewDomainOf } from '../../lib/format'
+import { fetchSystemNameConflicts } from '../../api'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -123,6 +199,7 @@ const props = defineProps({
   system: { type: Object, default: null },
   // 上次中断/失败的上传记住了目标域，重新打开时带回来，避免用户重选。
   initialDomain: { type: String, default: '' },
+  initialSystemName: { type: String, default: '' },
 })
 
 const emit = defineEmits(['update:modelValue', 'submit-file', 'cancel-upload', 'cancel-previous'])
@@ -135,6 +212,15 @@ const contactsRef = ref(null)
 const contacts = ref([])
 const domain = ref('')
 const domainOptions = DOMAIN_OPTIONS
+const systemName = ref('')
+const candidates = ref([])
+const selectedCandidate = ref(null)
+const checkingName = ref(false)
+const nameError = ref('')
+let nameTimer = null
+let nameController = null
+let nameVersion = 0
+const targetSystem = computed(() => props.mode === 'new' ? selectedCandidate.value : props.system)
 
 const title = computed(() => ({
   new: '投递新系统材料',
@@ -143,17 +229,19 @@ const title = computed(() => ({
 }[props.mode] || '投递材料'))
 
 const subtitle = computed(() => {
-  if (props.mode === 'new') return '按材料选择审核域；系统名称仍从压缩包目录识别，通过后建立新台账并执行完整审核。'
+  if (props.mode === 'new') return '填写系统名称并选择审核类别；同名时可归入已有系统成为新一轮，或修改名称后新建。'
   const name = props.system?.display_name || props.system?.system_name || '当前系统'
   if (props.mode === 'recheck') return `${name}：只复审上一轮未通过项，已通过项沿用上一轮结果。`
   return `${name}：重跑一次完整审核，结果另存为新轮次。`
 })
 
-// 已有系统选了自己当前之外的域：必须上传新域完整材料，报告保存后系统当前域才会变。
-const isSwitching = computed(() => props.mode === 'full' && Boolean(domain.value) && Boolean(props.system?.domain) && domain.value !== props.system.domain)
+// 已有系统选了自己当前之外的类别：必须上传新类别完整材料，报告保存后系统当前类别才会变。
+const currentDomain = computed(() => reviewDomainOf(targetSystem.value?.review_domain || targetSystem.value?.domain))
+const isSwitching = computed(() => props.mode !== 'recheck' && Boolean(domain.value) && Boolean(currentDomain.value) && domain.value !== currentDomain.value)
 
 const submitLabel = computed(() => {
-  if (isSwitching.value) return `切换为 ${domain.value} 域并完整审核`
+  if (isSwitching.value) return `切换为 ${reviewDomainLabel(domain.value)} 并完整审核`
+  if (selectedCandidate.value) return '作为该系统的新一轮完整审核'
   return {
     new: '开始完整审核', full: '重新完整审核', recheck: '开始复审',
   }[props.mode] || '提交'
@@ -163,7 +251,7 @@ const domainHint = computed(() => {
   const option = domainOptions.find((item) => item.value === domain.value)
   if (!option) return '请选择材料对应的审核域；选错会被判定为材料类型不匹配，不会生成新的审核轮次。'
   if (isSwitching.value) {
-    return `本次为域切换（${props.system.domain} → ${domain.value}）：需上传 ${domain.value} 域的完整材料并执行完整审核。系统名称、负责人与历史轮次保持不变。${option.hint}`
+    return `本次为类别切换（${reviewDomainLabel(currentDomain.value)} → ${reviewDomainLabel(domain.value)}）：需上传对应类别的完整材料。系统名称、ID、负责人与历史保留；报告保存后更新当前类别。${option.hint}`
   }
   return option.hint
 })
@@ -171,19 +259,83 @@ const domainHint = computed(() => {
 watch(
   () => props.modelValue,
   (open) => {
+    if (!open) {
+      nameVersion += 1
+      clearTimeout(nameTimer)
+      nameController?.abort()
+      checkingName.value = false
+      return
+    }
     if (open && !props.loading) {
       file.value = null
       localError.value = ''
       dragActive.value = false
       contacts.value = props.mode === 'new' ? [blankContact()] : []
+      const unchangedName = systemName.value === props.initialSystemName
+      systemName.value = props.initialSystemName
+      candidates.value = []
+      selectedCandidate.value = null
+      nameError.value = ''
       // 新投递没有可继承的域，必须显式选择；已有系统默认沿用当前域。
-      domain.value = props.initialDomain || (props.mode === 'new' ? '' : (props.system?.domain || ''))
+      domain.value = reviewDomainOf(props.initialDomain || (props.mode !== 'new' ? props.system?.review_domain || props.system?.domain : ''))
+      if (unchangedName && props.mode === 'new' && systemName.value.trim()) checkName()
     }
   },
 )
 
+watch(systemName, () => {
+  selectedCandidate.value = null
+  candidates.value = []
+  nameError.value = ''
+  nameVersion += 1
+  clearTimeout(nameTimer)
+  nameController?.abort()
+  checkingName.value = false
+  if (props.mode === 'new' && systemName.value.trim()) {
+    checkingName.value = true
+    nameTimer = setTimeout(checkName, 350)
+  }
+})
+
+async function checkName() {
+  clearTimeout(nameTimer)
+  nameController?.abort()
+  const version = ++nameVersion
+  const name = systemName.value.trim()
+  if (!name || !props.modelValue) return false
+  const controller = new AbortController()
+  nameController = controller
+  checkingName.value = true
+  nameError.value = ''
+  try {
+    const result = await fetchSystemNameConflicts(name, controller.signal)
+    if (version !== nameVersion) return false
+    candidates.value = result.items || []
+    selectedCandidate.value = candidates.value.find((item) => item.id === selectedCandidate.value?.id) || null
+    return true
+  } catch (error) {
+    if (version === nameVersion && !controller.signal.aborted) nameError.value = readError(error, '同名系统查询失败，请重试。')
+    return false
+  } finally {
+    if (version === nameVersion) checkingName.value = false
+  }
+}
+
+onBeforeUnmount(() => {
+  clearTimeout(nameTimer)
+  nameController?.abort()
+})
+
+// 服务端单包上限（backend/config.py 的 REVIEW_MAX_UPLOAD_BYTES 默认值）。
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+
 function blankContact() {
   return { name: '', email: '', role: '', phone: '', enabled: true }
+}
+
+// 再点一次已选中的同名系统即取消选择，回到「新建」分支，避免选中后无法反悔。
+function toggleCandidate(candidate) {
+  selectedCandidate.value = selectedCandidate.value?.id === candidate.id ? null : candidate
 }
 
 function accept(value) {
@@ -200,6 +352,13 @@ function accept(value) {
     file.value = null
     return
   }
+  // 与后端 config.py 的 REVIEW_MAX_UPLOAD_BYTES 默认值一致（200 MiB）：
+  // 超限直接拦下，省掉一次 200 MiB 白传和 413；服务端仍会强制校验。
+  if (value.size > MAX_UPLOAD_BYTES) {
+    localError.value = `压缩包 ${formatSize(value.size)} 超过 200 MiB 上限，请拆分或压缩后重新选择。`
+    file.value = null
+    return
+  }
   file.value = value
 }
 
@@ -212,14 +371,31 @@ function onDrop(event) {
   accept(event.dataTransfer.files?.[0])
 }
 
-function submit() {
+async function submit() {
   if (!file.value || props.loading || props.preparing) return
+  localError.value = ''
+  if (props.mode === 'new') {
+    if (!systemName.value.trim()) {
+      localError.value = '请填写系统名称。'
+      return
+    }
+    const selectedId = selectedCandidate.value?.id
+    if (!await checkName()) return
+    if (selectedId && !selectedCandidate.value) {
+      localError.value = '已有系统的名称或状态已更新，请重新确认目标系统。'
+      return
+    }
+    if (candidates.value.length && !selectedCandidate.value) {
+      localError.value = '请选择归入已有系统，或修改名称后新建。'
+      return
+    }
+  }
   if (props.mode !== 'recheck' && !domain.value) {
-    localError.value = '请选择材料对应的审核域。'
+    localError.value = '请选择材料对应的审核类别。'
     return
   }
   let contactPayload = []
-  if (props.mode === 'new') {
+  if (props.mode === 'new' && !selectedCandidate.value) {
     const result = contactsRef.value?.validate()
     if (result && !result.ok) {
       localError.value = result.message
@@ -230,7 +406,9 @@ function submit() {
   // 复审不接受域参数：服务端按系统当前域复审，跨域必须走完整审核。
   emit('submit-file', {
     file: file.value,
-    mode: props.mode,
+    mode: selectedCandidate.value ? 'full' : props.mode,
+    system: targetSystem.value,
+    systemName: props.mode === 'new' && !selectedCandidate.value ? systemName.value.trim() : '',
     contacts: contactPayload,
     domain: props.mode === 'recheck' ? '' : domain.value,
   })

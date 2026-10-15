@@ -207,7 +207,9 @@ class OSReviewTest(unittest.TestCase):
         with patch.object(orchestrator, "extract_and_filter", return_value=str(self.root)), patch.object(orchestrator, "build_material_index", side_effect=inspect_material), patch.object(orchestrator, "_run_check_items", side_effect=inspect_review), patch.object(orchestrator, "analyze_coverage", return_value={}):
             with self.assertLogs("pipeline.orchestrator", level="WARNING"):
                 report = orchestrator.run(b"archive", target_item_names=["后台账号"])
-        self.assertEqual(report["domain"], "OS")
+        self.assertEqual(report["domain"], "S")
+        self.assertEqual(report["review_domain"], "S-OS")
+        self.assertEqual(report["system_type"], "OS纳管")
 
     def test_os_semantic_criteria_reach_field_extraction_prompt(self):
         rule = next(rule for rule in load_rules() if rule["name"] == "主机镜像配置")

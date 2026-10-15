@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from config import BM_SIGNATURE_DIRS
+from services.domain_catalog import business_domain, normalize_review_domain, rule_family
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,7 @@ def detect_domain(extract_dir: str) -> dict:
 
     return {
         "domain": domain,
+        "review_domain": {"BM": "B", "OS": "S-OS"}.get(domain, domain),
         "system_name": system_name,
         "check_dirs": check_dirs,
     }
@@ -128,9 +130,11 @@ def detect_domain(extract_dir: str) -> dict:
 
 def validate_requested_domain(extract_dir: str, requested_domain: str) -> dict:
     """Validate explicit domain against exclusive template workbook paths."""
-    domain = str(requested_domain or "").strip().upper()
-    if domain not in {"BM", "S", "OS"}:
-        raise DomainStructureError("REVIEW_DOMAIN_INVALID", "审核域必须为 BM、S 或 OS。")
+    try:
+        review_domain = normalize_review_domain(requested_domain)
+    except ValueError as exc:
+        raise DomainStructureError("REVIEW_DOMAIN_INVALID", str(exc)) from exc
+    domain = rule_family(review_domain)
     detected = detect_domain(extract_dir)
     if not detected["check_dirs"]:
         raise DomainStructureError("REVIEW_MATERIAL_STRUCTURE_INVALID", "压缩包中未找到可审核的材料目录。")
@@ -160,16 +164,18 @@ def validate_requested_domain(extract_dir: str, requested_domain: str) -> dict:
     if detected_domain in {"BM", "OS"} and detected_domain != domain:
         raise DomainStructureError(
             "REVIEW_DOMAIN_MISMATCH",
-            f"所选审核域为 {domain}，但材料目录结构明确属于 {detected_domain} 域，请选择匹配的域或上传对应材料。",
+            f"所选审核类别为 {review_domain}，但材料目录结构明确属于 {detected_domain} 规则族，请选择匹配的类别或上传对应材料。",
         )
     conflicting = [name for name in matched_domains if name != domain]
     if conflicting:
         found = "/".join(conflicting)
         raise DomainStructureError(
             "REVIEW_DOMAIN_MISMATCH",
-            f"所选审核域为 {domain}，但材料包含 {found} 域专属清单，请选择匹配的域或上传对应材料。",
+            f"所选审核类别为 {review_domain}，但材料包含 {found} 规则族专属清单，请选择匹配的类别或上传对应材料。",
         )
-    detected["domain"] = domain
+    detected["domain"] = business_domain(review_domain)
+    detected["review_domain"] = review_domain
+    detected["business_domain"] = business_domain(review_domain)
     return detected
 
 

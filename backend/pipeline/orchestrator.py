@@ -33,6 +33,7 @@ from utils.time_utils import select_check_item_time
 
 logger = logging.getLogger(__name__)
 from services.review_observability import progress
+from services.domain_catalog import category_fields, rule_family
 
 
 def _owned_workspace(function):
@@ -122,7 +123,8 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
         domain_info = validate_requested_domain(extract_dir, requested_domain) if requested_domain else detect_domain(extract_dir)
     except Exception as exc:
         raise
-    domain = domain_info["domain"]
+    review_domain = domain_info.get("review_domain") or domain_info["domain"]
+    domain = rule_family(review_domain)
     check_dirs = domain_info["check_dirs"]
     if domain == "OS":
         sanitize_os_account_workbooks(extract_dir)
@@ -171,7 +173,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
         logger.warning(f"报告构建模块尚未实现: {e}")
         report = {
             "system_name": domain_info.get("system_name", "未知"),
-            "domain": domain,
+            **category_fields(review_domain),
             "check_results": decisions,
             "coverage": coverage,
             "summary": {
@@ -182,6 +184,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
             },
         }
 
+    report.update(category_fields(review_domain))
     _apply_review_scope(
         report=report,
         review_scope=review_scope,

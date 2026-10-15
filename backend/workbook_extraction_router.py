@@ -6,7 +6,8 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from db.session import SessionLocal
-from db.models import System
+from db.models import ReviewRun, System
+from services.domain_catalog import category_fields, stored_review_domain
 from services.report_export import ReportExportLimitError, report_response_headers, sanitize_filename_component, system_display_name
 from services.workbook_export import build_extractions_xlsx, build_monitor_xlsx
 from services.monitor_command_service import generate_monitor_commands
@@ -63,6 +64,7 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
         raise HTTPException(status_code=404, detail={"code": "SYSTEM_NOT_FOUND", "message": "系统不存在。"})
     if result.get("not_found"):
         raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
+    category = {key: result[key] for key in ("domain", "review_domain", "system_type")}
     if mode == "metadata":
         for workbook in result["workbooks"].values():
             workbook["sheets"] = [
@@ -84,6 +86,7 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
         search = query.strip().casefold()
         matches = [row for row in rows if any(search in str(value.get("formula", "") if isinstance(value, dict) else value).casefold() for value in row.get("values", []) if value is not None)] if search else rows
         result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "workbook_type": workbook_type, "sheet_name": sheet_name, "headers": sheet.get("headers", []), "row_count": len(rows), "total": len(matches), "offset": offset, "limit": limit, "rows": matches[offset:offset + limit]}
+    result.update(category)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
@@ -138,7 +141,8 @@ def retry_asset_summary(system_id: int, run_id: int, request: Request):
             raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
         if isinstance(result, str):
             raise HTTPException(status_code=409, detail={"code": "ASSET_EXTRACTION_UNAVAILABLE", "message": "该轮没有可用于生成概述的资产清单。"})
-        payload = {"status": result.summary_status, "system_id": system_id, "review_run_id": run_id}
+        run = db.get(ReviewRun, run_id)
+        payload = {"status": result.summary_status, "system_id": system_id, "review_run_id": run_id, **category_fields(stored_review_domain(run.review_domain, run.domain))}
     if payload["status"] == "pending":
         manager.wake()
     return payload

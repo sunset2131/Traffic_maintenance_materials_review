@@ -130,7 +130,7 @@ def build_review_pdf(run: Any, merged_report: dict, *, progress: dict | None = N
 def _summary_section(run, report, styles, LongTable, TableStyle, colors, Spacer) -> list:
     summary = report.get("summary") or {}
     rows = [
-        ["系统名称", report.get("system_name"), "域类型", report.get("domain")],
+        ["系统名称", report.get("system_name"), "业务域 / 类型", f"{report.get('domain') or '未知'} / {report.get('system_type') or '应用系统'}"],
         ["审核记录", f"第 {_attr(run, 'run_no', '-')} 次", "审核类型", _review_type_text(_attr(run, "review_type", ""))],
         ["审核时间", _format_datetime(_attr(run, "created_at", None)), "审核状态", _status_text(_attr(run, "status", ""))],
         ["总项数", summary.get("total", 0), "通过/未通过", f"{summary.get('passed', 0)} / {summary.get('failed', 0)}"],

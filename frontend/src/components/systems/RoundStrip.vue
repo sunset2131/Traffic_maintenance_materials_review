@@ -23,11 +23,11 @@
           <StatusBadge :status="round.status" />
         </span>
         <span class="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
-          <span class="truncate">{{ reviewTypeText(round.review_type) }} · {{ round.domain || '—' }} 域</span>
+          <span class="truncate">{{ reviewTypeText(round.review_type) }} · {{ domainTypeCompact(round) }}</span>
           <span
-            v-if="round.domain_changed && round.previous_domain"
+            v-if="(round.review_domain_changed || round.domain_changed) && (round.previous_review_domain || round.previous_domain)"
             class="shrink-0 rounded border border-amber-200/60 bg-amber-50 px-1 text-[0.62rem] font-medium text-amber-700"
-            :title="`本轮为域切换：由 ${round.previous_domain} 域切换为 ${round.domain} 域`"
+            :title="`本轮为审核类别切换：${reviewDomainLabel(round.previous_review_domain || round.previous_domain)} → ${reviewDomainLabel(round.review_domain || round.domain)}`"
           >切换</span>
         </span>
         <span class="mt-1 flex items-baseline gap-1">
@@ -43,7 +43,7 @@
 <script setup>
 import { computed } from 'vue'
 import StatusBadge from '../ui/StatusBadge.vue'
-import { formatDate, formatScore, reviewTypeText } from '../../lib/format'
+import { domainTypeCompact, formatDate, formatScore, reviewDomainLabel, reviewTypeText } from '../../lib/format'
 
 const props = defineProps({
   rounds: { type: Array, default: () => [] },

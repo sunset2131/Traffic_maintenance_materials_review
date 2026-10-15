@@ -8,7 +8,7 @@
         unit="个"
         :icon="Layers"
         tone="primary"
-        hint="按识别出的系统维度归集"
+        hint="按登记的系统身份归集"
       />
       <StatCard
         title="已通过"
@@ -75,7 +75,7 @@
                 <p class="text-base font-bold" :class="latestSystem.latest_status === 'passed' ? 'text-emerald-600' : 'text-rose-500'">
                   {{ latestSystem.latest_status === 'passed' ? '最新审核已通过' : '最新审核未通过' }}
                 </p>
-                <p class="text-xs text-slate-500 mt-0.5">{{ latestSystem.domain || '—' }} 域 · 均分 {{ formatScore(latestSystem.latest_score) }} 分 · 累计 {{ latestSystem.run_count || 1 }} 轮</p>
+                <p class="text-xs text-slate-500 mt-0.5">{{ domainTypeText(latestSystem) }} · 均分 {{ formatScore(latestSystem.latest_score) }} 分 · 累计 {{ latestSystem.run_count || 1 }} 轮</p>
               </div>
             </div>
             <button
@@ -105,7 +105,7 @@
               <span class="min-w-0 flex-1">
                 <span class="flex items-center gap-2">
                   <span class="truncate text-sm font-semibold text-[color:var(--color-ink)]">{{ system.display_name || system.system_name }}</span>
-                  <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ system.domain || '—' }}</span>
+                  <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ domainTypeCompact(system) }}</span>
                 </span>
                 <span class="mt-0.5 block truncate text-xs text-[color:var(--color-muted)]">
                   已审核 {{ system.run_count || 0 }} 轮 · 最近一轮 {{ formatDate(system.latest_review_at) }}
@@ -135,7 +135,7 @@ import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
 import SkeletonList from '../ui/SkeletonList.vue'
 import TaskMiniList from '../tasks/TaskMiniList.vue'
-import { formatDate, formatPercent, formatScore } from '../../lib/format'
+import { domainTypeCompact, domainTypeText, formatDate, formatPercent, formatScore } from '../../lib/format'
 
 const props = defineProps({
   systems: { type: Array, default: () => [] },

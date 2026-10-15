@@ -1,6 +1,6 @@
 # 前端接口调用指南
 
-更新时间：2026-10-14
+更新时间：2026-10-15
 
 本文给前端页面直接对接使用。完整字段定义、错误码和历史兼容说明见 [后端接口清单](backend-api-inventory.md)。下面 JSON/下载示例使用 TypeScript `fetch`，上传进度示例沿用项目已有 Axios，不需要新增依赖。
 
@@ -94,6 +94,8 @@ export async function apiBlob(path: string): Promise<Response> {
 
 成功响应也要检查业务状态。HTTP `200` 只表示接口请求成功，不代表审核通过；审核结论要读取 `run.status` 或 `review_status`。
 
+审核详情、原始报告、进度时间线、人工确认及文件处理共用独立重请求池，默认同时执行 2 个；详情/原始报告/进度查询允许最多 8 个等待者短暂等待 1 秒，超时或满额返回 `429 HEAVY_REQUEST_BUSY`。列表、任务轮询和同名查询不占此池。项目 Axios 封装只对 GET 的该错误按 `Retry-After` 自动重试一次，取消信号同时中止等待；本节 fetch 示例由调用方自行实现同等策略。POST/PUT 不自动重试。切换系统、轮次、筛选条件或离开页面时取消旧 GET，仍须校验响应对应当前选择，避免旧数据覆盖新页面；上传必须使用独立控制器，页面切换不取消上传。
+
 ## 2. 页面初始化与系统列表
 
 推荐页面进入时按以下顺序调用：
@@ -109,7 +111,9 @@ type System = {
   id: number;
   system_name: string;
   display_name: string;
-  domain: "BM" | "S" | "OS" | string;
+  domain: "B" | "M" | "S" | string;
+  review_domain: "B" | "M" | "S" | "S-OS" | string;
+  system_type: "应用系统" | "OS纳管";
   latest_run_id: number | null;
   latest_status: "passed" | "failed" | null;
   latest_score: number | null;
@@ -121,13 +125,31 @@ const systems = await apiJson<{ items: System[] }>("/systems");
 
 系统名称展示优先使用 `display_name`。它可能是用户修改后的别名；不要使用审核报告里的历史 `system_name` 覆盖系统列表名称。
 
+`domain` 是业务域，S-OS 的业务域为 S、类型为 OS纳管。选择器和切换判断使用 `review_domain`；B/M 材料相同，类别由用户指定。列表可用 `?domain=S` 同时查询 S 应用系统与 OS，或 `?review_domain=S-OS` 只取 OS纳管；`system_type=应用系统|OS纳管` 可与前两者组合。
+
 ## 3. 投递新材料、完整审核与复审
 
 ### 大文件异步上传（推荐）
 
 新前端使用四步流程：POST 创建上传会话、PUT 上传原始 ZIP 二进制、等待 `202` 中的审核任务、轮询任务状态。上传接口不是 `multipart/form-data`，请求体就是文件内容；服务端按约 1 MiB 分块写盘，不会把整个 ZIP 读入内存。请求出错或响应丢失时先 GET 上传会话：若已存在 `review_task_id`，GET 审核任务并恢复轮询；确认失败后再重新创建会话，不重复写入已结束的会话。
 
-`new_full` 提交 `domain`（BM/S/OS）、`contacts` 数组并令 `system_id/base_run_id` 为空；`existing_full` 提交 `system_id`、`domain` 和当前最新轮次 `base_run_id`；`recheck` 必须提交 `system_id` 和该系统最新轮次的 `base_run_id`，不允许跨域。基准创建、入队及任务保存时均检查，过期时刷新轮次后重新提交。已有系统选择不同域时必须上传完整新域材料并执行完整审核；任务响应中的 `requested_domain`、`previous_domain`、`domain_changed` 只表示冻结的请求和切换意图，直到审核报告成功保存后系统当前域才改变。材料域冲突在任务执行阶段返回 `REVIEW_DOMAIN_MISMATCH` 或 `REVIEW_DOMAIN_AMBIGUOUS`。
+`new_full` 提交 `system_name`、`domain`（B/M/S/S-OS）、`contacts` 数组并令 `system_id/base_run_id` 为空；`existing_full` 提交 `system_id`、`domain` 和当前最新轮次 `base_run_id`，不提交名称/负责人；`recheck` 必须提交 `system_id` 和最新 `base_run_id`，不能切换审核类别。基准创建、入队、执行及保存时均检查。类别切换需要完整新材料，报告保存后系统当前类别才改变。任务的 `requested_review_domain/previous_review_domain/review_domain_changed` 表示审核类别意图，`requested_domain/previous_domain/domain_changed` 表示业务域变化。S→S-OS 的后者为 false，类别 changed 为 true。材料冲突在任务执行阶段返回 `REVIEW_DOMAIN_MISMATCH` 或 `REVIEW_DOMAIN_AMBIGUOUS`。
+
+### 上传前名称与同名选择
+
+1. 在上传前输入系统名称（1～200 字），选择审核类别。可在输入停止 350 ms 后调用 `GET /api/systems/name-conflicts?system_name=...`，取消旧请求或丢弃过期响应。
+2. `items` 为空则按 `new_full`；若同名，展示候选 `display_name`（已改名时显示别名）、`system_name`、`domain/system_type/review_domain`、`latest_run_no`。用户选择某项后转成 `existing_full`，用该项 `id/latest_run_id`，负责人沿用该系统；不要默认选第一项或静默归并。
+3. 用户要新建时修改名称并重新查询；禁止同名独立创建。ZIP 目录识别名不再覆盖显式名称，两个不同登记名可以使用相同 ZIP。
+4. 创建/入队仍可能返回 `409 REVIEW_SYSTEM_NAME_CONFLICT`，候选在 `detail.context.candidates`，需重新让用户选择或改名；`409 REVIEW_SYSTEM_NAME_BUSY` 表示已有同名上传/任务占用，可等待、取消原上传或改名。预查不预留名称。
+5. 上传进行中冻结 `system_id/base_run_id/system_name/domain`，切换页面不能改变目标。恢复时保留 `requested_system_name` 和 `requested_review_domain`；已有系统轮次过期后重新查询该系统最新轮次。
+
+```ts
+const { items } = await apiJson<{ items: (System & { latest_run_no: number })[] }>(
+  `/systems/name-conflicts?system_name=${encodeURIComponent(name.trim())}`,
+);
+// UI 明确选择候选后：existing_full + candidate.id + candidate.latest_run_id。
+// 无候选：new_full + system_name + domain + contacts。
+```
 
 默认同时接收 2 个内容流，上传 ZIP 最大 200 MiB，审核排队最多 20 个。入队前仅检查 ZIP 格式与元数据：最多 5000 个条目、单条目声明解压大小最多 100 MiB、总声明解压大小最多 500 MiB，拒绝越界路径和加密条目；不进行全量解压或 CRC 校验，完整处理交给审核 worker。
 
@@ -139,6 +161,13 @@ type UploadSession = {
   received_bytes: number;
   progress: number;
   review_task_id: number | null;
+  requested_system_name: string | null;
+  requested_domain: "B" | "M" | "S" | null;
+  requested_review_domain: "B" | "M" | "S" | "S-OS" | null;
+  previous_domain: "B" | "M" | "S" | null;
+  previous_review_domain: "B" | "M" | "S" | "S-OS" | null;
+  domain_changed: boolean;
+  review_domain_changed: boolean;
   error_code: string | null;
   error_message: string | null;
 };
@@ -150,9 +179,11 @@ async function createReviewUpload(
     systemId?: number;
     baseRunId?: number;
     contacts?: object[];
+    systemName?: string;
+    reviewDomain?: "B" | "M" | "S" | "S-OS";
   },
 ) {
-  const { taskType, systemId = null, baseRunId = null, contacts = [] } = options;
+  const { taskType, systemId = null, baseRunId = null, contacts = [], systemName, reviewDomain } = options;
   return apiJson<{ upload: UploadSession }>("/review-uploads", {
     method: "POST",
     body: JSON.stringify({
@@ -162,6 +193,8 @@ async function createReviewUpload(
       file_name: file.name,
       file_size: file.size,
       contacts: taskType === "new_full" ? contacts : [],
+      system_name: taskType === "new_full" ? systemName : undefined,
+      domain: taskType === "recheck" ? undefined : reviewDomain,
     }),
   });
 }

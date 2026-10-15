@@ -20,6 +20,9 @@ from services.review_task_service import (
     _validate_task_identity,
 )
 from services.upload_expiry import expire_uploads
+from services.domain_catalog import ReviewDomainError, business_domain, normalize_review_domain, stored_review_domain
+from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
+from services.system_service import normalize_system_name
 
 logger = logging.getLogger(__name__)
 ACTIVE_UPLOAD_STATUSES = {"created", "uploading", "validating"}
@@ -49,6 +52,8 @@ def create_upload(
     file_size: int,
     contacts: list[dict] | None,
     domain: str | None = None,
+    review_domain: str | None = None,
+    system_name: str | None = None,
 ) -> ReviewUpload:
     if type(file_size) is not int or file_size <= 0:
         raise ReviewUploadError(400, "REVIEW_UPLOAD_SIZE_INVALID", "文件大小必须为正整数。")
@@ -59,32 +64,44 @@ def create_upload(
 
     if not isinstance(task_type, str) or any(value is not None and (type(value) is not int or value <= 0) for value in (system_id, base_run_id)):
         raise ReviewUploadError(400, "REVIEW_UPLOAD_IDENTITY_INVALID", "任务类型或系统、轮次编号格式不正确。")
-    if domain is not None:
-        if not isinstance(domain, str) or domain.strip().upper() not in {"BM", "S", "OS"}:
-            raise ReviewUploadError(400, "REVIEW_DOMAIN_INVALID", "审核域必须为 BM、S 或 OS。")
-        domain = domain.strip().upper()
-    if domain is not None and task_type == "existing_full" and base_run_id is None:
+    try:
+        selected_review = normalize_review_domain(review_domain if review_domain is not None else domain, allow_none=True)
+    except ReviewDomainError as exc:
+        raise ReviewUploadError(400, "REVIEW_DOMAIN_INVALID", str(exc)) from exc
+    selected_domain = business_domain(selected_review) if selected_review else None
+    try:
+        if system_name is not None:
+            if task_type != "new_full":
+                raise SystemIdentityError(400, "REVIEW_SYSTEM_NAME_INVALID", "已有系统请使用 system_id 指定身份，不允许通过上传修改名称。")
+            system_name = validate_system_name(system_name)
+    except SystemIdentityError as exc:
+        raise ReviewUploadError(exc.status_code, exc.code, str(exc), exc.context) from exc
+    if selected_review is not None and task_type == "existing_full" and base_run_id is None:
         raise ReviewUploadError(400, "REVIEW_BASE_RUN_REQUIRED", "已有系统完整审核需提供当前最新轮次编号。")
-    if task_type == "recheck" and domain is not None:
+    if task_type == "recheck" and selected_review is not None:
         with_domain = db.get(System, system_id)
-        if with_domain is not None and domain != with_domain.domain:
-            raise ReviewUploadError(409, "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL", "切换审核域需上传完整材料并执行重新完整审核。")
+        if with_domain is not None and selected_review != (with_domain.review_domain or normalize_review_domain(with_domain.domain)):
+            raise ReviewUploadError(409, "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL", "切换审核类别需上传完整材料并执行重新完整审核。")
     expire_uploads(db)
     db.execute(text("BEGIN IMMEDIATE"))
     try:
         _validate_upload_identity(db, task_type, system_id, base_run_id)
+        if system_name is not None:
+            ensure_new_name(db, system_name)
         system = db.get(System, system_id) if system_id is not None else None
         if task_type == "existing_full" and base_run_id is not None:
             if system is None or system.latest_run_id != base_run_id:
                 raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "系统最新轮次已变化，请刷新后重新提交。", {"base_run_id": base_run_id, "latest_run_id": system.latest_run_id if system else None})
         if task_type == "existing_full" and base_run_id is None and system is not None:
             base_run_id = system.latest_run_id
-        previous_domain = system.domain if system is not None else None
-        if domain is None and task_type != "new_full":
-            domain = previous_domain
-    except ReviewTaskError as exc:
+        previous_review = (system.review_domain or normalize_review_domain(system.domain)) if system is not None else None
+        previous_domain = business_domain(previous_review) if previous_review else None
+        if selected_review is None and task_type != "new_full":
+            selected_review = previous_review
+            selected_domain = previous_domain
+    except (ReviewTaskError, SystemIdentityError) as exc:
         db.rollback()
-        raise ReviewUploadError(exc.status_code, exc.code, exc.message, exc.context) from exc
+        raise ReviewUploadError(exc.status_code, exc.code, str(exc), exc.context) from exc
     except ReviewUploadError:
         db.rollback()
         raise
@@ -98,8 +115,12 @@ def create_upload(
         task_type=task_type,
         system_id=system_id,
         base_run_id=base_run_id,
-        requested_domain=domain,
+        requested_domain=selected_domain,
         previous_domain=previous_domain,
+        requested_review_domain=selected_review,
+        previous_review_domain=previous_review,
+        requested_system_name=system_name,
+        requested_normalized_name=normalize_system_name(system_name) if system_name else None,
         status="created",
         file_name=Path(file_name).name[:512],
         file_size=file_size,
@@ -273,6 +294,8 @@ def queue_review_task(db: Session, upload_id: str, source_file_path: str, actual
             raise ReviewUploadError(409, "REVIEW_UPLOAD_STATE_CONFLICT", "上传会话不能重复入队。", {"status": upload.status})
 
         _validate_upload_identity(db, upload.task_type, upload.system_id, upload.base_run_id, exclude_upload_id=upload.id)
+        if upload.requested_system_name:
+            ensure_new_name(db, upload.requested_system_name, exclude_upload_id=upload.id)
         task = ReviewTask(
             task_type=upload.task_type,
             status="queued",
@@ -280,6 +303,10 @@ def queue_review_task(db: Session, upload_id: str, source_file_path: str, actual
             base_run_id=upload.base_run_id,
             requested_domain=upload.requested_domain,
             previous_domain=upload.previous_domain,
+            requested_review_domain=upload.requested_review_domain,
+            previous_review_domain=upload.previous_review_domain,
+            requested_system_name=upload.requested_system_name,
+            requested_normalized_name=upload.requested_normalized_name,
             source_file_name=upload.file_name,
             source_file_path=source_file_path,
             source_file_size=actual_size,
@@ -298,9 +325,9 @@ def queue_review_task(db: Session, upload_id: str, source_file_path: str, actual
         db.commit()
         db.refresh(task)
         return task
-    except ReviewTaskError as exc:
+    except (ReviewTaskError, SystemIdentityError) as exc:
         db.rollback()
-        raise ReviewUploadError(exc.status_code, exc.code, exc.message, exc.context) from exc
+        raise ReviewUploadError(exc.status_code, exc.code, str(exc), exc.context) from exc
     except Exception:
         db.rollback()
         raise
@@ -308,15 +335,25 @@ def queue_review_task(db: Session, upload_id: str, source_file_path: str, actual
 
 def upload_to_dict(upload: ReviewUpload) -> dict:
     progress = round(upload.received_bytes * 100 / upload.file_size, 2) if upload.file_size else 0
+    requested_review = stored_review_domain(upload.requested_review_domain, upload.requested_domain) if upload.requested_review_domain or upload.requested_domain else None
+    previous_review = stored_review_domain(upload.previous_review_domain, upload.previous_domain) if upload.previous_review_domain or upload.previous_domain else None
+    requested_domain = business_domain(requested_review) if requested_review else None
+    previous_domain = business_domain(previous_review) if previous_review else None
     return {
         "id": upload.id,
         "status": upload.status,
         "task_type": upload.task_type,
         "system_id": upload.system_id,
+        "requested_system_name": upload.requested_system_name,
         "base_run_id": upload.base_run_id,
-        "requested_domain": upload.requested_domain,
-        "previous_domain": upload.previous_domain,
-        "domain_changed": bool(upload.previous_domain and upload.requested_domain and upload.previous_domain != upload.requested_domain),
+        "requested_domain": requested_domain,
+        "previous_domain": previous_domain,
+        "requested_review_domain": requested_review,
+        "previous_review_domain": previous_review,
+        "requested_system_type": "OS纳管" if requested_review == "S-OS" else "应用系统" if requested_review else None,
+        "previous_system_type": "OS纳管" if previous_review == "S-OS" else "应用系统" if previous_review else None,
+        "domain_changed": bool(previous_domain and requested_domain and previous_domain != requested_domain),
+        "review_domain_changed": bool(previous_review and requested_review and previous_review != requested_review),
         "file_name": upload.file_name,
         "file_size": upload.file_size,
         "received_bytes": upload.received_bytes,

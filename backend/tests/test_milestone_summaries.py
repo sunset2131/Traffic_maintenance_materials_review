@@ -322,10 +322,18 @@ class MilestoneSummaryTest(unittest.TestCase):
                     summary_status="pending",
                 )
             )
+        result = json.loads(result.body)
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["current"]["review_run_id"], run_id)
         self.assertEqual(result["current"]["failed_items"][0]["item_name"], "接口清单")
         self.assertIsNone(result["current"]["summary_text"])
+
+    def test_timeline_returns_warning_array_even_when_no_report_available(self):
+        self._run(report={"check_results": [{"item_name": "资产配置管理", "pass": True, "review_status": "warning", "optional_missing_fields": ["环境"]}]})
+        with self.Session() as db:
+            result = list_milestones(db, system_id=self.system_id)
+            self.assertEqual(result["items"][0]["warning_items"][0]["item_name"], "资产配置管理")
+            self.assertEqual(result["current"]["warning_items"][0]["optional_missing_fields"], ["环境"])
 
     def test_milestone_facts_categorize_failed_items_without_needs_review(self):
         run_id = self._run(

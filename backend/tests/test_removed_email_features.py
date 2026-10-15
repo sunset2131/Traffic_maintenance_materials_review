@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -51,7 +52,8 @@ class RemovedEmailFeaturesTests(unittest.TestCase):
             "force_pass_system",
             return_value={"run": {"id": 42}, "message": "temporary"},
         ):
-            result = asyncio.run(main.force_pass_system_review(1, request))
+            response = asyncio.run(main.force_pass_system_review(1, request))
+            result = json.loads(response.body)
         self.assertNotIn("notification", result)
         self.assertEqual(result["message"], "已人工确认通过。")
 

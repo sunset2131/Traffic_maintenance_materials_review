@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from config import DATABASE_PATH, UPLOAD_DIR
 from db.init_db import init_db
@@ -21,9 +22,15 @@ from services.workbook_extraction_service import (
     TEMPLATES,
     _failed,
     extract_workbooks,
+    prior_runs_in_review_domain,
     stage_inherited_extractions,
     stage_run_extractions,
 )
+from services.domain_catalog import rule_family, stored_review_domain
+
+
+def _review_domain(run: ReviewRun) -> str:
+    return stored_review_domain(run.review_domain, run.domain)
 
 logger = logging.getLogger("workbook_backfill")
 
@@ -39,19 +46,12 @@ def _archive_for_task(task: ReviewTask) -> Path | None:
 
 
 def _latest_same_domain_run_id(db, run: ReviewRun) -> int | None:
-    previous = db.execute(select(ReviewRun).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
-    if previous is None or previous.domain != run.domain:
-        return None
-    boundary = db.execute(select(ReviewRun.run_no).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no, ReviewRun.domain != run.domain).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none() or 0
-    return db.execute(select(ReviewRun.id).where(ReviewRun.system_id == run.system_id, ReviewRun.domain == run.domain, ReviewRun.run_no > boundary, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+    prior_runs = prior_runs_in_review_domain(db, run)
+    return prior_runs[0].id if prior_runs else None
 
 
 def _same_domain_interval_contains(db, run: ReviewRun, source_run_id: int) -> bool:
-    source = db.get(ReviewRun, source_run_id)
-    if source is None or source.system_id != run.system_id or source.domain != run.domain or source.run_no >= run.run_no:
-        return False
-    boundary = db.execute(select(ReviewRun.run_no).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no, ReviewRun.domain != run.domain).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none() or 0
-    return source.run_no > boundary
+    return any(prior.id == source_run_id for prior in prior_runs_in_review_domain(db, run))
 
 
 def _backup_database() -> Path | None:
@@ -79,7 +79,7 @@ def backfill(apply: bool) -> dict:
     init_db()
     prepared = []
     with SessionLocal() as db:
-        runs = db.execute(select(ReviewRun).order_by(ReviewRun.system_id, ReviewRun.run_no, ReviewRun.id)).scalars().all()
+        runs = db.execute(select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).order_by(ReviewRun.system_id, ReviewRun.run_no, ReviewRun.id)).scalars().all()
         for run in runs:
             existing = db.execute(select(WorkbookExtraction.id).where(WorkbookExtraction.review_run_id == run.id).limit(1)).scalar_one_or_none()
             if existing is not None:
@@ -101,15 +101,15 @@ def backfill(apply: bool) -> dict:
             task = db.execute(select(ReviewTask).where(ReviewTask.review_run_id == run.id)).scalar_one_or_none()
             archive = _archive_for_task(task) if task is not None else None
             if archive is None:
-                parsed = {kind: _failed("SOURCE_ARCHIVE_MISSING", "未找到该轮审核保存的原始 ZIP，无法回填。", source_file=None) for kind in TEMPLATES.get(str(run.domain or "").upper(), {"interfaces": None, "assets": None})}
+                parsed = {kind: _failed("SOURCE_ARCHIVE_MISSING", "未找到该轮审核保存的原始 ZIP，无法回填。", source_file=None) for kind in TEMPLATES.get(rule_family(_review_domain(run)), {"interfaces": None, "assets": None})}
                 prepared.append({"run_id": run.id, "action": "archive_missing", "parsed": parsed})
                 continue
             try:
-                parsed = extract_workbooks(archive.read_bytes(), run.domain)
+                parsed = extract_workbooks(archive.read_bytes(), _review_domain(run))
                 prepared.append({"run_id": run.id, "action": "parsed", "parsed": parsed})
             except Exception as exc:
                 logger.error("历史清单读取失败: run_id=%s error_type=%s", run.id, type(exc).__name__)
-                parsed = {kind: _failed("BACKFILL_READ_FAILED", "原始 ZIP 读取失败，无法回填。") for kind in TEMPLATES.get(str(run.domain or "").upper(), {"interfaces": None, "assets": None})}
+                parsed = {kind: _failed("BACKFILL_READ_FAILED", "原始 ZIP 读取失败，无法回填。") for kind in TEMPLATES.get(rule_family(_review_domain(run)), {"interfaces": None, "assets": None})}
                 prepared.append({"run_id": run.id, "action": "archive_error", "parsed": parsed})
 
     backup = _backup_database() if apply else None
@@ -129,7 +129,7 @@ def backfill(apply: bool) -> dict:
                         if source_run_id is not None:
                             stage_inherited_extractions(db, source_run_id, run)
                         else:
-                            missing = {kind: {"status": "missing"} for kind in TEMPLATES.get(str(run.domain or "").upper(), {"interfaces": None, "assets": None})}
+                            missing = {kind: {"status": "missing"} for kind in TEMPLATES.get(rule_family(_review_domain(run)), {"interfaces": None, "assets": None})}
                             stage_run_extractions(db, run, missing)
                     elif "parsed" in entry:
                         previous_run_id = _latest_same_domain_run_id(db, run)

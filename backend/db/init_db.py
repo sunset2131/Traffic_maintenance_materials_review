@@ -11,6 +11,8 @@ from config import DATA_DIR, DATABASE_PATH
 from .models import Base
 from .session import engine
 from . import handover_models  # noqa: F401 - register handover tables in metadata
+from services.domain_catalog import business_domain, canonical_review_domain
+from services.system_service import normalize_system_name
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +25,11 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _migrate_review_progress()
     _migrate_review_domains()
+    _migrate_upload_names()
     _migrate_milestone_requested_version()
     _migrate_workbook_extractions()
     _migrate_system_alias()
+    _migrate_system_identity_names()
     _migrate_continuous_handover_email()
     # create_all skips every index when a prior interrupted migration already
     # created the table. Create declared indexes independently for recovery.
@@ -59,11 +63,50 @@ def _migrate_review_domains() -> None:
     if not str(engine.url).startswith("sqlite"):
         return
     with engine.begin() as connection:
+        for table in ("systems", "review_runs"):
+            columns = {column["name"] for column in inspect(connection).get_columns(table)}
+            if "review_domain" not in columns:
+                connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "review_domain" VARCHAR(8)')
         for table in ("review_uploads", "review_tasks"):
             columns = {column["name"] for column in inspect(connection).get_columns(table)}
-            for name in ("requested_domain", "previous_domain"):
+            for name in ("requested_domain", "previous_domain", "requested_review_domain", "previous_review_domain"):
                 if name not in columns:
                     connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" VARCHAR(8)')
+        for table in ("systems", "review_runs"):
+            rows = connection.exec_driver_sql(f'SELECT id, domain, review_domain FROM "{table}"').all()
+            for row_id, current_domain, review_domain in rows:
+                category = canonical_review_domain(review_domain or current_domain)
+                if (current_domain, review_domain) == (business_domain(category), category):
+                    continue
+                connection.exec_driver_sql(
+                    f'UPDATE "{table}" SET domain = ?, review_domain = ? WHERE id = ?',
+                    (business_domain(category), category, row_id),
+                )
+        for table in ("review_uploads", "review_tasks"):
+            rows = connection.exec_driver_sql(
+                f'SELECT id, requested_domain, previous_domain, requested_review_domain, previous_review_domain FROM "{table}"'
+            ).all()
+            for row_id, requested, previous, requested_review, previous_review in rows:
+                target = canonical_review_domain(requested_review or requested) if requested_review or requested else None
+                source = canonical_review_domain(previous_review or previous) if previous_review or previous else None
+                values = (business_domain(target) if target else None, business_domain(source) if source else None, target, source)
+                if (requested, previous, requested_review, previous_review) == values:
+                    continue
+                connection.exec_driver_sql(
+                    f'UPDATE "{table}" SET requested_domain = ?, previous_domain = ?, requested_review_domain = ?, previous_review_domain = ? WHERE id = ?',
+                    (*values, row_id),
+                )
+
+
+def _migrate_upload_names() -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as connection:
+        for table in ("review_uploads", "review_tasks"):
+            columns = {column["name"] for column in inspect(connection).get_columns(table)}
+            for name in ("requested_system_name", "requested_normalized_name"):
+                if name not in columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" VARCHAR(255)')
 
 
 def _migrate_milestone_requested_version() -> None:
@@ -97,6 +140,20 @@ def _migrate_system_alias() -> None:
         return
     with engine.begin() as connection:
         connection.execute(text("ALTER TABLE systems ADD COLUMN system_alias VARCHAR(255)"))
+
+
+def _migrate_system_identity_names() -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as connection:
+        columns = {column["name"] for column in inspect(connection).get_columns("systems")}
+        if "normalized_alias" not in columns:
+            connection.exec_driver_sql("ALTER TABLE systems ADD COLUMN normalized_alias VARCHAR(255)")
+        rows = connection.exec_driver_sql("SELECT id, system_name, normalized_name, system_alias, normalized_alias FROM systems").all()
+        for row_id, name, normalized_name, alias, normalized_alias in rows:
+            values = (normalize_system_name(name), normalize_system_name(alias) if alias else None)
+            if (normalized_name, normalized_alias) != values:
+                connection.exec_driver_sql("UPDATE systems SET normalized_name = ?, normalized_alias = ? WHERE id = ?", (*values, row_id))
 
 
 def _migrate_workbook_extractions() -> None:

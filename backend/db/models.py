@@ -3,8 +3,10 @@ SQLAlchemy ORM models for audit history.
 """
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from services.system_service import normalize_system_name
 
 
 class Base(DeclarativeBase):
@@ -22,8 +24,10 @@ class System(Base):
     system_key: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     system_name: Mapped[str] = mapped_column(String(255), nullable=False)
     system_alias: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    normalized_alias: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     normalized_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     domain: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    review_domain: Mapped[str | None] = mapped_column(String(8), nullable=True, index=True)
     latest_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latest_status: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     latest_score: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -54,6 +58,11 @@ class System(Base):
     )
 
 
+@event.listens_for(System.system_alias, "set")
+def _normalize_alias(target, value, _oldvalue, _initiator):
+    target.normalized_alias = normalize_system_name(value) if value else None
+
+
 class ReviewRun(Base):
     __tablename__ = "review_runs"
     __table_args__ = (Index("ix_review_runs_system_created_id", "system_id", "created_at", "id"),)
@@ -67,6 +76,7 @@ class ReviewRun(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     result_message: Mapped[str] = mapped_column(String(255), nullable=False)
     domain: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    review_domain: Mapped[str | None] = mapped_column(String(8), nullable=True, index=True)
     system_name: Mapped[str] = mapped_column(String(255), nullable=False)
     total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     passed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -119,6 +129,10 @@ class ReviewTask(Base):
     base_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id"), nullable=True)
     requested_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
     previous_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    requested_review_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    previous_review_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    requested_system_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    requested_normalized_name: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     review_run_id: Mapped[int | None] = mapped_column(
         ForeignKey("review_runs.id"),
         nullable=True,
@@ -165,6 +179,10 @@ class ReviewUpload(Base):
     base_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id"), nullable=True)
     requested_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
     previous_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    requested_review_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    previous_review_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    requested_system_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    requested_normalized_name: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="created", index=True)
     file_name: Mapped[str] = mapped_column(String(512), nullable=False)
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)

@@ -54,6 +54,17 @@ class ForcePassServiceTest(unittest.TestCase):
                 force_pass_system(db, system_id)
             self.assertEqual(ctx.exception.status_code, 400)
 
+    def test_force_pass_returns_canonical_os_category_for_legacy_report(self):
+        with self.Session() as db:
+            system_id = self._system_with_failed_run(db)
+            base_run = db.get(ReviewRun, db.get(System, system_id).latest_run_id)
+            base_run.domain = "S"
+            base_run.review_domain = "S-OS"
+            db.commit()
+            result = force_pass_system(db, system_id)
+            for payload in (result["system"], result["run"], result["report"]):
+                self.assertEqual((payload["domain"], payload["review_domain"], payload["system_type"]), ("S", "S-OS", "OS纳管"))
+
     def test_force_pass_rejected_when_review_task_active(self):
         with self.Session() as db:
             system_id = self._system_with_failed_run(db)

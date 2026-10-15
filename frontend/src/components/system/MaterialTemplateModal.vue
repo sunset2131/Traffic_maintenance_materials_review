@@ -4,7 +4,7 @@
     width="md"
     layer-class="z-[92]"
     title="下载纳管材料模板"
-    subtitle="模板由服务器实际文件提供，按审核域选择对应模板。"
+    subtitle="模板由服务器实际文件提供，按审核类别选择对应模板。"
     @update:model-value="close"
   >
     <p v-if="loading" class="flex items-center gap-2 px-1 py-6 text-xs text-slate-500">

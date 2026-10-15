@@ -122,7 +122,8 @@ class ReviewUploadTest(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         upload = response.json()["upload"]
         self.assertEqual(upload["requested_domain"], "S")
-        self.assertEqual(upload["previous_domain"], "BM")
+        self.assertEqual(upload["previous_domain"], "B")
+        self.assertEqual(upload["previous_review_domain"], "B")
         self.assertTrue(upload["domain_changed"])
         self.assertEqual(upload["base_run_id"], run_id)
         with self.Session() as db:
@@ -130,7 +131,80 @@ class ReviewUploadTest(unittest.TestCase):
             db.commit()
             task = upload_service.queue_review_task(db, upload["id"], "review-tasks/switch.zip", 20)
             self.assertEqual(task.requested_domain, "S")
-            self.assertEqual(task.previous_domain, "BM")
+            self.assertEqual(task.previous_domain, "B")
+
+    def test_explicit_name_is_reserved_until_cancelled_and_frozen_on_task(self):
+        payload = {**self._session_payload(20), "system_name": " 新 系统 ", "domain": "M"}
+        first = self.client.post("/api/review-uploads", json=payload)
+        self.assertEqual(first.status_code, 201, first.text)
+        upload = first.json()["upload"]
+        self.assertEqual(upload["requested_system_name"], "新 系统")
+        self.assertEqual(upload["requested_review_domain"], "M")
+        busy = self.client.post("/api/review-uploads", json={**payload, "system_name": "新系统"})
+        self.assertEqual(busy.status_code, 409)
+        self.assertEqual(busy.json()["detail"]["code"], "REVIEW_SYSTEM_NAME_BUSY")
+        self.client.delete(f"/api/review-uploads/{upload['id']}")
+        second = self.client.post("/api/review-uploads", json=payload).json()["upload"]
+        with self.Session() as db:
+            db.get(ReviewUpload, second["id"]).status = "validating"
+            db.commit()
+            task = upload_service.queue_review_task(db, second["id"], "review-tasks/test.zip", 20)
+            self.assertEqual(task.requested_system_name, "新 系统")
+        busy = self.client.post("/api/review-uploads", json=payload)
+        self.assertEqual(busy.json()["detail"]["code"], "REVIEW_SYSTEM_NAME_BUSY")
+
+    def test_name_lookup_shows_current_alias_and_requires_explicit_existing_target(self):
+        system = System(system_key="original_BM", system_name="原系统", system_alias="改名系统", normalized_name="原系统", domain="BM")
+        run = self._add_system_run(system, 1)
+        with self.Session() as db:
+            db.get(System, system.id).latest_run_id = run.id
+            db.commit()
+        for name in ("原 系统", "改名系统"):
+            response = self.client.get("/api/systems/name-conflicts", params={"system_name": name})
+            self.assertEqual(response.status_code, 200)
+            candidate = response.json()["items"][0]
+            self.assertEqual(candidate["display_name"], "改名系统")
+            self.assertEqual(candidate["domain"], "B")
+            rejected = self.client.post("/api/review-uploads", json={**self._session_payload(20), "system_name": name, "domain": "S"})
+            self.assertEqual(rejected.status_code, 409)
+            self.assertEqual(rejected.json()["detail"]["context"]["candidates"][0]["id"], system.id)
+        with self.Session() as db:
+            run_id = db.get(System, system.id).latest_run_id
+        accepted = self.client.post("/api/review-uploads", json={"task_type": "existing_full", "system_id": system.id, "base_run_id": run_id, "domain": "S-OS", "file_name": "full.zip", "file_size": 20})
+        self.assertEqual(accepted.status_code, 201, accepted.text)
+
+    def test_queue_rechecks_name_conflict_after_session_creation(self):
+        payload = {**self._session_payload(20), "system_name": "并发系统", "domain": "B"}
+        upload_id = self.client.post("/api/review-uploads", json=payload).json()["upload"]["id"]
+        with self.Session() as db:
+            db.add(System(system_key="concurrent", system_name="并发系统", normalized_name="并发系统", domain="S"))
+            db.get(ReviewUpload, upload_id).status = "validating"
+            db.commit()
+            with self.assertRaises(upload_service.ReviewUploadError) as raised:
+                upload_service.queue_review_task(db, upload_id, "test.zip", 20)
+            self.assertEqual(raised.exception.code, "REVIEW_SYSTEM_NAME_CONFLICT")
+            self.assertEqual(db.query(ReviewTask).count(), 0)
+
+    def test_simultaneous_new_name_reservation_only_accepts_one(self):
+        payload = {**self._session_payload(20), "system_name": "并发预约", "domain": "B"}
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            statuses = list(executor.map(lambda _: self.client.post("/api/review-uploads", json=payload).status_code, range(2)))
+        self.assertEqual(sorted(statuses), [201, 409])
+
+    def test_invalid_explicit_name_and_recheck_category_switch_are_rejected(self):
+        for name in ("", " ", 42, "bad\nname", "a" * 201):
+            rejected = self.client.post("/api/review-uploads", json={**self._session_payload(20), "system_name": name})
+            self.assertEqual(rejected.status_code, 400)
+        system = System(system_key="os", system_name="OS", normalized_name="OS", domain="S", review_domain="S-OS")
+        run = self._add_system_run(system, 1)
+        with self.Session() as db:
+            db.get(System, system.id).latest_run_id = run.id
+            db.commit()
+        with self.Session() as db:
+            run_id = db.get(System, system.id).latest_run_id
+        rejected = self.client.post("/api/review-uploads", json={"task_type": "recheck", "system_id": system.id, "base_run_id": run_id, "domain": "S", "file_name": "recheck.zip", "file_size": 20})
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(rejected.json()["detail"]["code"], "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL")
 
     def test_explicit_existing_full_requires_baseline_and_valid_domain(self):
         with self.Session() as db:

@@ -3,13 +3,46 @@
 const REVIEW_TYPES = { full: '完整审核', recheck: '复审', force_pass: '人工确认通过' }
 const TASK_TYPES = { new_full: '新系统完整审核', existing_full: '重新完整审核', recheck: '复审未通过项' }
 
-// 审核域：不同域的检查项、模板目录与清单路径完全不同，投递时必须显式选择。
-// hint 给出各域独有的清单路径，用户对照材料即可判断该选哪个域（选错会被判定为材料类型不匹配）。
+// 投递时的四选一：B/M/S 是应用系统，S-OS 是 S 域下的 OS 纳管。
+// 「名称」是选项标题，「归属」给出业务域与类型，「hint」给该类别独有的清单路径，
+// 用户对照材料即可判断该选哪个（选错会被判定为材料类型不匹配）。
 export const DOMAIN_OPTIONS = [
-  { value: 'BM', label: 'BM 域', hint: '含 8.资产配置管理/8.1 系统资产表.xlsx（BM 模板独有路径）。' },
-  { value: 'S', label: 'S 域', hint: '含 5.资产配置管理/5.1 系统资产表.xlsx 或 2.系统故障处理服务/2.4 与其他系统的接口列表.xlsx（S 模板独有路径）。' },
-  { value: 'OS', label: 'OS 域', hint: '含 1.交维设备清单/1.1 交维设备清单.xlsx 或 11.后台账号/11.1 主机账号清单.xlsx（OS 模板独有路径）。' },
+  { value: 'B', label: 'B 域', affiliation: '应用系统 · BM 模板', hint: '材料含 8.资产配置管理/8.1 系统资产表.xlsx。' },
+  { value: 'M', label: 'M 域', affiliation: '应用系统 · BM 模板', hint: '与 B 域共用同一套 BM 模板，材料结构相同，按实际业务域选择。' },
+  { value: 'S', label: 'S 域', affiliation: '应用系统 · S 模板', hint: '材料含 5.资产配置管理/5.1 系统资产表.xlsx 或 2.系统故障处理服务/2.4 与其他系统的接口列表.xlsx。' },
+  { value: 'S-OS', label: 'S 域 · OS纳管', affiliation: 'OS 纳管 · OS 模板', hint: '材料含 1.交维设备清单/1.1 交维设备清单.xlsx 或 11.后台账号/11.1 主机账号清单.xlsx。' },
 ]
+
+export function reviewDomainOf(value) {
+  const normalized = String(value || '').trim().toUpperCase()
+  return ({ BM: 'B', OS: 'S-OS' })[normalized] || normalized
+}
+
+// 审核类别全称：S-OS 与 S 的业务域相同，只有带上类型才能区分。
+export function reviewDomainLabel(value) {
+  const domain = reviewDomainOf(value)
+  return ({ B: 'B 域', M: 'M 域', S: 'S 域', 'S-OS': 'S 域 · OS纳管' })[domain] || (domain ? `${domain} 域` : '—')
+}
+
+// 与后端字面量保持一致（应用系统 / OS纳管），筛选比较直接用它。
+export function systemTypeLabel(system) {
+  if (system?.system_type) return system.system_type
+  return reviewDomainOf(system?.review_domain || system?.domain) === 'S-OS' ? 'OS纳管' : '应用系统'
+}
+
+// 系统 / 轮次的归属展示：业务域 + 纳管类型。
+export function domainTypeText(system) {
+  const domain = reviewDomainOf(system?.domain || system?.requested_domain)
+  return `${domain ? `${domain} 域` : '—'} · ${systemTypeLabel(system)}`
+}
+
+// 紧凑位置（轮次卡片、任务行）只强调例外类型，避免每行重复默认的「应用系统」。
+export function domainTypeCompact(system) {
+  const domain = reviewDomainOf(system?.domain || system?.requested_domain)
+  const label = domain ? `${domain} 域` : '—'
+  const type = systemTypeLabel(system)
+  return type === '应用系统' ? label : `${label} · ${type}`
+}
 
 const STATUSES = {
   passed: { text: '通过', tone: 'ok' },
@@ -102,13 +135,21 @@ export function taskTypeText(value) {
   return TASK_TYPES[value] || '审核任务'
 }
 
-// 任务上冻结的目标域只是提交时的意图：只有报告保存成功，系统当前域才会改变。
+export function taskTargetText(task) {
+  if (task?.task_type === 'new_full') return '新系统纳管文件审核'
+  return task?.system_display_name || task?.system_name || task?.requested_system_name || '已登记系统审核'
+}
+
+// 任务上冻结的目标类别只是提交时的意图：只有报告保存成功，系统当前类别才会改变。
+// 切换时给出「来源 → 目标」，否则只给目标类别。
 export function taskDomainText(task) {
-  if (!task?.requested_domain) return ''
-  if (task.domain_changed && task.previous_domain) {
-    return `目标 ${task.previous_domain} → ${task.requested_domain} 域切换`
+  const requested = task?.requested_review_domain || task?.requested_domain
+  const previous = task?.previous_review_domain || task?.previous_domain
+  if (!requested) return ''
+  if (task.review_domain_changed && previous) {
+    return `${reviewDomainLabel(previous)} → ${reviewDomainLabel(requested)}`
   }
-  return `${task.requested_domain} 域`
+  return reviewDomainLabel(requested)
 }
 
 export function statusMeta(status) {

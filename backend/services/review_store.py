@@ -14,7 +14,7 @@ from db.models import ReviewItem, ReviewRun, System
 
 from .material_privacy import redact_material_payload, redact_material_report
 from .milestone_summary_service import ensure_milestone_summary
-from .workbook_extraction_service import stage_inherited_extractions
+from .workbook_extraction_service import stage_inherited_extractions, stage_run_extractions
 
 from .system_service import (
     build_anonymous_system_name,
@@ -23,6 +23,8 @@ from .system_service import (
     normalize_system_alias,
     normalize_system_name,
 )
+from .domain_catalog import category_fields, normalize_domain_filter, normalize_review_domain, normalize_type_filter, stored_review_domain
+from .system_identity import SystemIdentityError, name_conflicts
 
 
 PASS_MESSAGE = "交维材料审核通过"
@@ -50,6 +52,7 @@ def _json_with_evidence(item: dict, current: bool) -> tuple[str | None, ...]:
 def prepare_review_report(report: dict, current_item_names: set[str] | None = None) -> PreparedReviewReport:
     """Copy, redact and encode a report, leaving numeric evidence IDs unbound."""
     safe_report = _report_for_storage(report)
+    safe_report.update(category_fields(stored_review_domain(report.get("review_domain"), report.get("domain"))))
     parts = ["{"]
     item_values = []
     item_parts = []
@@ -127,12 +130,15 @@ def stage_full_review(
     report = prepared.report
     system_name = prepared.identity_name
     domain = str(report.get("domain") or "未知")
+    review_domain = stored_review_domain(report.get("review_domain"), domain)
+    domain = category_fields(review_domain)["domain"]
     system = _get_or_create_system(
         db=db,
-        system_key=build_system_key(system_name, domain),
+        system_key=build_system_key(system_name, review_domain),
         system_name=system_name,
         normalized_name=normalize_system_name(system_name),
         domain=domain,
+        review_domain=review_domain,
     )
     run = _stage_full_review_to_system(
         db=db,
@@ -187,6 +193,9 @@ def stage_full_review_for_system(
     system = db.get(System, system_id)
     if system is None:
         return None
+    if prepared is None:
+        report = {**report, "system_name": system.system_name}
+        prepared = prepare_review_report(report)
     run = _stage_full_review_to_system(
         db=db,
         system=system,
@@ -271,7 +280,8 @@ def stage_recheck_review(
         source_file_size=source_file_size,
         status=status,
         result_message=result_message,
-        domain=str(merged_report.get("domain") or system.domain),
+        domain=category_fields(stored_review_domain(merged_report.get("review_domain"), merged_report.get("domain") or system.domain))["domain"],
+        review_domain=stored_review_domain(merged_report.get("review_domain"), merged_report.get("domain") or system.domain),
         system_name=str(merged_report.get("system_name") or system.system_name),
         total=_to_int(summary.get("total")),
         passed=_to_int(summary.get("passed")),
@@ -296,6 +306,7 @@ def stage_recheck_review(
 
     system.system_name = run.system_name
     system.domain = run.domain
+    system.review_domain = run.review_domain
     system.latest_run_id = run.id
     system.latest_status = status
     system.latest_score = _to_optional_float(summary.get("average_score"))
@@ -310,6 +321,9 @@ def save_force_pass_review(
     base_run: ReviewRun,
     merged_report: dict,
     raw_report: dict,
+    prepared: PreparedReviewReport | None = None,
+    prepared_raw_json: str | None = None,
+    prepared_extractions: list | None = None,
 ) -> tuple[System, ReviewRun]:
     """Persist a passed override run copied from the latest review, then commit."""
     try:
@@ -319,6 +333,9 @@ def save_force_pass_review(
             base_run=base_run,
             merged_report=merged_report,
             raw_report=raw_report,
+            prepared=prepared,
+            prepared_raw_json=prepared_raw_json,
+            prepared_extractions=prepared_extractions,
         )
         db.commit()
         db.refresh(system)
@@ -336,9 +353,14 @@ def _stage_force_pass_review(
     base_run: ReviewRun,
     merged_report: dict,
     raw_report: dict,
+    prepared: PreparedReviewReport | None = None,
+    prepared_raw_json: str | None = None,
+    prepared_extractions: list | None = None,
 ) -> ReviewRun:
-    merged_report = _report_for_storage(merged_report)
-    raw_report = _report_for_storage(raw_report)
+    prepared = prepared or prepare_review_report(merged_report, set())
+    merged_report = prepared.report
+    if prepared_raw_json is None:
+        prepared_raw_json = _json_dumps(_report_for_storage(raw_report))
     summary = merged_report.get("summary") or {}
     run_no = _next_run_no(db, system.id)
     run = ReviewRun(
@@ -349,7 +371,8 @@ def _stage_force_pass_review(
         source_file_size=base_run.source_file_size,
         status="passed",
         result_message=FORCE_PASS_MESSAGE,
-        domain=str(merged_report.get("domain") or system.domain),
+        domain=category_fields(stored_review_domain(base_run.review_domain, base_run.domain))["domain"],
+        review_domain=stored_review_domain(base_run.review_domain, base_run.domain),
         system_name=str(merged_report.get("system_name") or system.system_name),
         total=_to_int(summary.get("total")),
         passed=_to_int(summary.get("passed")),
@@ -360,19 +383,24 @@ def _stage_force_pass_review(
         max_score=_to_optional_float(summary.get("max_score")),
         coverage_rate=_to_optional_float(summary.get("coverage_rate")),
         target_item_names_json=None,
-        merged_report_json=_json_dumps(merged_report),
-        summary_cache_json=_json_dumps(merged_report.get("summary") or {}),
-        raw_report_json=_json_dumps(raw_report),
+        merged_report_json="{}",
+        summary_cache_json=prepared.summary_json,
+        raw_report_json=prepared_raw_json,
     )
     db.add(run)
     db.flush()
+    run.merged_report_json = _bind_report_json(prepared.json_parts, run.id)
     ensure_milestone_summary(db, run, notification_requested=True)
-    stage_inherited_extractions(db, base_run.id, run)
+    if prepared_extractions is None:
+        stage_inherited_extractions(db, base_run.id, run)
+    else:
+        stage_run_extractions(db, run, prepared=prepared_extractions)
 
-    for item in merged_report.get("check_results") or []:
-        db.add(_build_review_item(run=run, system=system, item=item))
+    _stage_prepared_items(db, run, system, prepared)
 
     system.latest_run_id = run.id
+    system.domain = run.domain
+    system.review_domain = run.review_domain
     system.latest_status = "passed"
     system.latest_score = _to_optional_float(summary.get("average_score"))
     system.latest_review_at = run.created_at or datetime.utcnow()
@@ -388,7 +416,7 @@ def system_to_dict(system: System) -> dict:
         "system_alias": system.system_alias,
         "display_name": display_name,
         "normalized_name": system.normalized_name,
-        "domain": system.domain,
+        **category_fields(stored_review_domain(system.review_domain, system.domain)),
         "latest_run_id": system.latest_run_id,
         "latest_status": system.latest_status,
         "latest_score": system.latest_score,
@@ -431,9 +459,12 @@ def run_to_dict(run: ReviewRun) -> dict:
         "source_file_size": run.source_file_size,
         "status": run.status,
         "result_message": run.result_message,
-        "domain": run.domain,
+        **category_fields(stored_review_domain(run.review_domain, run.domain)),
         "previous_domain": None,
+        "previous_review_domain": None,
+        "previous_system_type": None,
         "domain_changed": False,
+        "review_domain_changed": False,
         "system_name": run.system_name,
         "total": run.total,
         "passed": run.passed,
@@ -450,7 +481,13 @@ def run_to_dict(run: ReviewRun) -> dict:
     }
 
 
-def list_systems(db: Session) -> dict:
+def list_systems(db: Session, *, domain: str | None = None, review_domain: str | None = None, system_type: str | None = None) -> dict:
+    try:
+        domain_filter = normalize_domain_filter(domain)
+        review_filter = normalize_review_domain(review_domain, allow_none=True)
+        type_filter = normalize_type_filter(system_type)
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
     run_counts = dict(
         db.execute(
             select(ReviewRun.system_id, func.count(ReviewRun.id))
@@ -464,6 +501,14 @@ def list_systems(db: Session) -> dict:
 
     items = []
     for system in systems:
+        category = stored_review_domain(system.review_domain, system.domain)
+        fields = category_fields(category)
+        if domain_filter and fields["domain"] != domain_filter:
+            continue
+        if review_filter and category != review_filter:
+            continue
+        if type_filter and fields["system_type"] != type_filter:
+            continue
         row = system_to_dict(system)
         row["run_count"] = int(run_counts.get(system.id, 0))
         items.append(row)
@@ -487,8 +532,11 @@ def get_system_runs(db: Session, system_id: int) -> dict | None:
         "runs": [
             {
                 **run_to_dict(run),
-                "previous_domain": runs[index + 1].domain if index + 1 < len(runs) else None,
-                "domain_changed": index + 1 < len(runs) and runs[index + 1].domain != run.domain,
+                "previous_domain": category_fields(stored_review_domain(runs[index + 1].review_domain, runs[index + 1].domain))["domain"] if index + 1 < len(runs) else None,
+                "previous_review_domain": stored_review_domain(runs[index + 1].review_domain, runs[index + 1].domain) if index + 1 < len(runs) else None,
+                "previous_system_type": category_fields(stored_review_domain(runs[index + 1].review_domain, runs[index + 1].domain))["system_type"] if index + 1 < len(runs) else None,
+                "domain_changed": index + 1 < len(runs) and category_fields(stored_review_domain(runs[index + 1].review_domain, runs[index + 1].domain))["domain"] != category_fields(stored_review_domain(run.review_domain, run.domain))["domain"],
+                "review_domain_changed": index + 1 < len(runs) and stored_review_domain(runs[index + 1].review_domain, runs[index + 1].domain) != stored_review_domain(run.review_domain, run.domain),
             }
             for index, run in enumerate(runs)
         ],
@@ -496,11 +544,11 @@ def get_system_runs(db: Session, system_id: int) -> dict | None:
 
 
 def get_review_run_detail(db: Session, run_id: int) -> dict | None:
-    run = db.get(ReviewRun, run_id)
+    run = db.scalar(select(ReviewRun).options(defer(ReviewRun.raw_report_json)).where(ReviewRun.id == run_id))
     if run is None:
         return None
 
-    previous = db.scalar(select(ReviewRun).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1))
+    previous = db.scalar(select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1))
 
     items = db.execute(
         select(ReviewItem)
@@ -509,6 +557,7 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
     ).scalars().all()
 
     report = _report_for_display(_loads_json(run.merged_report_json) or {})
+    report.update(category_fields(stored_review_domain(run.review_domain, run.domain)))
     report_items = report.get("check_results") if isinstance(report, dict) else []
     if not isinstance(report_items, list):
         report_items = []
@@ -519,8 +568,11 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
     return {
         "run": {
             **run_to_dict(run),
-            "previous_domain": previous.domain if previous else None,
-            "domain_changed": bool(previous and previous.domain != run.domain),
+            "previous_domain": category_fields(stored_review_domain(previous.review_domain, previous.domain))["domain"] if previous else None,
+            "previous_review_domain": stored_review_domain(previous.review_domain, previous.domain) if previous else None,
+            "previous_system_type": category_fields(stored_review_domain(previous.review_domain, previous.domain))["system_type"] if previous else None,
+            "domain_changed": bool(previous and category_fields(stored_review_domain(previous.review_domain, previous.domain))["domain"] != category_fields(stored_review_domain(run.review_domain, run.domain))["domain"]),
+            "review_domain_changed": bool(previous and stored_review_domain(previous.review_domain, previous.domain) != stored_review_domain(run.review_domain, run.domain)),
         },
         "report": report,
         "items": [
@@ -541,9 +593,15 @@ def get_review_run_raw(db: Session, run_id: int) -> dict | None:
     return {
         "run_id": run.id,
         "review_type": run.review_type,
-        "raw_report": _report_for_display(_loads_json(run.raw_report_json) or {}),
-        "merged_report": _report_for_display(_loads_json(run.merged_report_json) or {}),
+        "raw_report": _report_with_category(run, _loads_json(run.raw_report_json) or {}),
+        "merged_report": _report_with_category(run, _loads_json(run.merged_report_json) or {}),
     }
+
+
+def _report_with_category(run: ReviewRun, report: dict) -> dict:
+    result = _report_for_display(report)
+    result.update(category_fields(stored_review_domain(run.review_domain, run.domain)))
+    return result
 
 
 def _report_for_display(report: dict) -> dict:
@@ -591,18 +649,22 @@ def _get_or_create_system(
     system_name: str,
     normalized_name: str,
     domain: str,
+    review_domain: str | None = None,
 ) -> System:
+    review_domain = stored_review_domain(review_domain, domain)
     system = db.execute(
         select(System).where(System.system_key == system_key)
     ).scalar_one_or_none()
-    if system is not None:
-        return system
+    conflicts = name_conflicts(db, system_name)
+    if system is not None or conflicts:
+        raise SystemIdentityError(409, "REVIEW_SYSTEM_NAME_CONFLICT", "存在同名系统，请明确选择已有系统或修改名称。", {"candidates": conflicts})
 
     system = System(
         system_key=system_key,
         system_name=system_name,
         normalized_name=normalized_name,
         domain=domain,
+        review_domain=review_domain,
     )
     db.add(system)
     db.flush()
@@ -628,7 +690,8 @@ def _stage_full_review_to_system(
     prepared = prepared or prepare_review_report(report)
     report = prepared.report
     system_name = str(report.get("system_name") or system.system_name or "未知系统")
-    domain = str(report.get("domain") or system.domain or "未知")
+    review_domain = stored_review_domain(report.get("review_domain"), report.get("domain") or system.domain)
+    domain = category_fields(review_domain)["domain"]
     summary = report.get("summary") or {}
     status = _status_from_summary(summary)
     result_message = _result_message(status)
@@ -642,6 +705,7 @@ def _stage_full_review_to_system(
         status=status,
         result_message=result_message,
         domain=domain,
+        review_domain=review_domain,
         system_name=system_name,
         total=_to_int(summary.get("total")),
         passed=_to_int(summary.get("passed")),
@@ -669,7 +733,8 @@ def _stage_full_review_to_system(
     if update_system_identity:
         system.system_name = system_name
         system.normalized_name = normalize_system_name(system_name)
-        system.domain = domain
+    system.domain = domain
+    system.review_domain = review_domain
     system.latest_run_id = run.id
     system.latest_status = status
     system.latest_score = _to_optional_float(summary.get("average_score"))

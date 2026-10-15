@@ -5,7 +5,7 @@
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">系统 / 域</p>
         <p class="mt-1.5 truncate text-base font-bold text-slate-900">{{ systemTitle }}</p>
         <p class="mt-0.5 text-xs text-slate-500">
-          {{ roundDomain || '—' }} 域业务系统<template v-if="run?.domain_changed && run.previous_domain"> · 本轮由 {{ run.previous_domain }} 域切换</template>
+          {{ domainTypeText(run || report || system) }}<template v-if="(run?.review_domain_changed || run?.domain_changed) && (run?.previous_review_domain || run?.previous_domain)"> · 类别由 {{ reviewDomainLabel(run.previous_review_domain || run.previous_domain) }} 切换</template>
         </p>
       </div>
       <div class="card card-hover p-4.5">
@@ -52,11 +52,14 @@
               {{ option.label }}
             </button>
           </div>
-          <select v-model="sort" class="h-8.5 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white px-2.5 text-xs font-medium text-slate-600 shadow-2xs outline-none focus:border-blue-500">
-            <option value="default">默认顺序</option>
-            <option value="asc">评分从低到高</option>
-            <option value="desc">评分从高到低</option>
-          </select>
+          <span class="relative">
+            <select v-model="sort" class="h-8.5 appearance-none rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pr-7 pl-2.5 text-xs font-medium text-slate-600 shadow-2xs outline-none transition-[border-color,box-shadow] focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15">
+              <option value="default">默认顺序</option>
+              <option value="asc">评分从低到高</option>
+              <option value="desc">评分从高到低</option>
+            </select>
+            <ChevronDown :size="13" class="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-slate-400" />
+          </span>
         </template>
 
         <div v-if="!visible.length" class="px-5 py-12 text-center text-sm text-[color:var(--color-muted)]">当前筛选下没有检查项。</div>
@@ -104,10 +107,11 @@
 
 <script setup>
 import { computed, ref } from 'vue'
+import { ChevronDown } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import Sparkline from '../ui/Sparkline.vue'
 import CheckItem from '../report/CheckItem.vue'
-import { formatDate, formatPercent, formatScore } from '../../lib/format'
+import { domainTypeText, formatDate, formatPercent, formatScore, reviewDomainLabel } from '../../lib/format'
 
 const props = defineProps({
   report: { type: Object, default: null },
@@ -125,9 +129,8 @@ const systemTitle = computed(() => props.system?.display_name
   || props.report?.system_name
   || '—')
 
-// 历史轮次按当时的域展示，不跟随系统当前域；切换只体现在带 domain_changed 的那一轮。
-const roundDomain = computed(() => props.run?.domain || props.report?.domain || '')
-
+// 历史轮次按当时的类别展示（run/report 自带当时的 domain 与 system_type），
+// 不跟随系统当前类别；切换只体现在带 domain_changed 的那一轮。
 const filters = [
   { label: '全部', value: 'all' },
   { label: '通过', value: 'pass' },

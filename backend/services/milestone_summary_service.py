@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from config import AI_API_KEY, AI_MODEL, AI_TIMEOUT, AI_TOTAL_TIMEOUT
 from db.models import ReviewMilestoneSummary, ReviewRun
+from services.domain_catalog import category_fields, stored_review_domain
 from pipeline.ai_client import create_chat_completion
 from services.material_privacy import redact_material_payload, redact_material_text
 
@@ -99,7 +100,7 @@ def build_milestone_facts(run: ReviewRun, report: dict | None = None) -> dict:
     )
     return {
         "system_name": _safe_text(safe_report.get("system_name"), 255),
-        "domain": _safe_text(run.domain, 32),
+        **category_fields(stored_review_domain(run.review_domain, run.domain)),
         "source_file_name": _safe_text(safe_report.get("source_file_name"), 512),
         "review_type": run.review_type,
         "review_status": run.status,
