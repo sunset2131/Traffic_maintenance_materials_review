@@ -409,6 +409,20 @@ const extraction = await apiJson<ExtractionResponse>(
 );
 ```
 
+大台账页面应优先使用元数据和分页接口，避免一次加载全部行：
+
+```ts
+const metadata = await apiJson<ExtractionResponse>(
+  `/systems/${systemId}/extractions/metadata?run_id=${runId}`,
+);
+const page = await apiJson<{ headers: (string | null)[]; rows: Sheet['rows']; total: number; row_count: number }>(
+  `/systems/${systemId}/extractions/rows?run_id=${runId}&workbook_type=assets&sheet_name=${encodeURIComponent(sheetName)}&offset=0&limit=100&q=${encodeURIComponent(query)}`,
+);
+const summary = await apiJson(`/systems/${systemId}/extractions/assets-summary?run_id=${runId}`);
+```
+
+`metadata` 仅返回工作表名称、表头和行数；`rows` 的 `limit` 最大为 200，服务端搜索全部单元格后分页；`assets-summary` 只返回资产概述状态和文本。原 `/extractions` 全量接口保留给外部调用方，但页面首屏应使用上述轻量接口。
+
 按域渲染：
 
 - BM/S：渲染 `interfaces` 和 `assets`；BM 只有在响应中存在 `k8s` 时才渲染 K8S。
@@ -628,9 +642,9 @@ await apiJson(`/systems/${systemId}/force-pass`, { method: "POST" });
 
 当前页面上传交互：关闭弹窗或点击“后台上传”只收起窗口，上传继续进行，页面上方显示文件名、百分比和状态，可点击“查看上传”重新打开。只有“取消上传”按钮会请求取消会话。后台上传仅指页面仍打开时继续上传；刷新、关闭页面不能续传。
 
-刷新或复制标签页后，先查询保存的会话：已入队则恢复任务跟踪，未完成则保留记录并提示用户确认是否取消，不自动 DELETE。`sessionStorage` 在复制标签页或存在 opener 时可能被复制，因此不能把其中的 ID 当作旧页面已经停止上传的证据。取消失败、查询失败以及关联任务读取失败都保留记录并提供重试入口；只有确认取消、明确失败、会话不存在或成功恢复任务跟踪后清理记录。`failed/UPLOAD_CLIENT_DISCONNECTED` 表示接收请求已经结束，临时文件已清理，可直接创建新会话重传，无需先 DELETE；后端仍允许显式取消该失败会话。弹窗提供“取消上次上传”入口，重新提交会等待正在执行的恢复查询，避免初次查询与重新提交互相抢占。
+刷新或复制标签页后，先查询保存的会话：已入队则恢复任务跟踪，未完成则保留记录并提示用户确认是否取消，不自动 DELETE。`sessionStorage` 在复制标签页或存在 opener 时可能被复制，因此不能把其中的 ID 当作旧页面已经停止上传的证据。取消失败、查询失败以及关联任务读取失败都保留记录并提供重试入口；只有确认取消、明确失败、会话不存在或成功恢复任务跟踪后清理记录。`failed/UPLOAD_CLIENT_DISCONNECTED` 和 `failed/UPLOAD_SESSION_EXPIRED` 表示接收请求已经结束，临时文件已清理，可直接创建新会话重传，无需先 DELETE；后端仍允许显式取消该失败会话。弹窗提供“取消上次上传”入口，重新提交会等待正在执行的恢复查询，避免初次查询与重新提交互相抢占。
 
-等待 429 重试时可立即取消等待；创建 POST 已发出时继续等待返回 ID 后取消。前端不写死文件大小上限，创建会话阶段即由后端检查 `file_size`，413 时尚未传输 ZIP 内容。会话查询、取消和任务查询请求设为 15 秒超时，ZIP 内容上传不设置固定超时。
+等待 429 重试时可立即取消等待；创建 POST 已发出时继续等待返回 ID 后取消。前端不写死文件大小上限，创建会话阶段即由后端检查 `file_size`，413 时尚未传输 ZIP 内容。会话查询、取消和任务查询请求设为 15 秒超时；普通 API 请求默认 30 秒，报告/清单下载和证据预览默认 300 秒，ZIP 内容上传最长 30 分钟，并由服务端连续无数据 120 秒的闲置超时兜底。上传代理会先向后端预留接收名额，收到 `429 UPLOAD_BUSY` 时不要开始发送 ZIP 内容。
 
 - 页面只使用 `/api` 相对路径，检查开发服务器代理和生产静态服务代理是否正常。
 - 新上传使用 JSON POST 创建会话，再 PUT 原始 ZIP（`Content-Type: application/zip`）；`FormData` 只用于 legacy multipart 兼容接口。

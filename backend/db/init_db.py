@@ -96,11 +96,15 @@ def _migrate_workbook_extractions() -> None:
         return
     columns = {column["name"] for column in inspector.get_columns("workbook_extractions")}
     additions = {
+        "metadata_json": "TEXT NOT NULL DEFAULT '[]'",
         "comparison_json": "TEXT NOT NULL DEFAULT '[]'",
         "summary_inherited": "BOOLEAN NOT NULL DEFAULT 0",
         "summary_source_run_id": "INTEGER",
     }
     missing = [(name, definition) for name, definition in additions.items() if name not in columns]
+    k8s_columns = set()
+    if "k8s_workbook_extractions" in inspector.get_table_names():
+        k8s_columns = {column["name"] for column in inspector.get_columns("k8s_workbook_extractions")}
     with engine.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         try:
@@ -134,6 +138,8 @@ def _migrate_workbook_extractions() -> None:
                 connection.exec_driver_sql("ALTER TABLE workbook_extractions_os_migration RENAME TO workbook_extractions")
                 for index_definition in indexes:
                     connection.exec_driver_sql(index_definition)
+            if "k8s_workbook_extractions" in inspector.get_table_names() and "metadata_json" not in k8s_columns:
+                connection.execute(text("ALTER TABLE k8s_workbook_extractions ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '[]'"))
             connection.commit()
         except Exception:
             connection.rollback()

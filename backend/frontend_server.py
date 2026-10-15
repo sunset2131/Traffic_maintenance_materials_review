@@ -1,5 +1,6 @@
 """Serve the built frontend and stream same-origin API requests to the backend."""
 import logging
+import asyncio
 import os
 import time
 import uuid
@@ -15,7 +16,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from config import BACKEND_PORT, BASE_DIR
+from config import BACKEND_PORT, BASE_DIR, PROXY_READ_TIMEOUT, UPLOAD_IDLE_TIMEOUT
 
 logger = logging.getLogger(__name__)
 HOP_HEADERS = {
@@ -59,7 +60,7 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=10, pool=5, read=None, write=None),
+            timeout=httpx.Timeout(connect=10, pool=5, read=PROXY_READ_TIMEOUT, write=UPLOAD_IDLE_TIMEOUT),
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=30),
             trust_env=False, follow_redirects=False, transport=transport,
         ) as client:
@@ -72,14 +73,45 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         raw_path = request.scope["raw_path"].decode("ascii")
         query = request.scope["query_string"].decode("ascii")
         target = api_target + raw_path + ("?" + query if query else "")
+        content_type = request.headers.get("content-type", "").lower()
+        upload = (request.method in {"POST", "PUT"} and "multipart/form-data" in content_type) or (request.method == "PUT" and raw_path.startswith("/api/review-uploads/") and raw_path.endswith("/content"))
+        admission_token = None
+        client = request.app.state.proxy_client
+
+        async def upload_stream():
+            iterator = request.stream().__aiter__()
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(anext(iterator), timeout=UPLOAD_IDLE_TIMEOUT)
+                except StopAsyncIteration:
+                    break
+                yield chunk
+
         upstream_request = request.app.state.proxy_client.build_request(
             request.method, target,
             headers=_forward_headers(request.headers, exclude_host=True),
-            content=request.stream(),
+            content=upload_stream() if upload else request.stream(),
         )
         try:
+            if raw_path.startswith("/api/upload-admissions"):
+                return JSONResponse({"detail": "Not found"}, status_code=404)
+            if upload:
+                try:
+                    content_length = int(request.headers["content-length"]) if "content-length" in request.headers else None
+                except ValueError:
+                    return JSONResponse({"detail": "无效的 Content-Length"}, status_code=400)
+                admission = await client.post(api_target + "/api/upload-admissions", json={"path": request.url.path, "method": request.method, "content_length": content_length})
+                if admission.status_code != 201:
+                    headers = {"X-Request-ID": request_id}
+                    if "retry-after" in admission.headers:
+                        headers["Retry-After"] = admission.headers["retry-after"]
+                    return JSONResponse(admission.json(), status_code=admission.status_code, headers=headers)
+                admission_token = admission.json()["token"]
+                upstream_request.headers["X-Upload-Admission"] = admission_token
             upstream_request.headers["X-Request-ID"] = request_id
             upstream = await request.app.state.proxy_client.send(upstream_request, stream=True)
+        except asyncio.TimeoutError:
+            return JSONResponse({"detail": {"code": "UPLOAD_IDLE_TIMEOUT", "message": "上传长时间未收到数据，请重新上传。"}}, status_code=408, headers={"X-Request-ID": request_id})
         except ClientDisconnect:
             logger.info("proxy_client_disconnected request_id=%s method=%s path=%s elapsed_ms=%s", request_id, request.method, raw_path, round((time.monotonic() - started) * 1000))
             return JSONResponse(
@@ -90,16 +122,26 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         except httpx.RequestError as error:
             logger.warning("proxy_failed request_id=%s path=%s error_type=%s elapsed_ms=%s", request_id, raw_path, type(error).__name__, round((time.monotonic() - started) * 1000))
             return JSONResponse(
-                {"code": "PROXY_POOL_TIMEOUT" if isinstance(error, httpx.PoolTimeout) else "PROXY_CONNECTION_FAILED", "detail": "后端连接失败或连接繁忙，请稍后重试。"},
-                status_code=503 if isinstance(error, httpx.PoolTimeout) else 502,
+                {"code": "PROXY_POOL_TIMEOUT" if isinstance(error, httpx.PoolTimeout) else "PROXY_TIMEOUT" if isinstance(error, httpx.TimeoutException) else "PROXY_CONNECTION_FAILED", "detail": "后端连接失败或响应超时，请稍后查询状态。"},
+                status_code=503 if isinstance(error, httpx.PoolTimeout) else 504 if isinstance(error, httpx.TimeoutException) else 502,
             )
+        finally:
+            if admission_token:
+                try:
+                    await client.delete(api_target + "/api/upload-admissions/" + admission_token, timeout=5)
+                except httpx.RequestError:
+                    logger.warning("proxy_admission_release_failed request_id=%s", request_id)
         elapsed_ms = round((time.monotonic() - started) * 1000)
         if upstream.status_code >= 400 or elapsed_ms >= 1000 or "review-tasks" not in raw_path:
             logger.info("proxy_headers_received request_id=%s path=%s status=%s elapsed_ms=%s", request_id, raw_path, upstream.status_code, elapsed_ms)
-        response = StreamingResponse(
-            upstream.aiter_raw(), status_code=upstream.status_code,
-            background=BackgroundTask(upstream.aclose),
-        )
+        async def response_stream():
+            try:
+                async for chunk in upstream.aiter_raw():
+                    yield chunk
+            finally:
+                await upstream.aclose()
+
+        response = StreamingResponse(response_stream(), status_code=upstream.status_code, background=BackgroundTask(upstream.aclose))
         response.raw_headers = _forward_headers(upstream.headers)
         return response
 

@@ -2,6 +2,7 @@
 交维材料 AI 审核系统 — FastAPI 入口
 """
 import json
+import asyncio
 import logging
 import os
 import time
@@ -66,6 +67,7 @@ from services.milestone_summary_service import ensure_milestone_summary, retry_m
 from services.milestone_timeline_service import list_milestones
 from services.review_task_service import recover_interrupted_tasks, review_task_counts
 from services.review_upload_service import recover_interrupted_uploads
+from services.upload_expiry import expire_uploads
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
 from address_book_router import router as address_book_router
 from workbook_extraction_router import router as workbook_extraction_router
@@ -91,6 +93,7 @@ async def lifespan(app: FastAPI):
         coordinator.close()
         raise RuntimeError("同一数据库已有审核协调服务运行，禁止重复启动或增加 API workers")
     managers = []
+    upload_housekeeper = None
     try:
         start_process_runtime()
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -110,8 +113,15 @@ async def lifespan(app: FastAPI):
             manager.start()
         logger.info("上传目录: %s；输出目录: %s", UPLOAD_DIR, OUTPUT_DIR)
         logger.info("清理审核临时上传: %s，恢复中断上传: %s，恢复中断任务: %s", removed_uploads, interrupted_uploads, interrupted_tasks)
+        upload_housekeeper = asyncio.create_task(_maintain_upload_sessions())
         yield
     finally:
+        if upload_housekeeper is not None:
+            upload_housekeeper.cancel()
+            try:
+                await upload_housekeeper
+            except asyncio.CancelledError:
+                pass
         stop_owned_processes()
         try:
             for manager in reversed(managers):
@@ -119,6 +129,23 @@ async def lifespan(app: FastAPI):
             engine.dispose()
         finally:
             coordinator.close()
+
+
+def _expire_upload_sessions():
+    with SessionLocal() as db:
+        removed = expire_uploads(db)
+    if removed:
+        logger.info("过期上传会话已释放: count=%s", removed)
+    cleanup_stale_review_uploads()
+
+
+async def _maintain_upload_sessions():
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await run_in_threadpool(_expire_upload_sessions)
+        except Exception:
+            logger.exception("上传会话清理失败，将在下次重试")
 
 
 app = FastAPI(

@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -101,6 +102,51 @@ class ReviewUploadTest(unittest.TestCase):
             headers={"Content-Type": "application/zip"},
         )
         self.assertEqual(duplicate.status_code, 409)
+
+    def test_expired_upload_is_failed_and_same_system_can_submit_again(self):
+        system = System(system_key="expired", system_name="过期", normalized_name="过期", domain="S")
+        self._add_system_run(system, 1)
+        payload = {"task_type": "existing_full", "system_id": system.id, "file_name": "retry.zip", "file_size": 10}
+        for status in ("created", "uploading", "validating"):
+            first = self.client.post("/api/review-uploads", json=payload).json()["upload"]
+            with self.Session() as db:
+                upload = db.get(ReviewUpload, first["id"])
+                upload.status = status
+                upload.created_at = upload.started_at = upload.last_progress_at = datetime.utcnow() - timedelta(days=2)
+                db.commit()
+            next_upload = self.client.post("/api/review-uploads", json=payload)
+            self.assertEqual(next_upload.status_code, 201)
+            expired = self.client.get(f"/api/review-uploads/{first['id']}").json()["upload"]
+            self.assertEqual(expired["status"], "failed")
+            self.assertEqual(expired["error_code"], "UPLOAD_SESSION_EXPIRED")
+            with self.Session() as db:
+                upload_service.fail_upload(db, first["id"], "UPLOAD_CLIENT_DISCONNECTED", "disconnect")
+            self.assertEqual(self.client.get(f"/api/review-uploads/{first['id']}").json()["upload"]["error_code"], "UPLOAD_SESSION_EXPIRED")
+            self.client.delete(f"/api/review-uploads/{next_upload.json()['upload']['id']}")
+
+    def test_idle_receiver_times_out_and_releases_shared_admission_slot(self):
+        upload_id = self._create_session(10)
+        application = request_runtime.RequestRuntimeMiddleware(self.app)
+
+        async def exercise():
+            async def stalled_content():
+                yield b"partial"
+                await asyncio.Event().wait()
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client:
+                response = await client.put(f"/api/review-uploads/{upload_id}/content", content=stalled_content())
+                self.assertEqual(response.status_code, 408)
+                state = (await client.get(f"/api/review-uploads/{upload_id}")).json()["upload"]
+                self.assertEqual(state["error_code"], "UPLOAD_IDLE_TIMEOUT")
+                admitted = await client.post("/api/upload-admissions", json={"path": "/api/review/full", "method": "POST"})
+                self.assertEqual(admitted.status_code, 201)
+                busy = await client.post("/api/upload-admissions", json={"path": "/api/review/full", "method": "POST"})
+                self.assertEqual(busy.status_code, 429)
+                await client.delete("/api/upload-admissions/" + admitted.json()["token"])
+                admitted = await client.post("/api/upload-admissions", json={"path": "/api/review/full", "method": "POST"})
+                self.assertEqual(admitted.status_code, 201)
+        with patch.object(request_runtime, "API_UPLOAD_CONCURRENCY", 1), patch.object(request_runtime, "UPLOAD_IDLE_TIMEOUT", 0.05):
+            application.uploads = threading.BoundedSemaphore(1)
+            asyncio.run(exercise())
 
     def test_cancel_upload_is_idempotent_and_removes_session_file(self):
         content = self._zip_bytes()

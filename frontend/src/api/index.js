@@ -2,8 +2,7 @@ import axios from 'axios'
 
 const api = axios.create({
   baseURL: '/api',
-  // AI 审核耗时取决于材料数量和模型响应速度，不在浏览器端中断请求。
-  timeout: 0,
+  timeout: 30000,
 })
 
 api.interceptors.request.use((config) => {
@@ -22,6 +21,7 @@ export function createReviewUpload(payload) {
 // 浏览器自行管理 Content-Length，这里不手动设置；signal 用于取消上传。
 export function uploadReviewContent(uploadId, file, { onProgress, signal } = {}) {
   return api.put(`/review-uploads/${encodeURIComponent(uploadId)}/content`, file, {
+    timeout: 1800000,
     headers: { 'Content-Type': 'application/zip' },
     signal,
     onUploadProgress: (event) => {
@@ -88,6 +88,7 @@ export function fetchItemEvidence(runId, itemId) {
 export function fetchEvidencePreview(runId, itemId, evidenceId) {
   return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/preview.pdf`, {
     responseType: 'blob',
+    timeout: 300000,
   }).then((response) => ({
     blob: response.data,
     status: response.headers?.['x-evidence-preview-status'] || 'ready',
@@ -159,6 +160,18 @@ export function fetchSystemExtractions(systemId, runId = null) {
   return api.get(`/systems/${systemId}/extractions`, { params }).then((response) => response.data)
 }
 
+export function fetchExtractionMetadata(systemId, runId, signal) {
+  return api.get(`/systems/${systemId}/extractions/metadata`, { params: { run_id: runId || undefined }, signal }).then((response) => response.data)
+}
+
+export function fetchExtractionRows(systemId, params, signal) {
+  return api.get(`/systems/${systemId}/extractions/rows`, { params, signal }).then((response) => response.data)
+}
+
+export function fetchAssetSummary(systemId, runId, signal) {
+  return api.get(`/systems/${systemId}/extractions/assets-summary`, { params: { run_id: runId }, signal }).then((response) => response.data)
+}
+
 // 监控命令参考：按审核轮次已提取的标准清单生成双 Shell 命令参考。
 export function fetchSystemMonitorCommands(systemId, runId = null) {
   const params = {}
@@ -173,6 +186,7 @@ export function downloadMonitorCommandsXlsx(systemId, runId = null) {
   return api.get(`/systems/${systemId}/monitor-commands.xlsx`, {
     params,
     responseType: 'blob',
+    timeout: 300000,
   }).then((response) => ({
     blob: response.data,
     filename: parseDownloadFilename(
@@ -189,6 +203,7 @@ export function downloadSystemExtractionsXlsx(systemId, runId = null) {
   return api.get(`/systems/${systemId}/extractions.xlsx`, {
     params,
     responseType: 'blob',
+    timeout: 300000,
   }).then((response) => ({
     blob: response.data,
     filename: parseDownloadFilename(
@@ -218,6 +233,7 @@ export function fetchMaterialTemplates() {
 export function downloadMaterialTemplate(templateId) {
   return api.get(`/material-templates/${templateId}/download`, {
     responseType: 'blob',
+    timeout: 300000,
   }).then((response) => ({
     blob: response.data,
     filename: parseDownloadFilename(
@@ -230,6 +246,7 @@ export function downloadMaterialTemplate(templateId) {
 function downloadReviewRunFile(runId, extension) {
   return api.get(`/review-runs/${runId}/report.${extension}`, {
     responseType: 'blob',
+    timeout: 300000,
   }).then((response) => ({
     blob: response.data,
     filename: parseDownloadFilename(

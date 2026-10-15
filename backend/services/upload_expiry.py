@@ -1,0 +1,39 @@
+"""Deadlines shared by submission guards and upload housekeeping."""
+from datetime import datetime, timedelta
+
+from sqlalchemy import and_, func, or_, select, text
+
+from config import UPLOAD_CREATED_TTL, UPLOAD_IDLE_TIMEOUT, UPLOAD_VALIDATING_TTL
+from db.models import ReviewUpload
+
+
+def expired_upload_filter(now=None):
+    now = now or datetime.utcnow()
+    return or_(
+        and_(ReviewUpload.status == "created", ReviewUpload.created_at <= now - timedelta(seconds=UPLOAD_CREATED_TTL)),
+        and_(ReviewUpload.status == "uploading", func.coalesce(ReviewUpload.last_progress_at, ReviewUpload.started_at, ReviewUpload.created_at) <= now - timedelta(seconds=UPLOAD_IDLE_TIMEOUT + 15)),
+        and_(ReviewUpload.status == "validating", func.coalesce(ReviewUpload.last_progress_at, ReviewUpload.created_at) <= now - timedelta(seconds=UPLOAD_VALIDATING_TTL)),
+    )
+
+
+def expire_uploads(db):
+    candidate = db.scalar(select(ReviewUpload.id).where(expired_upload_filter()).limit(1))
+    db.rollback()
+    if candidate is None:
+        return 0
+    db.execute(text("BEGIN IMMEDIATE"))
+    uploads = db.scalars(select(ReviewUpload).where(expired_upload_filter())).all()
+    paths = []
+    for upload in uploads:
+        paths.append(upload.temp_file_path)
+        paths.append(f"review-tasks/{upload.id}.zip")
+        upload.status = "failed"
+        upload.error_code = "UPLOAD_SESSION_EXPIRED"
+        upload.error_message = "上传会话长时间未继续或校验超时，请重新上传。"
+        upload.temp_file_path = None
+        upload.finished_at = datetime.utcnow()
+    db.commit()
+    from services.review_upload_service import _absolute_upload_path, _unlink
+    for path in paths:
+        _unlink(_absolute_upload_path(path))
+    return len(uploads)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 import threading
 import time
@@ -12,8 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
 from starlette.responses import JSONResponse
 from starlette.formparsers import MultiPartException
+from starlette.concurrency import run_in_threadpool
 
-from config import API_HEAVY_CONCURRENCY, API_UPLOAD_CONCURRENCY, REVIEW_MAX_UPLOAD_BYTES
+from config import API_HEAVY_CONCURRENCY, API_UPLOAD_CONCURRENCY, REVIEW_MAX_UPLOAD_BYTES, UPLOAD_IDLE_TIMEOUT
 
 logger = logging.getLogger(__name__)
 _heavy_pool = ThreadPoolExecutor(max_workers=API_HEAVY_CONCURRENCY, thread_name_prefix="api-heavy")
@@ -39,14 +41,76 @@ class UploadLimitExceeded(MultiPartException):
     pass
 
 
+class UploadIdleTimeout(MultiPartException):
+    pass
+
+
 class RequestRuntimeMiddleware:
     def __init__(self, app):
         self.app = app
         self.uploads = threading.BoundedSemaphore(API_UPLOAD_CONCURRENCY)
+        self.reservations = {}
+
+    def _expire_reservations(self):
+        now = time.monotonic()
+        for token, reservation in list(self.reservations.items()):
+            if reservation[2] <= now:
+                del self.reservations[token]
+                self.uploads.release()
+
+    async def _admission(self, scope, receive, send):
+        self._expire_reservations()
+        if scope["method"] == "DELETE":
+            token = scope["path"].rsplit("/", 1)[-1]
+            if self.reservations.pop(token, None) is not None:
+                self.uploads.release()
+            return await JSONResponse({"released": True})(scope, receive, send)
+        if scope["method"] != "POST" or scope["path"] != "/api/upload-admissions":
+            return await JSONResponse({"detail": "Not found"}, status_code=404)(scope, receive, send)
+        try:
+            body = bytearray()
+            while True:
+                message = await asyncio.wait_for(receive(), timeout=10)
+                if message["type"] != "http.request":
+                    return
+                body.extend(message.get("body", b""))
+                if len(body) > 4096:
+                    raise ValueError("admission payload too large")
+                if not message.get("more_body", False):
+                    break
+            payload = json.loads(body)
+            path, method = payload["path"], payload["method"]
+            length = payload.get("content_length")
+            if not isinstance(path, str) or not path.startswith("/api/") or method not in {"POST", "PUT"}:
+                raise ValueError("invalid upload target")
+            if length is not None and (type(length) is not int or length < 0):
+                raise ValueError("invalid content length")
+        except (ValueError, KeyError, TypeError, asyncio.TimeoutError):
+            return await JSONResponse({"detail": "Invalid upload admission"}, status_code=400)(scope, receive, send)
+        if length is not None and length > REVIEW_MAX_UPLOAD_BYTES + 1024 * 1024:
+            return await JSONResponse({"detail": {"code": "REVIEW_UPLOAD_TOO_LARGE", "message": "上传请求超过大小限制。"}}, status_code=413)(scope, receive, send)
+        if method == "PUT" and path.startswith("/api/review-uploads/") and path.endswith("/content"):
+            from review_task_router import _preflight_upload, ReviewUploadError
+            try:
+                upload = await run_in_threadpool(_preflight_upload, path.split("/")[-2])
+            except ReviewUploadError as exc:
+                return await JSONResponse({"detail": exc.detail()}, status_code=exc.status_code, headers=exc.headers)(scope, receive, send)
+            if upload is None or upload["status"] != "created":
+                return await JSONResponse({"detail": {"code": "REVIEW_UPLOAD_NOT_WRITABLE" if upload else "REVIEW_UPLOAD_NOT_FOUND", "message": "上传会话不存在或已结束，请重新创建。"}}, status_code=409 if upload else 404)(scope, receive, send)
+        self._expire_reservations()
+        if method == "PUT" and any(reservation[:2] == (path, method) for reservation in self.reservations.values()):
+            return await JSONResponse({"detail": {"code": "REVIEW_UPLOAD_ALREADY_ACTIVE", "message": "当前上传会话已预留接收名额。"}}, status_code=409)(scope, receive, send)
+        if not self.uploads.acquire(blocking=False):
+            return await JSONResponse({"detail": {"code": "UPLOAD_BUSY", "message": "上传接收繁忙，请稍后重试。"}}, status_code=429, headers={"Retry-After": "5"})(scope, receive, send)
+        token = uuid.uuid4().hex
+        self.reservations[token] = (path, method, time.monotonic() + 30)
+        return await JSONResponse({"token": token, "expires_in": 30}, status_code=201, headers={"Cache-Control": "no-store"})(scope, receive, send)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        if scope.get("path", "").startswith("/api/upload-admissions"):
+            return await self._admission(scope, receive, send)
         started = time.monotonic()
         incoming_id = next((value.decode("ascii", errors="ignore") for name, value in scope.get("headers", []) if name == b"x-request-id"), "")
         request_id = incoming_id if len(incoming_id) == 32 and all(character in "0123456789abcdef" for character in incoming_id) else uuid.uuid4().hex
@@ -59,16 +123,33 @@ class RequestRuntimeMiddleware:
         received = 0
         status = 500
         exceeded = False
+        timed_out = False
         limit_response = JSONResponse({"detail": {"code": "REVIEW_UPLOAD_TOO_LARGE", "message": "上传请求超过大小限制。"}}, status_code=413)
+        timeout_response = JSONResponse({"detail": {"code": "UPLOAD_IDLE_TIMEOUT", "message": "上传长时间未收到数据，请重新上传。"}}, status_code=408)
         if upload:
-            acquired = self.uploads.acquire(blocking=False)
+            self._expire_reservations()
+            token = next((value.decode("ascii", errors="ignore") for name, value in scope.get("headers", []) if name == b"x-upload-admission"), "")
+            reservation = self.reservations.get(token) if token else None
+            if token:
+                if reservation is None or reservation[:2] != (path, scope["method"]):
+                    return await JSONResponse({"detail": {"code": "UPLOAD_ADMISSION_EXPIRED", "message": "上传接收凭据已失效，请重试。"}}, status_code=409)(scope, receive, send)
+                del self.reservations[token]
+                acquired = True
+            else:
+                if any(reservation[:2] == (path, scope["method"]) for reservation in self.reservations.values()):
+                    return await JSONResponse({"detail": {"code": "REVIEW_UPLOAD_ALREADY_ACTIVE", "message": "当前上传会话已预留接收名额。"}}, status_code=409)(scope, receive, send)
+                acquired = self.uploads.acquire(blocking=False)
             if not acquired:
                 return await JSONResponse({"detail": {"code": "UPLOAD_BUSY", "message": "上传接收繁忙，请稍后重试。"}}, status_code=429, headers={"Retry-After": "5"})(scope, receive, send)
             logger.info("upload_receive_started request_id=%s path=%s", request_id, path)
 
         async def limited_receive():
-            nonlocal received, exceeded
-            message = await receive()
+            nonlocal received, exceeded, timed_out
+            try:
+                message = await asyncio.wait_for(receive(), timeout=UPLOAD_IDLE_TIMEOUT) if upload else await receive()
+            except asyncio.TimeoutError as exc:
+                timed_out = True
+                raise UploadIdleTimeout("上传长时间未收到数据，请重新上传。") from exc
             if upload and message["type"] == "http.disconnect":
                 raise MultiPartException("上传连接已断开。")
             if message["type"] == "http.request":
@@ -81,14 +162,15 @@ class RequestRuntimeMiddleware:
         async def tracked_send(message):
             nonlocal responded, status
             if message["type"] == "http.response.start":
-                if exceeded:
-                    message["status"] = 413
-                    message["headers"] = list(limit_response.raw_headers)
+                if exceeded or timed_out:
+                    replacement = limit_response if exceeded else timeout_response
+                    message["status"] = replacement.status_code
+                    message["headers"] = list(replacement.raw_headers)
                 responded = True
                 status = message["status"]
                 message.setdefault("headers", []).append((b"x-request-id", request_id.encode()))
-            elif message["type"] == "http.response.body" and exceeded:
-                message["body"] = limit_response.body
+            elif message["type"] == "http.response.body" and (exceeded or timed_out):
+                message["body"] = (limit_response if exceeded else timeout_response).body
                 message["more_body"] = False
             await send(message)
 
@@ -106,6 +188,9 @@ class RequestRuntimeMiddleware:
         except UploadLimitExceeded:
             if not responded:
                 await JSONResponse({"detail": {"code": "REVIEW_UPLOAD_TOO_LARGE", "message": "上传请求超过大小限制。"}}, status_code=413)(scope, receive, tracked_send)
+        except UploadIdleTimeout:
+            if not responded:
+                await JSONResponse({"detail": {"code": "UPLOAD_IDLE_TIMEOUT", "message": "上传长时间未收到数据，请重新上传。"}}, status_code=408)(scope, receive, tracked_send)
         finally:
             if acquired:
                 self.uploads.release()

@@ -13,6 +13,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from frontend_server import create_frontend_app
 
 
+def with_admission(handler):
+    async def backend(request):
+        if request.url.path == "/api/upload-admissions":
+            return httpx.Response(201, json={"token": "test-token"})
+        if request.url.path.startswith("/api/upload-admissions/"):
+            return httpx.Response(200, json={"released": True})
+        return await handler(request)
+    return backend
+
+
 class ProxyBody(httpx.AsyncByteStream):
     def __init__(self, content):
         self.content = content
@@ -60,6 +70,7 @@ class FrontendServerTests(unittest.TestCase):
         observed = {}
         body = ProxyBody(b'{"task_id":1}')
 
+        @with_admission
         async def backend(request):
             observed["method"] = request.method
             observed["url"] = str(request.url)
@@ -119,6 +130,7 @@ class FrontendServerTests(unittest.TestCase):
     def test_raw_zip_put_and_cancel_delete_are_forwarded(self):
         observed = []
 
+        @with_admission
         async def backend(request):
             observed.append((request.method, request.url.path, await request.aread(), request.headers.get("content-type")))
             return httpx.Response(202 if request.method == "PUT" else 200, stream=ProxyBody(b'{"upload":{"id":"session"}}'), headers={"content-type": "application/json"})
@@ -155,6 +167,7 @@ class FrontendServerTests(unittest.TestCase):
     def test_disconnected_upload_is_handled_and_proxy_remains_available(self):
         completed_requests = []
 
+        @with_admission
         async def backend(request):
             await request.aread()
             completed_requests.append(request.method)
@@ -200,6 +213,48 @@ class FrontendServerTests(unittest.TestCase):
             create_frontend_app(self.dist / "missing", "http://backend:8005")
         with self.assertRaisesRegex(ValueError, "HTTP or HTTPS"):
             create_frontend_app(self.dist, "file:///private")
+
+    def test_busy_backend_rejects_before_proxy_reads_upload_body_over_tcp(self):
+        async def exercise():
+            async def backend(reader, writer):
+                try:
+                    await reader.readuntil(b"\r\n\r\n")
+                    content = b'{"detail":{"code":"UPLOAD_BUSY","message":"busy"}}'
+                    writer.write(b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 5\r\nConnection: close\r\nContent-Length: " + str(len(content)).encode() + b"\r\n\r\n" + content)
+                    await writer.drain()
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+            server = await asyncio.start_server(backend, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            app = create_frontend_app(self.dist, f"http://127.0.0.1:{port}")
+            sent = []
+
+            async def receive():
+                raise AssertionError("busy upload must not read browser ZIP body")
+
+            async def send(message):
+                sent.append(message)
+
+            scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1", "method": "PUT", "scheme": "http", "path": "/api/review-uploads/session/content", "raw_path": b"/api/review-uploads/session/content", "query_string": b"", "root_path": "", "headers": [(b"content-type", b"application/zip"), (b"content-length", b"40000000")], "client": ("127.0.0.1", 1), "server": ("frontend", 9089)}
+            try:
+                async with app.router.lifespan_context(app):
+                    await asyncio.wait_for(app(scope, receive, send), 2)
+                self.assertEqual(sent[0]["status"], 429)
+                self.assertIn(b"UPLOAD_BUSY", sent[1]["body"])
+            finally:
+                server.close()
+                await server.wait_closed()
+        asyncio.run(exercise())
+
+    def test_proxy_read_timeout_returns_clear_504(self):
+        async def backend(request):
+            raise httpx.ReadTimeout("stalled", request=request)
+        with TestClient(create_frontend_app(self.dist, "http://backend", httpx.MockTransport(backend))) as client:
+            response = client.get("/api/systems")
+        self.assertEqual(response.status_code, 504)
+        self.assertEqual(response.json()["code"], "PROXY_TIMEOUT")
 
 
 if __name__ == "__main__":

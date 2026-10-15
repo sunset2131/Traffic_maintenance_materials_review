@@ -330,6 +330,8 @@ def _ensure_no_system_activity(db: Session, system_id: int | None, *, exclude_up
         ReviewUpload.system_id == system_id,
         ReviewUpload.status.in_(("created", "uploading", "validating")),
     )
+    from services.upload_expiry import expired_upload_filter
+    upload_query = upload_query.where(~expired_upload_filter())
     if exclude_upload_id is not None:
         upload_query = upload_query.where(ReviewUpload.id != exclude_upload_id)
     upload_id = db.scalar(upload_query.limit(1))

@@ -1,4 +1,7 @@
 import io
+import asyncio
+import threading
+import time
 import json
 import sys
 import tempfile
@@ -12,7 +15,8 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
+import httpx
 from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -196,6 +200,88 @@ class WorkbookExtractionTest(unittest.TestCase):
             response = client.get(f"/api/systems/{second_id}/extractions", params={"run_id": run_id})
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["detail"]["code"], "REVIEW_RUN_NOT_FOUND")
+
+    def test_paged_snapshot_preserves_rows_search_and_light_summary_queries(self):
+        with self.Session() as db:
+            system = System(system_key="paged", system_name="paged", normalized_name="paged", domain="BM")
+            db.add(system)
+            db.flush()
+            run = self._run(db, system, 1)
+            rows = [{"row_number": number + 2, "values": ["重复接口" if number < 2 else f"host-{number}", {"formula": "=SUM(1,2)"}]} for number in range(250)]
+            parsed = {"interfaces": {"status": "ready", "sheets": [{"name": "接口/清单", "headers": ["名称", "值"], "rows": rows}]}, "assets": {"status": "ready", "sheets": [], "summary_input": "[]"}}
+            extraction.stage_run_extractions(db, run, parsed)
+            system.latest_run_id = run.id
+            db.commit()
+            system_id, run_id = system.id, run.id
+        app = FastAPI()
+        app.include_router(router_module.router, prefix="/api")
+        statements = []
+
+        @event.listens_for(self.engine, "after_cursor_execute")
+        def collect(connection, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        with patch.object(router_module, "SessionLocal", self.Session), TestClient(app) as client:
+            prefix = f"/api/systems/{system_id}/extractions"
+            metadata = client.get(prefix + "/metadata").json()
+            sheet = metadata["workbooks"]["interfaces"]["sheets"][0]
+            self.assertEqual(sheet["row_count"], 250)
+            self.assertNotIn("rows", sheet)
+            self.assertNotIn("k8s", metadata["workbooks"])
+            params = {"run_id": run_id, "workbook_type": "interfaces", "sheet_name": "接口/清单", "offset": 100, "limit": 100}
+            page = client.get(prefix + "/rows", params=params).json()
+            self.assertEqual(page["rows"], rows[100:200])
+            self.assertEqual(page["total"], 250)
+            filtered = client.get(prefix + "/rows", params={**params, "offset": 0, "q": "重复接口"}).json()
+            self.assertEqual(filtered["rows"], rows[:2])
+            formula = client.get(prefix + "/rows", params={**params, "q": "sum"}).json()
+            self.assertEqual(formula["total"], 250)
+            self.assertEqual(client.get(prefix + "/rows", params={**params, "limit": 201}).status_code, 422)
+            self.assertEqual(client.get(prefix + "/rows", params={**params, "sheet_name": "不存在"}).status_code, 404)
+            statements.clear()
+            summary = client.get(prefix + "/assets-summary").json()
+            self.assertEqual(summary["review_run_id"], run_id)
+            self.assertEqual(summary["summary"]["status"], "pending")
+            self.assertFalse(any("sheets_json" in statement or "comparison_json" in statement or "summary_input_json" in statement for statement in statements))
+            full = client.get(prefix).json()
+            self.assertEqual(full["workbooks"]["interfaces"]["sheets"][0]["rows"], rows)
+
+    def test_large_snapshot_serializes_in_worker_while_queries_respond(self):
+        from contextlib import nullcontext
+        from fastapi.responses import JSONResponse
+        snapshot = {"system_id": 1, "review_run_id": 1, "run_no": 1, "workbooks": {"interfaces": {"sheets": [{"name": "接口", "headers": [f"column-{number}" for number in range(10)], "rows": [{"row_number": number + 2, "values": [f"value-{number}" for column in range(10)]} for number in range(50000)]}]}}}
+        app = FastAPI()
+        app.include_router(router_module.router, prefix="/api")
+
+        @app.get("/query")
+        async def query():
+            return {"ok": True}
+
+        serialization_threads = []
+
+        def response(content, **kwargs):
+            serialization_threads.append(threading.current_thread().name)
+            return JSONResponse(content, **kwargs)
+
+        async def exercise():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                full = asyncio.create_task(client.get("/api/systems/1/extractions"))
+                latencies = []
+                while not full.done():
+                    started = time.monotonic()
+                    result = await client.get("/query")
+                    latencies.append(time.monotonic() - started)
+                    self.assertEqual(result.status_code, 200)
+                    await asyncio.sleep(0.005)
+                result = await full
+                self.assertEqual(result.status_code, 200)
+                self.assertGreater(len(result.content), 5000000)
+                self.assertLess(max(latencies), 0.5)
+                print(f"large_snapshot_bytes={len(result.content)} max_query_ms={max(latencies) * 1000:.1f}")
+
+        with patch.object(router_module, "SessionLocal", return_value=nullcontext(None)), patch.object(router_module, "list_run_extractions", return_value=snapshot), patch.object(router_module, "JSONResponse", side_effect=response):
+            asyncio.run(exercise())
+        self.assertTrue(all(name.startswith("api-heavy") for name in serialization_threads))
 
     def test_existing_database_initialization_creates_snapshot_tables(self):
         from sqlalchemy import inspect

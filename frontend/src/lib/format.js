@@ -243,9 +243,12 @@ function headerValue(response, name) {
 export function readErrorInfo(error, fallback) {
   const response = error?.response
   const detail = response?.data?.detail
+  const timeoutMessage = ['ECONNABORTED', 'ETIMEDOUT'].includes(error?.code)
+    ? '请求超时，请重试查询。提交或上传超时后请先查询状态，避免重复提交。'
+    : null
   const message = typeof detail === 'string'
     ? detail
-    : detail?.message || error?.message || fallback
+    : detail?.message || timeoutMessage || error?.message || fallback
   const retryAfter = Number(headerValue(response, 'retry-after'))
   return {
     message,

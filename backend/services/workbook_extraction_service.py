@@ -224,7 +224,7 @@ def _stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None, inh
         if current["status"] == "ready":
             sheets = current["sheets"]
             changes = compare_sheets(json.loads(prior.comparison_json), current.get("comparison", sheets), prior.source_run_id) if prior and prior.status in {"ready", "inherited", "stale"} else {**base_changes, "status": "baseline"}
-            row = WorkbookExtraction(system_id=run.system_id, review_run_id=run.id, workbook_type=kind, status="ready", source_run_id=run.id, source_file=current.get("source_file"), sheets_json=_json(sheets), changes_json=_json(changes))
+            row = WorkbookExtraction(system_id=run.system_id, review_run_id=run.id, workbook_type=kind, status="ready", source_run_id=run.id, source_file=current.get("source_file"), sheets_json=_json(sheets), metadata_json=_json(_sheet_metadata(sheets)), changes_json=_json(changes))
             row.comparison_json = _json(current.get("comparison", sheets))
             if kind == "assets":
                 row.summary_status, row.summary_input_json = "pending", current.get("summary_input")
@@ -249,7 +249,7 @@ def _stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None, inh
         return
     elif current.get("status") == "ready":
         changes = compare_sheets(json.loads(prior_k8s.comparison_json), current.get("comparison", current["sheets"]), prior_k8s.source_run_id) if prior_k8s and prior_k8s.status in {"ready", "inherited", "stale"} else {"status": "baseline", "from_run_id": prior_k8s.source_run_id if prior_k8s else None, "added": [], "removed": [], "changed": []}
-        add_row(K8SWorkbookExtraction(system_id=run.system_id, review_run_id=run.id, status="ready", source_run_id=run.id, source_file=current.get("source_file"), sheets_json=_json(current["sheets"]), comparison_json=_json(current.get("comparison", current["sheets"])), changes_json=_json(changes)))
+        add_row(K8SWorkbookExtraction(system_id=run.system_id, review_run_id=run.id, status="ready", source_run_id=run.id, source_file=current.get("source_file"), sheets_json=_json(current["sheets"]), metadata_json=_json(_sheet_metadata(current["sheets"])), comparison_json=_json(current.get("comparison", current["sheets"])), changes_json=_json(changes)))
     elif prior_k8s and prior_k8s.status in {"ready", "inherited", "stale"}:
         changes = {"status": "unavailable", "from_run_id": prior_k8s.source_run_id, "added": [], "removed": [], "changed": []}
         add_row(_copy_k8s(prior_k8s, run, "stale", changes, current.get("error_code"), current.get("error_message")))
@@ -269,33 +269,53 @@ def compare_sheets(previous: list[dict], current: list[dict], from_run_id: int |
     return {"status": "changed" if added or removed or changed else "unchanged", "from_run_id": from_run_id, "added": added, "removed": removed, "changed": changed}
 
 
-def list_run_extractions(db: Session, system_id: int, run_id: int | None = None) -> dict | None:
+def list_run_extractions(db: Session, system_id: int, run_id: int | None = None, *, summary_only: bool = False, metadata_only: bool = False, workbook_type: str | None = None) -> dict | None:
     system = db.get(System, system_id)
     if system is None:
         return None
     run = db.scalar(select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.id == (run_id or system.latest_run_id))) if (run_id or system.latest_run_id) else None
     if run is None or run.system_id != system_id:
         return {"not_found": True}
-    records = {r.workbook_type: r for r in db.execute(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run.id)).scalars()}
+    statement = select(WorkbookExtraction).options(defer(WorkbookExtraction.comparison_json), defer(WorkbookExtraction.summary_input_json)).where(WorkbookExtraction.review_run_id == run.id)
+    if summary_only:
+        statement = statement.options(defer(WorkbookExtraction.sheets_json), defer(WorkbookExtraction.changes_json)).where(WorkbookExtraction.workbook_type == "assets")
+    elif metadata_only:
+        statement = statement.options(defer(WorkbookExtraction.sheets_json), defer(WorkbookExtraction.changes_json))
+    elif workbook_type:
+        statement = statement.where(WorkbookExtraction.workbook_type == workbook_type)
+    records = {r.workbook_type: r for r in db.execute(statement).scalars()}
     workbooks = {}
     domain_kinds = tuple(kind for kind in PERSISTED_WORKBOOK_KINDS if kind in TEMPLATES.get(str(run.domain or system.domain or "").upper(), {}))
     for kind in domain_kinds:
+        if (summary_only and kind != "assets") or (workbook_type and kind != workbook_type):
+            continue
         row = records.get(kind)
         if row is None:
             workbooks[kind] = _empty()
             continue
-        sheets = _loads_json(row.sheets_json, [])
-        changes = _loads_json(row.changes_json, {})
+        if summary_only:
+            sheets = []
+        elif metadata_only:
+            metadata = _loads_json(row.metadata_json, [])
+            if not metadata:
+                metadata = _sheet_metadata(_loads_json(row.sheets_json, []))
+            sheets = metadata if isinstance(metadata, list) else []
+        else:
+            sheets = _loads_json(row.sheets_json, [])
+        changes = {} if (summary_only or metadata_only) else _loads_json(row.changes_json, {})
         item = {"status": row.status, "source_run_id": row.source_run_id, "source_file": row.source_file, "sheets": sheets if isinstance(sheets, list) else [], "changes": changes if isinstance(changes, dict) else {}, "error": _error(row.error_code, row.error_message)}
         if kind == "assets":
             summary_row = row
             if row.summary_inherited and row.summary_status in {"pending", "generating"} and row.summary_source_run_id:
-                summary_row = db.execute(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == row.summary_source_run_id, WorkbookExtraction.workbook_type == "assets")).scalar_one_or_none() or row
+                summary_row = db.execute(select(WorkbookExtraction).options(load_only(WorkbookExtraction.summary_status, WorkbookExtraction.summary_text, WorkbookExtraction.summary_input_truncated, WorkbookExtraction.summary_error_code, WorkbookExtraction.summary_error)).where(WorkbookExtraction.review_run_id == row.summary_source_run_id, WorkbookExtraction.workbook_type == "assets")).scalar_one_or_none() or row
             item["summary"] = {"status": summary_row.summary_status or "unavailable", "text": summary_row.summary_text, "source_run_id": row.summary_source_run_id, "input_truncated": summary_row.summary_input_truncated, "error": _error(summary_row.summary_error_code, summary_row.summary_error)}
         workbooks[kind] = item
-    k8s_row = db.execute(select(K8SWorkbookExtraction).where(K8SWorkbookExtraction.review_run_id == run.id)).scalar_one_or_none()
+    k8s_row = db.execute(select(K8SWorkbookExtraction).options(defer(K8SWorkbookExtraction.comparison_json)).where(K8SWorkbookExtraction.review_run_id == run.id)).scalar_one_or_none() if not summary_only and workbook_type in (None, "k8s") else None
     if k8s_row is not None:
-        workbooks["k8s"] = {"status": k8s_row.status, "source_run_id": k8s_row.source_run_id, "source_file": k8s_row.source_file, "sheets": _loads_json(k8s_row.sheets_json, []), "changes": _loads_json(k8s_row.changes_json, {}), "error": _error(k8s_row.error_code, k8s_row.error_message)}
+        k8s_sheets = _loads_json(k8s_row.metadata_json, []) if metadata_only else _loads_json(k8s_row.sheets_json, [])
+        if metadata_only and not k8s_sheets:
+            k8s_sheets = _sheet_metadata(_loads_json(k8s_row.sheets_json, []))
+        workbooks["k8s"] = {"status": k8s_row.status, "source_run_id": k8s_row.source_run_id, "source_file": k8s_row.source_file, "sheets": k8s_sheets, "changes": _loads_json(k8s_row.changes_json, {}) if not metadata_only else {}, "error": _error(k8s_row.error_code, k8s_row.error_message)}
     return {"system_id": system.id, "review_run_id": run.id, "run_no": run.run_no, "workbooks": workbooks}
 
 
@@ -528,7 +548,7 @@ def _copy(source, run, status, changes):
     row = WorkbookExtraction(
         system_id=run.system_id, review_run_id=run.id, workbook_type=source.workbook_type,
         status=status, source_run_id=source.source_run_id, source_file=source.source_file,
-        sheets_json=source.sheets_json, comparison_json=source.comparison_json,
+        sheets_json=source.sheets_json, metadata_json=source.metadata_json, comparison_json=source.comparison_json,
         changes_json=_json(changes), summary_status=source.summary_status,
         summary_inherited=source.workbook_type == "assets",
         summary_source_run_id=source.summary_source_run_id or source.source_run_id,
@@ -544,7 +564,15 @@ def _copy(source, run, status, changes):
 
 
 def _copy_k8s(source, run, status, changes, error_code=None, error_message=None):
-    return K8SWorkbookExtraction(system_id=run.system_id, review_run_id=run.id, status=status, source_run_id=source.source_run_id, source_file=source.source_file, sheets_json=source.sheets_json, comparison_json=source.comparison_json, changes_json=_json(changes), error_code=error_code, error_message=error_message)
+    return K8SWorkbookExtraction(system_id=run.system_id, review_run_id=run.id, status=status, source_run_id=source.source_run_id, source_file=source.source_file, sheets_json=source.sheets_json, metadata_json=source.metadata_json, comparison_json=source.comparison_json, changes_json=_json(changes), error_code=error_code, error_message=error_message)
+
+
+def _sheet_metadata(sheets):
+    return [
+        {"name": sheet.get("name"), "headers": sheet.get("headers", []), "row_count": len(sheet.get("rows", []))}
+        for sheet in sheets
+        if isinstance(sheet, dict)
+    ]
 
 
 def _failed(code, message, status="failed", source_file=None):

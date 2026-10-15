@@ -151,6 +151,18 @@ OS 响应示例（字段值按实际上传内容返回）：
 - `workbooks.k8s`（可选）与其他工作簿使用同一状态、Sheet、变化和错误结构，不含 `summary`。K8S模板的首行是分组标题，第二行是真正字段表头；返回的每个数据行保留 `row_number` 和 `values`，跳过“分类”分组行及首列标有“【示例】”的模板示例行。字段包含环境状态、集群名称、命名空间、服务名称、是否启用、映射端口、内存/CPU配额、功能用途、所属域、负责人、镜像及部署信息。压缩包未提供该可选文件时，整个 `k8s` 键省略，而非返回 `status: missing`。
 - 系统不存在返回 `404 SYSTEM_NOT_FOUND`；审核轮次不存在或不属于该系统返回 `404 REVIEW_RUN_NOT_FOUND`。响应设置 `Cache-Control: no-store`。
 
+#### `GET /api/systems/{system_id}/extractions/metadata?run_id={run_id}`
+
+返回与全量提取相同的工作簿/来源/变化结构，但每个 Sheet 仅含 `name`、`headers`、`row_count`，不返回 `rows`；适合页面首屏和大表台账。响应仍遵守 BM/S/OS 与可选 K8S 规则。
+
+#### `GET /api/systems/{system_id}/extractions/rows`
+
+按工作表分页读取行：必填 `workbook_type`（`interfaces|assets|k8s|devices|accounts`）和 `sheet_name`，可选 `run_id`、`offset`（默认 0）、`limit`（默认 100，最大 200）和 `q`（最多 200 字符）。返回 `headers`、原始 `row_count`、匹配总数 `total`、`offset`、`limit` 和 `rows`。`q` 会匹配所有单元格及公式，结果按原始行顺序返回；工作簿/工作表不存在返回 `404 EXTRACTION_SHEET_NOT_FOUND`。
+
+#### `GET /api/systems/{system_id}/extractions/assets-summary?run_id={run_id}`
+
+仅读取资产概述状态和文本，返回 `system_id`、`review_run_id`、`run_no`、`summary`。页面应轮询此接口，不要反复请求全量台账。
+
 #### `GET /api/systems/{system_id}/monitor-commands?run_id={run_id}`
 
 - 用途：根据指定审核轮次已经保存的标准清单快照，生成主机、磁盘、数据库、中间件/业务、接口、容器六类 Bash 与 PowerShell 监控命令参考。此接口只生成字符串，不执行、不保存命令；不重读 ZIP、不调用 AI、不访问监控目标、不改变审核或提取数据。前端及调用方由其他实现负责展示、选择 Shell 和执行。

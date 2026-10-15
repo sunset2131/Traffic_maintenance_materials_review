@@ -19,6 +19,7 @@ from services.review_task_service import (
     _ensure_system_exists,
     _validate_task_identity,
 )
+from services.upload_expiry import expire_uploads
 
 logger = logging.getLogger(__name__)
 ACTIVE_UPLOAD_STATUSES = {"created", "uploading", "validating"}
@@ -57,6 +58,7 @@ def create_upload(
 
     if not isinstance(task_type, str) or any(value is not None and (type(value) is not int or value <= 0) for value in (system_id, base_run_id)):
         raise ReviewUploadError(400, "REVIEW_UPLOAD_IDENTITY_INVALID", "任务类型或系统、轮次编号格式不正确。")
+    expire_uploads(db)
     db.execute(text("BEGIN IMMEDIATE"))
     try:
         _validate_upload_identity(db, task_type, system_id, base_run_id)
@@ -86,10 +88,12 @@ def create_upload(
 
 
 def get_upload(db: Session, upload_id: str) -> ReviewUpload | None:
+    expire_uploads(db)
     return db.get(ReviewUpload, upload_id)
 
 
 def begin_upload(db: Session, upload_id: str) -> ReviewUpload:
+    expire_uploads(db)
     db.execute(text("BEGIN IMMEDIATE"))
     upload = db.get(ReviewUpload, upload_id)
     if upload is None:
@@ -136,7 +140,7 @@ def fail_upload(db: Session, upload_id: str, code: str, message: str, *, force: 
     upload = db.get(ReviewUpload, upload_id)
     if upload is None:
         return None
-    if upload.status == "cancelled" or (upload.status == "review_queued" and not force):
+    if upload.status in {"cancelled", "failed"} or (upload.status == "review_queued" and not force):
         return upload
     temp_path = _absolute_upload_path(upload.temp_file_path)
     upload.status = "failed"

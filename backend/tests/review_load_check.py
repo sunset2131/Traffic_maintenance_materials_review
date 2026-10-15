@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main
 import review_task_router
+import services.review_upload_service as upload_service
 from db.models import Base, ReviewRun, System
 from pipeline.doc_parser import parse_material_directory
 from pipeline.archive_handler import extract_and_filter, material_workspace
@@ -97,7 +98,17 @@ async def exercise(directory, factory, archive):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://load", timeout=60) as client:
             with archive.open("rb") as source:
                 started = time.perf_counter()
-                response = await client.post(f"/api/systems/{system_id}/review/full", files={"file": (archive.name, source, "application/zip")})
+                created = await client.post("/api/review-uploads", json={"task_type": "existing_full", "system_id": system_id, "file_name": archive.name, "file_size": archive.stat().st_size})
+                if created.status_code != 201:
+                    raise AssertionError(created.text)
+                upload_id = created.json()["upload"]["id"]
+
+                async def chunks():
+                    while chunk := source.read(256 * 1024):
+                        yield chunk
+                        await asyncio.sleep(0.002)
+
+                response = await client.put(f"/api/review-uploads/{upload_id}/content", content=chunks(), headers={"Content-Type": "application/zip"})
                 upload_results.append({"status": response.status_code, "milliseconds": (time.perf_counter() - started) * 1000})
                 if response.status_code != 202:
                     raise AssertionError(response.text)
@@ -121,7 +132,7 @@ async def exercise(directory, factory, archive):
 
     clients = [asyncio.create_task(query_client(position)) for position in range(10)]
     started = time.perf_counter()
-    with patch.object(main, "SessionLocal", factory), patch.object(review_task_router, "SessionLocal", factory), patch.object(review_task_router, "UPLOAD_DIR", directory / "uploads"), patch.dict(os.environ, {"REVIEW_TASK_ID": "isolated-load-check", "REVIEW_WORKSPACE_PARENT": str(directory)}):
+    with patch.object(main, "SessionLocal", factory), patch.object(review_task_router, "SessionLocal", factory), patch.object(review_task_router, "UPLOAD_DIR", directory / "uploads"), patch.object(upload_service, "UPLOAD_DIR", directory / "uploads"), patch.dict(os.environ, {"REVIEW_TASK_ID": "isolated-load-check", "REVIEW_WORKSPACE_PARENT": str(directory)}):
         try:
             docs_and_blocks, *_results = await asyncio.gather(asyncio.to_thread(parse_archive), upload(1), upload(2), export(), asyncio.to_thread(simulated_model_wait))
         finally:
@@ -144,7 +155,7 @@ async def exercise(directory, factory, archive):
         "parsed_files": len(docs_and_blocks[0]),
         "parsed_blocks": len(docs_and_blocks[1]),
         "elapsed_seconds": round(time.perf_counter() - started, 2),
-        "transport": "ASGI in process; actual multipart, disk copy, SQLite and owned parser processes; model wait simulated",
+        "transport": "ASGI in process; streamed upload sessions, disk copy, SQLite and owned parser processes; model wait simulated",
     }
     if result["parsed_files"] != 3:
         raise AssertionError("Not all synthetic materials parsed")

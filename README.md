@@ -192,7 +192,7 @@ PowerShell 执行策略不影响 npm 时，也可以使用 `npm run dev`。
 | 审核限制 | `AI_TIMEOUT`、`AI_TOTAL_TIMEOUT`、`AI_MAX_RETRIES`、`MAX_TEXT_LENGTH` | SDK 请求超时、单次 AI 请求整体响应时限（默认 600 秒）、提取/评分请求次数预算和输入长度限制 |
 | 审核任务 | `REVIEW_MAX_UPLOAD_BYTES`、`REVIEW_MAX_QUEUED_TASKS`、`REVIEW_ITEM_CONCURRENCY`、`DEBUG_REVIEW_ENDPOINTS_ENABLED` | ZIP 上传默认 200 MiB、排队上限默认 20、一次审核内检查项并发数（默认 3，最大 8）和同步调试接口开关 |
 | 执行时限 | `REVIEW_TASK_TIMEOUT`、`REVIEW_FILE_TIMEOUT` | 正式审核整体默认 3600 秒，单个材料解析默认 300 秒 |
-| 请求并发 | `API_UPLOAD_CONCURRENCY`、`API_HEAVY_CONCURRENCY` | 上传接收与重请求各默认 2；槽满返回 429 和 `Retry-After: 5` |
+| 请求并发 | `API_UPLOAD_CONCURRENCY`、`API_HEAVY_CONCURRENCY` | 上传接收与重请求各默认 2；槽满返回 429 和 `Retry-After: 5`；上传会话另受 `UPLOAD_CREATED_TTL`、`UPLOAD_IDLE_TIMEOUT`、`UPLOAD_VALIDATING_TTL` 清理 |
 | 审核材料分类 | `MATERIAL_CLASSIFICATION_ENABLED`、`MATERIAL_CLASSIFICATION_CONCURRENCY`、`MATERIAL_CLASSIFICATION_CHUNK_SIZE`、`MATERIAL_CLASSIFICATION_MAX_CHUNKS` | 控制审核证据索引的 AI 分类及批次限制，不生成实体列表 |
 | 材料脱敏 | `MATERIAL_PRIVACY_REDACTION_ENABLED` | 控制审核报告、历史记录和 PDF/XLSX 导出中的 IP、URL、邮箱、电话、主机名和联系人是否脱敏；默认 `true` |
 | 审核通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 审核结束后的负责人邮件通知 |
@@ -429,8 +429,8 @@ npm.cmd run build
 - 正式审核整体默认最多 3600 秒（`REVIEW_TASK_TIMEOUT`），单个材料解析子进程默认 300 秒（`REVIEW_FILE_TIMEOUT`），Office 转换默认 60 秒。任务超时标记 `REVIEW_TASK_TIMEOUT`；停机/重启后的活动任务标记中断，需重新提交，原上传 ZIP 和历史审核记录保留。
 - `AI_TIMEOUT` 是 SDK 请求超时；`AI_TOTAL_TIMEOUT` 为单次 AI 请求子进程的整体响应时限，默认跟随 `AI_TIMEOUT`（默认 600 秒），覆盖响应读取。等待 AI 槽另有同等时限，每次重试单独计时；600 秒不是整轮审核或所有重试合计时限。SDK 自带重试关闭，提取/评分的 `AI_MAX_RETRIES` 默认 3 是实际请求次数预算，也计入格式回退请求。审核 AI 固定最多 3 槽，后台摘要单独 1 槽。
 - 正式审核由单 API 协调器串行启动独立子进程；一次审核内部的检查项可按 `REVIEW_ITEM_CONCURRENCY` 有限并发。Uvicorn 保持 `--workers 1`，`BACKEND_RELOAD` 默认 false；同库重复协调器会拒绝启动。
-- 上传接收和报告/清单导出、证据预览等重请求各默认并发 2，槽满返回 `429 UPLOAD_BUSY` 或 `429 HEAVY_REQUEST_BUSY`，带 `Retry-After: 5`；任务队列满仍为 `429 REVIEW_QUEUE_FULL`、`Retry-After: 30`。前端应按响应头延后重试，不把繁忙误报为上传中止。
-- 日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`，日期取日志初始化时的本地日期；使用 `RotatingFileHandler` 按大小轮转，单文件上限 20 MiB（20 × 1024 × 1024 字节），保留 3 个备份（`.1`～`.3`）。日志初始化时按文件修改时间清理超过 8 天的 `review-*.log*` 文件。日志记录请求 ID、任务阶段、文件耗时、AI 槽等待及请求耗时；正常任务轮询访问日志降噪。静态服务代理设置连接超时 10 秒、连接池等待 5 秒，读写保持无限等待；池满返回 `503 PROXY_POOL_TIMEOUT`，连接失败返回 `502 PROXY_CONNECTION_FAILED`。
+- 上传接收和报告/清单导出、证据预览等重请求各默认并发 2，槽满返回 `429 UPLOAD_BUSY` 或 `429 HEAVY_REQUEST_BUSY`，带 `Retry-After: 5`；任务队列满仍为 `429 REVIEW_QUEUE_FULL`、`Retry-After: 30`。上传会话接收前会预留名额，闲置会话默认 15 分钟未开始、120 秒无数据或校验 300 秒后标记 `UPLOAD_SESSION_EXPIRED` 并释放系统占用；前端应按响应头延后重试，不把繁忙误报为上传中止。
+- 日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`，日期取日志初始化时的本地日期；使用 `RotatingFileHandler` 按大小轮转，单文件上限 20 MiB（20 × 1024 × 1024 字节），保留 3 个备份（`.1`～`.3`）。日志初始化时按文件修改时间清理超过 8 天的 `review-*.log*` 文件。日志记录请求 ID、任务阶段、文件耗时、AI 槽等待及请求耗时；正常任务轮询访问日志降噪。静态服务代理设置连接超时 10 秒、连接池等待 5 秒、后端读取默认 300 秒、上传写入无数据默认 120 秒；超时返回 `504 PROXY_TIMEOUT` 或 `408 UPLOAD_IDLE_TIMEOUT`。
 - 审核报告源文件预览支持 PDF、DOC、DOCX、XLS、XLSX；Office 文件需要在后端机器安装 LibreOffice，或用 `LIBREOFFICE_PATH` 指定 `soffice` 可执行文件。TXT 保留证据文本，不提供版式预览。
 - 若已保存的证据原句无法在源文件中精确命中，仍可打开源文件 PDF，界面会说明未高亮；不会用相似内容代替证据。
 - 若模型接口不支持 `response_format=json_object`，进程会在首次失败后缓存该结果，后续请求不再携带该参数，避免每次都打两枪。

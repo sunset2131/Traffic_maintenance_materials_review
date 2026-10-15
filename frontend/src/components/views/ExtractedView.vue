@@ -190,7 +190,7 @@
               class="shrink-0 rounded-full px-1.5 py-0.5 text-[0.68rem] leading-none"
               :class="activeIdx === idx ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'"
             >
-              {{ item.rows.length }}
+              {{ item.row_count }}
             </span>
             <span
               v-if="item.isChanged"
@@ -215,7 +215,7 @@
             <span class="rounded bg-blue-50/80 px-2 py-0.5 text-xs font-medium text-blue-700 border border-blue-200/60">
               {{ currentSheet.sourceTitle }}
             </span>
-            <span>共 <strong class="font-semibold text-slate-700">{{ currentSheet.rows.length }}</strong> 条记录 · <strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列</span>
+            <span>共 <strong class="font-semibold text-slate-700">{{ currentSheet.row_count }}</strong> 条记录 · <strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列</span>
             <span
               v-if="currentSheet.sourceType === 'accounts'"
               class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500 border border-slate-200/60"
@@ -229,7 +229,7 @@
           </div>
 
           <div v-if="searchQuery" class="text-xs sm:text-[0.8125rem] text-slate-500">
-            筛选出 <strong class="text-blue-600 font-semibold">{{ filteredRows.length }}</strong> 条符合条件
+            筛选出 <strong class="text-blue-600 font-semibold">{{ totalRows }}</strong> 条符合条件
           </div>
         </div>
 
@@ -304,12 +304,19 @@
           </table>
 
           <!-- 无记录或无搜索匹配 -->
-          <div v-if="filteredRows.length === 0" class="py-12 text-center">
+          <div v-if="rowLoading" class="py-6 text-center text-sm text-slate-400">正在读取记录…</div>
+          <div v-else-if="rowError" class="py-6 text-center text-sm text-rose-600">{{ rowError }} <button type="button" class="ml-2 text-blue-600" @click="loadRows">重试</button></div>
+          <div v-else-if="filteredRows.length === 0" class="py-12 text-center">
             <p class="text-sm sm:text-base font-semibold text-slate-600">未找到匹配记录</p>
             <p class="mt-1 text-xs sm:text-sm text-slate-400">
               {{ searchQuery ? '请尝试清除或更改搜索关键字' : '当前工作表暂无数据行' }}
             </p>
           </div>
+        </div>
+        <div v-if="currentSheet" class="flex items-center justify-end gap-3 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+          <span>第 {{ page + 1 }} / {{ Math.max(1, Math.ceil(totalRows / PAGE_SIZE)) }} 页 · 每页 {{ PAGE_SIZE }} 条</span>
+          <button type="button" class="rounded border px-2 py-1 disabled:opacity-40" :disabled="rowLoading || page === 0" @click="page -= 1">上一页</button>
+          <button type="button" class="rounded border px-2 py-1 disabled:opacity-40" :disabled="rowLoading || (page + 1) * PAGE_SIZE >= totalRows" @click="page += 1">下一页</button>
         </div>
       </AppCard>
     </template>
@@ -320,7 +327,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { AlertCircle, Download, FileSpreadsheet, RotateCw, Search, Sparkles } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
-import { downloadSystemExtractionsXlsx, fetchSystemExtractions, retryAssetSummary } from '../../api'
+import { downloadSystemExtractionsXlsx, fetchExtractionMetadata, fetchExtractionRows, fetchAssetSummary, retryAssetSummary } from '../../api'
 import { readBlobError, readError, saveBlob } from '../../lib/format'
 
 const props = defineProps({
@@ -338,6 +345,15 @@ const downloadError = ref('')
 const selectedCategory = ref('all') // 'all' 或 WORKBOOK_LABELS 中的工作簿类型
 const activeIdx = ref(0)
 const searchQuery = ref('')
+const page = ref(0)
+const PAGE_SIZE = 100
+const pageRows = ref([])
+const totalRows = ref(0)
+const rowLoading = ref(false)
+const rowError = ref('')
+let dataController = null
+let rowsController = null
+let searchTimer = null
 
 let pollTimer = null
 let pollCount = 0
@@ -436,22 +452,45 @@ watch(categoryOptions, (options) => {
 
 const currentSheet = computed(() => displaySheets.value[activeIdx.value] || null)
 
-const filteredRows = computed(() => {
-  if (!currentSheet.value) return []
-  const rows = currentSheet.value.rows || []
-  const q = searchQuery.value.trim().toLowerCase()
-  if (!q) return rows
+const filteredRows = computed(() => pageRows.value)
 
-  return rows.filter((row) => {
-    const values = row.values || []
-    return values.some((val) => {
-      if (val === null || val === undefined) return false
-      if (typeof val === 'object' && val.formula) {
-        return val.formula.toLowerCase().includes(q)
-      }
-      return String(val).toLowerCase().includes(q)
-    })
-  })
+async function loadRows() {
+  rowsController?.abort()
+  const controller = new AbortController()
+  rowsController = controller
+  pageRows.value = []
+  rowError.value = ''
+  const sheet = currentSheet.value
+  const runId = extractions.value?.review_run_id
+  if (!sheet || !runId) {
+    totalRows.value = 0
+    rowLoading.value = false
+    return
+  }
+  rowLoading.value = true
+  try {
+    const result = await fetchExtractionRows(props.systemId, {
+      run_id: runId, workbook_type: sheet.sourceType, sheet_name: sheet.name,
+      offset: page.value * PAGE_SIZE, limit: PAGE_SIZE, q: searchQuery.value.trim(),
+    }, controller.signal)
+    if (controller.signal.aborted) return
+    pageRows.value = result.rows
+    totalRows.value = result.total
+  } catch (err) {
+    if (!controller.signal.aborted) rowError.value = readError(err, '读取工作表失败。')
+  } finally {
+    if (rowsController === controller) rowLoading.value = false
+  }
+}
+
+watch(currentSheet, () => { clearTimeout(searchTimer); page.value = 0; loadRows() })
+watch(page, loadRows)
+watch(searchQuery, () => {
+  rowsController?.abort()
+  rowLoading.value = true
+  pageRows.value = []
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => { page.value = 0; loadRows() }, 300)
 })
 
 // 将包含换行或括号说明的长表头拆分为主标题与副标题，避免列宽被长说明撑开。
@@ -562,22 +601,44 @@ function summaryStatusBadgeClass(status) {
 
 async function loadData(resetPoll = true) {
   if (!props.systemId) return
+  dataController?.abort()
+  clearTimeout(pollTimer)
+  const controller = new AbortController()
+  dataController = controller
   if (resetPoll) {
     pollCount = 0
     loading.value = true
   }
   error.value = ''
   try {
-    const res = await fetchSystemExtractions(props.systemId, props.runId)
+    clearTimeout(searchTimer)
+    const res = await fetchExtractionMetadata(props.systemId, props.runId, controller.signal)
+    if (controller.signal.aborted) return
     extractions.value = res
     schedulePoll()
   } catch (err) {
-    error.value = readError(err, '读取标准清单提取数据失败。')
+    if (!controller.signal.aborted) error.value = readError(err, '读取标准清单提取数据失败。')
   } finally {
-    if (resetPoll) {
+    if (resetPoll && dataController === controller) {
       loading.value = false
     }
   }
+}
+
+async function pollSummary() {
+  const systemId = props.systemId
+  const runId = extractions.value?.review_run_id
+  const controller = dataController
+  if (!runId || !controller || controller.signal.aborted) return
+  try {
+    const result = await fetchAssetSummary(systemId, runId, controller.signal)
+    if (controller.signal.aborted || dataController !== controller) return
+    if (extractions.value?.workbooks.assets) extractions.value.workbooks.assets.summary = result.summary
+    rowError.value = ''
+  } catch (err) {
+    if (!controller.signal.aborted) rowError.value = readError(err, '读取概述状态失败。')
+  }
+  if (!controller.signal.aborted) schedulePoll()
 }
 
 function schedulePoll() {
@@ -586,7 +647,7 @@ function schedulePoll() {
   if ((status === 'pending' || status === 'generating') && pollCount < MAX_POLLS) {
     pollCount += 1
     pollTimer = setTimeout(() => {
-      loadData(false)
+      pollSummary()
     }, 4000)
   }
 }
@@ -596,7 +657,7 @@ async function downloadXlsx() {
   downloadingXlsx.value = true
   downloadError.value = ''
   try {
-    const { blob, filename } = await downloadSystemExtractionsXlsx(props.systemId, props.runId)
+    const { blob, filename } = await downloadSystemExtractionsXlsx(props.systemId, extractions.value?.review_run_id || props.runId)
     saveBlob(blob, filename)
   } catch (err) {
     // 下载失败只提示本行，避免整页被错误卡片替换掉。
@@ -612,7 +673,9 @@ async function handleRetrySummary() {
   retryingSummary.value = true
   try {
     await retryAssetSummary(props.systemId, targetRunId)
-    await loadData(false)
+    if (extractions.value?.workbooks.assets) extractions.value.workbooks.assets.summary.status = 'pending'
+    pollCount = 0
+    await pollSummary()
   } catch (err) {
     error.value = readError(err, '重试生成概述失败。')
   } finally {
@@ -623,6 +686,8 @@ async function handleRetrySummary() {
 watch(
   () => [props.systemId, props.runId],
   () => {
+    rowsController?.abort()
+    extractions.value = null
     activeIdx.value = 0
     searchQuery.value = ''
     downloadError.value = ''
@@ -633,5 +698,8 @@ watch(
 
 onBeforeUnmount(() => {
   clearTimeout(pollTimer)
+  clearTimeout(searchTimer)
+  dataController?.abort()
+  rowsController?.abort()
 })
 </script>

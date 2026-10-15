@@ -41,8 +41,9 @@ from services.review_upload_service import (
     update_progress,
     upload_to_dict,
     validate_zip_file,
+    _validate_upload_identity,
 )
-from services.request_runtime import UploadLimitExceeded
+from services.request_runtime import UploadIdleTimeout, UploadLimitExceeded
 
 
 router = APIRouter()
@@ -109,6 +110,10 @@ async def receive_review_upload(upload_id: str, request: Request):
         await run_in_threadpool(_fail_upload, upload_id, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过大小限制。")
         await run_in_threadpool(_unlink_if_exists, temp_path)
         raise HTTPException(status_code=413, detail={"code": "REVIEW_UPLOAD_TOO_LARGE", "message": "上传文件超过大小限制。"})
+    except UploadIdleTimeout:
+        await run_in_threadpool(_fail_upload, upload_id, "UPLOAD_IDLE_TIMEOUT", "上传长时间未收到数据，请重新上传。")
+        await run_in_threadpool(_unlink_if_exists, temp_path)
+        raise HTTPException(status_code=408, detail={"code": "UPLOAD_IDLE_TIMEOUT", "message": "上传长时间未收到数据，请重新上传。"})
     except (ClientDisconnect, MultiPartException, ConnectionError):
         await run_in_threadpool(_fail_upload, upload_id, "UPLOAD_CLIENT_DISCONNECTED", "上传连接已断开，请重新上传。")
         await run_in_threadpool(_unlink_if_exists, temp_path)
@@ -376,6 +381,17 @@ def _cancel_upload(upload_id: str):
 def _read_upload(upload_id: str) -> dict | None:
     with SessionLocal() as db:
         upload = get_upload(db, upload_id)
+        return upload_to_dict(upload) if upload is not None else None
+
+
+def _preflight_upload(upload_id: str) -> dict | None:
+    with SessionLocal() as db:
+        upload = get_upload(db, upload_id)
+        if upload is not None and upload.status == "created":
+            try:
+                _validate_upload_identity(db, upload.task_type, upload.system_id, upload.base_run_id, exclude_upload_id=upload_id)
+            except ReviewTaskError as exc:
+                raise ReviewUploadError(exc.status_code, exc.code, exc.message, exc.context) from exc
         return upload_to_dict(upload) if upload is not None else None
 
 

@@ -2,6 +2,8 @@
 import logging
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from db.session import SessionLocal
 from db.models import System
@@ -47,11 +49,13 @@ async def download_extractions(system_id: int, run_id: int | None = Query(None, 
     return await run_heavy(_download_snapshot, system_id, run_id, "extractions")
 
 
-@router.get("/systems/{system_id}/extractions")
-def get_system_extractions(system_id: int, response: Response, run_id: int | None = Query(None, ge=1)):
+def _extraction_response(system_id, run_id, mode="full", workbook_type=None, sheet_name=None, offset=0, limit=100, query=""):
     try:
         with SessionLocal() as db:
-            result = list_run_extractions(db, system_id, run_id)
+            if mode in {"summary", "rows", "metadata"}:
+                result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary", metadata_only=mode == "metadata", workbook_type=workbook_type)
+            else:
+                result = list_run_extractions(db, system_id, run_id)
     except Exception:
         logger.exception("读取标准清单提取结果失败: system_id=%s run_id=%s", system_id, run_id)
         raise
@@ -59,12 +63,51 @@ def get_system_extractions(system_id: int, response: Response, run_id: int | Non
         raise HTTPException(status_code=404, detail={"code": "SYSTEM_NOT_FOUND", "message": "系统不存在。"})
     if result.get("not_found"):
         raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
-    response.headers["Cache-Control"] = "no-store"
-    return result
+    if mode == "metadata":
+        for workbook in result["workbooks"].values():
+            workbook["sheets"] = [
+                {
+                    "name": sheet["name"],
+                    "headers": sheet.get("headers", []),
+                    "row_count": sheet.get("row_count", len(sheet.get("rows", []))),
+                }
+                for sheet in workbook["sheets"]
+            ]
+    elif mode == "summary":
+        result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "summary": result["workbooks"].get("assets", {}).get("summary")}
+    elif mode == "rows":
+        workbook = result["workbooks"].get(workbook_type)
+        sheet = next((sheet for sheet in (workbook or {}).get("sheets", []) if sheet["name"] == sheet_name), None)
+        if sheet is None:
+            raise HTTPException(404, detail={"code": "EXTRACTION_SHEET_NOT_FOUND", "message": "工作簿或工作表不存在。"})
+        rows = sheet.get("rows", [])
+        search = query.strip().casefold()
+        matches = [row for row in rows if any(search in str(value.get("formula", "") if isinstance(value, dict) else value).casefold() for value in row.get("values", []) if value is not None)] if search else rows
+        result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "workbook_type": workbook_type, "sheet_name": sheet_name, "headers": sheet.get("headers", []), "row_count": len(rows), "total": len(matches), "offset": offset, "limit": limit, "rows": matches[offset:offset + limit]}
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
-@router.get("/systems/{system_id}/monitor-commands", summary="按审核轮次生成双 Shell 监控参考命令")
-def get_system_monitor_commands(system_id: int, response: Response, run_id: int | None = Query(None, ge=1)):
+@router.get("/systems/{system_id}/extractions")
+async def get_system_extractions(system_id: int, run_id: int | None = Query(None, ge=1)):
+    return await run_heavy(_extraction_response, system_id, run_id)
+
+
+@router.get("/systems/{system_id}/extractions/metadata")
+async def get_extraction_metadata(system_id: int, run_id: int | None = Query(None, ge=1)):
+    return await run_heavy(_extraction_response, system_id, run_id, "metadata")
+
+
+@router.get("/systems/{system_id}/extractions/rows")
+async def get_extraction_rows(system_id: int, workbook_type: str = Query(..., pattern="^(interfaces|assets|k8s|devices|accounts)$"), sheet_name: str = Query(..., min_length=1, max_length=200), run_id: int | None = Query(None, ge=1), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), q: str = Query("", max_length=200)):
+    return await run_heavy(_extraction_response, system_id, run_id, "rows", workbook_type, sheet_name, offset, limit, q)
+
+
+@router.get("/systems/{system_id}/extractions/assets-summary")
+async def get_extraction_summary(system_id: int, run_id: int | None = Query(None, ge=1)):
+    return await run_in_threadpool(_extraction_response, system_id, run_id, "summary")
+
+
+def _monitor_response(system_id, run_id):
     """只读已提取清单，不调用 AI、不执行命令；缺参返回待填模板。"""
     try:
         with SessionLocal() as db:
@@ -76,8 +119,12 @@ def get_system_monitor_commands(system_id: int, response: Response, run_id: int 
         raise HTTPException(status_code=404, detail={"code": "SYSTEM_NOT_FOUND", "message": "系统不存在。"})
     if result.get("not_found"):
         raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
-    response.headers["Cache-Control"] = "no-store"
-    return generate_monitor_commands(result)
+    return JSONResponse(generate_monitor_commands(result), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/systems/{system_id}/monitor-commands", summary="按审核轮次生成双 Shell 监控参考命令")
+async def get_system_monitor_commands(system_id: int, run_id: int | None = Query(None, ge=1)):
+    return await run_heavy(_monitor_response, system_id, run_id)
 
 
 @router.post("/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry", status_code=202)
