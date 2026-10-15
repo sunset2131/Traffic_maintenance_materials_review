@@ -242,6 +242,7 @@
     <UploadChecklistModal
       v-model="uploadChecklistOpen"
       @confirm="confirmUploadChecklist"
+      @notify="showToast"
     />
 
     <UploadModal

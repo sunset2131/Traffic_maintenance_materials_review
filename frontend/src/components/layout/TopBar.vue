@@ -87,12 +87,19 @@
             <p class="border-b border-slate-100 bg-slate-50/60 px-3.5 py-2 text-[0.68rem] font-semibold text-slate-500">
               下载纳管材料模板
             </p>
+            <!-- 容器模板按域区分，选错域会导致材料目录对不上模板。 -->
+            <p
+              v-if="hasContainerTemplate"
+              class="border-b border-slate-100 bg-slate-50/40 px-3.5 py-2 text-[0.68rem] leading-4 text-slate-400"
+            >
+              容器模板按域选择：BM 域用《BM域容器模板》，S 域用《S域容器模板》；OS 域没有容器模板。
+            </p>
             <p v-if="templatesLoading" class="flex items-center gap-2 px-3.5 py-4 text-xs text-slate-500">
               <LoaderCircle :size="13" class="animate-spin text-blue-500" /> 正在加载模板…
             </p>
             <p v-else-if="templateError" class="flex items-center justify-between gap-2 px-3.5 py-3 text-xs text-rose-600">
               <span>{{ templateError }}</span>
-              <button type="button" class="btn h-7 px-2 text-xs" @click="loadTemplates">重试</button>
+              <button type="button" class="btn h-7 px-2 text-xs" @click="loadTemplates({ force: true })">重试</button>
             </p>
             <ul v-else-if="templates.length" class="max-h-80 divide-y divide-slate-100/80 overflow-y-auto">
               <li v-for="template in templates" :key="template.id">
@@ -137,8 +144,8 @@ import {
   Menu, Plus, RefreshCw, Search, ShieldCheck, TriangleAlert,
 } from 'lucide-vue-next'
 import IconChip from '../ui/IconChip.vue'
-import { downloadMaterialTemplate, fetchMaterialTemplates } from '../../api'
-import { formatScore, readBlobError, readError } from '../../lib/format'
+import { useMaterialTemplates } from '../../composables/useMaterialTemplates'
+import { formatScore } from '../../lib/format'
 
 const props = defineProps({
   active: { type: String, default: 'overview' },
@@ -156,10 +163,17 @@ const searchOpen = ref(false)
 
 const templateWrap = ref(null)
 const templatesOpen = ref(false)
-const templates = ref([])
-const templatesLoading = ref(false)
-const templateError = ref('')
-const downloadingId = ref(null)
+const {
+  templates,
+  loading: templatesLoading,
+  error: templateError,
+  downloadingId,
+  load: loadTemplates,
+  download: downloadTemplateFile,
+} = useMaterialTemplates()
+
+// 只有服务端确实提供容器模板时才提示按域选择，避免没有该类模板的部署出现误导文案。
+const hasContainerTemplate = computed(() => templates.value.some((item) => item.id.includes('container')))
 
 const matches = computed(() => {
   const keyword = term.value.trim().toLowerCase()
@@ -194,46 +208,22 @@ function closeResults() {
 // 模板列表按需拉取一次，避免每次进入工作台都请求。
 async function toggleTemplates() {
   templatesOpen.value = !templatesOpen.value
-  if (templatesOpen.value && !templates.value.length && !templatesLoading.value) {
-    await loadTemplates()
-  }
-}
-
-async function loadTemplates() {
-  templatesLoading.value = true
-  templateError.value = ''
-  try {
-    templates.value = await fetchMaterialTemplates()
-  } catch (error) {
-    templateError.value = readError(error, '模板列表加载失败。')
-  } finally {
-    templatesLoading.value = false
-  }
+  if (templatesOpen.value) await loadTemplates()
 }
 
 async function downloadTemplate(template) {
-  if (downloadingId.value) return
-  downloadingId.value = template.id
-  try {
-    const { blob, filename } = await downloadMaterialTemplate(template.id)
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    URL.revokeObjectURL(url)
-    emit('notify', { title: '模板已开始下载', message: filename, tone: 'ok' })
-  } catch (error) {
+  const result = await downloadTemplateFile(template)
+  if (result.ok) {
+    emit('notify', { title: '模板已开始下载', message: result.filename, tone: 'ok' })
+    return
+  }
+  if (result.message) {
     emit('notify', {
       title: '模板下载失败',
-      message: await readBlobError(error, '模板下载失败，请稍后重试。'),
+      message: result.message,
       tone: 'bad',
       icon: TriangleAlert,
     })
-  } finally {
-    downloadingId.value = null
   }
 }
 
