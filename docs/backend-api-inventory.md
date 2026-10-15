@@ -1,6 +1,6 @@
 # 后端接口清单
 
-更新时间：2026-10-14
+更新时间：2026-10-15
 
 前端页面直接对接请先阅读 [前端接口调用指南](frontend-api-guide.md)，其中包含 JSON 会话创建、原始 ZIP 上传、取消与任务轮询、台账/监控命令渲染、摘要刷新和文件下载示例；本文保留完整的字段、错误码和 legacy multipart 兼容约定。
 
@@ -93,6 +93,20 @@
 - 查询：`active=true|false`、`recent=true|false`、`limit=1..100`；`active=true` 与 `recent=true` 不能同时使用。
 - 返回：`{"items":[Task]}`，无额外数量字段。默认列出活动任务；`recent=true` 列出最近任务。当前实现是否仅查活动任务由 `recent` 控制，不能用 `active=false` 获取历史。
 
+## 材料模板下载
+
+`GET /api/material-templates` 返回当前磁盘存在的模板数组，每项为 `{"id":"s-container-v2.1","name":"S域容器模板","filename":"统一运维纳管文档_S域_容器_V2.1.zip"}`。
+
+| ID | 名称 | ZIP 文件 |
+| --- | --- | --- |
+| `container-v1.2` | BM域容器模板 | `统一运维纳管文档_BM域_容器_V1.2.zip` |
+| `s-container-v2.1` | S域容器模板 | `统一运维纳管文档_S域_容器_V2.1.zip` |
+| `bm-v2.1` | BM域模板 | `统一运维纳管文档_BM域_V2.1.zip` |
+| `s-v2.1` | S域模板 | `统一运维纳管文档_S域_V2.1.zip` |
+| `os-v1` | OS操作系统模板 | `统一运维纳管文档_OS操作系统_V1.zip` |
+
+`GET /api/material-templates/{template_id}/download` 成功返回 `200 application/zip`，`Content-Disposition` 提供下载文件名；未知 ID 返回 `404 {"detail":"模板不存在"}`，文件缺失返回 `404 {"detail":"模板文件不存在"}`。BM 容器模板沿用原 ID，调用方应从列表读取显示名称和文件名；OS 没有容器模板。
+
 ## 系统、记录与报告
 
 ### `GET /api/systems`
@@ -110,7 +124,7 @@
 
 ### 标准清单信息提取
 
-审核提交成功后，后端从 BM/S V2.1 模板指定的接口清单、系统资产表提取 Sheet 表头和单元格值；BM 域另会提取可选的 `8.资产配置管理/8.2 容器K8S资产表.xlsx`。不检索其他文档，不调用 AI 进行字段提取或去重，不影响审核评分。K8S文件只在当前审核上传压缩包中精确匹配到时才出现在响应中；完整审核或复审材料未提交该文件时，不生成/继承 `workbooks.k8s`，前端可据此不渲染。无上传材料的人工确认通过轮次仍继承快照。解析失败且存在历史数据时返回旧值并标记 `stale`。每轮历史独立保留。重复行、重复名称原样返回；变化只报告 Sheet 名，重排序不算变化、重复数量变化算变化。资产清单的 `系统信息` 不作为普通表返回，但其两组字段纳入 AI 摘要和 Sheet 级变化检测；填写说明仍返回前端。AI 摘要输入排除填写说明和示例行，只异步生成系统概述；状态通过下方查询读取，失败可单独重试。
+审核提交成功后，后端从 BM/S V2.1 模板指定的接口清单、系统资产表提取 Sheet 表头和单元格值；BM 域另会提取可选的 `8.资产配置管理/8.2 容器K8S资产表.xlsx`，S 域对应 `5.资产配置管理/5.2 容器K8S资产表.xlsx`；OS 域没有 K8S 清单。不检索其他文档，不调用 AI 进行字段提取或去重，不影响审核评分。K8S文件只在当前审核上传压缩包中精确匹配到时才出现在响应中；完整审核或复审材料未提交该文件时，不生成/继承 `workbooks.k8s`，前端可据此不渲染。无上传材料的人工确认通过轮次仍继承快照。解析失败且存在历史数据时返回旧值并标记 `stale`。每轮历史独立保留。重复行、重复名称原样返回；变化只报告 Sheet 名，重排序不算变化、重复数量变化算变化。资产清单的 `系统信息` 不作为普通表返回，但其两组字段纳入 AI 摘要和 Sheet 级变化检测；填写说明仍返回前端。AI 摘要输入排除填写说明和示例行，只异步生成系统概述；状态通过下方查询读取，失败可单独重试。
 
 #### `GET /api/systems/{system_id}/extractions?run_id={run_id}`
 
@@ -143,7 +157,7 @@ OS 响应示例（字段值按实际上传内容返回）：
 ```
 
 - `run_id` 可选，省略时读取最新审核轮次；轮次必须属于路径中的系统。
-- 成功 `200` 返回系统 ID、审核轮次 ID/序号；BM/S 返回 `workbooks.interfaces` 和 `workbooks.assets`，OS 返回 `workbooks.devices` 和 `workbooks.accounts`。BM 域当轮确实提交并解析了K8S工作簿时才额外返回 `workbooks.k8s`，S/OS域及K8S文件缺失的完整审核响应不包含该键。
+- 成功 `200` 返回系统 ID、审核轮次 ID/序号；BM/S 返回 `workbooks.interfaces` 和 `workbooks.assets`，OS 返回 `workbooks.devices` 和 `workbooks.accounts`。BM/S 域当轮提交 K8S 工作簿时额外返回 `workbooks.k8s`；解析错误通过其状态及 `error` 字段返回。OS 域及 K8S 文件缺失的完整审核/上传复审响应不包含该键。
 - 每项含 `status`、`source_run_id`、`source_file`、`sheets`、`changes`、`error`。状态为 `ready`、`inherited`、`stale`、`missing`、`failed` 或 `ambiguous`。`stale` 与 `inherited` 仍返回来源快照的表格数据；错误结构为 `{code,message}`。
 - Sheet 按上传工作簿顺序返回 `name`、有序 `headers`、`rows`；每行含原始 Excel `row_number` 和与表头顺序对应的 `values` 数组。空单元格为 null；重复表头/行保留。除 OS 账号表清除公式外，无缓存值的公式为 `{"formula":"=...","cached":false}`。
 - changes 含 `status`（`baseline|unchanged|changed|unavailable`）、`from_run_id` 及新增/删除/修改的 Sheet 名数组，不返回单元格值差异。
@@ -169,7 +183,7 @@ OS 响应示例（字段值按实际上传内容返回）：
 - `run_id` 可选并须为正整数；省略时与信息提取接口一致读取系统最新审核轮次。成功返回 `200` 及 `Cache-Control: no-store`；系统不存在 `404 SYSTEM_NOT_FOUND`；轮次不存在或不属于该系统 `404 REVIEW_RUN_NOT_FOUND`；非法参数 `422`。尚无审核轮次时返回 `404 REVIEW_RUN_NOT_FOUND`。
 - 无可用清单仍返回 `200`、固定六类空数组及 `workbook_states`。`ready`、`inherited`、`stale` 且有 Sheet 快照时才生成项；继承/过期来源保留 `source_run_id`、状态，`stale` 项带 `STALE_SOURCE` 警告。
 - 一项一个指标；TCP 与 HTTP 各拆状态/耗时，磁盘拆总量/可用量/使用率。每项含稳定于同一轮次的 `item_id`、`check_type`、`target`、总体及 Shell 级 `readiness`、`missing_parameters`、`warnings`、`source` 和 `commands.bash/powershell`。ready 仅表示参数完整，不表示目标可达。缺字段或 Shell 平台不兼容时返回 `template` 和明确占位符；禁止推测默认端口、容器 context 或跨表关联。
-- 仅读取 BM/S 资产工作表中的物理主机、云主机、数据库及特殊服务器、中间件、文件系统规划；OS 只从交维设备清单、文件系统规划取主机与磁盘，不读取 OS 账号表/6.1。OS `存储网IP` 参与主机拨测，`外接存储IP（如有使用需填写）` 不作为该主机地址。BM 可选 K8S 表以 Service 的 EndpointSlice 就绪端点作为容器检查。接口清单仅接受 HTTP/HTTPS URL，默认命令使用 GET；非 GET 方法附 `HTTP_METHOD_NOT_TESTED`。中间件端口与进程分开；Nginx、Keepalived、Tomcat、Hadoop 明确角色、Apache HTTP Server/httpd、Codis 明确角色、ZooKeeper 服务端角色、Storm 明确 Nimbus/Supervisor 角色有静态映射，未知产品或角色返回待填进程标识。材料中的启动/停止命令、密码和脚本不会用于命令。
+- 仅读取 BM/S 资产工作表中的物理主机、云主机、数据库及特殊服务器、中间件、文件系统规划；OS 只从交维设备清单、文件系统规划取主机与磁盘，不读取 OS 账号表/6.1。OS `存储网IP` 参与主机拨测，`外接存储IP（如有使用需填写）` 不作为该主机地址。BM/S 可选 K8S 表以 Service 的 EndpointSlice 就绪端点作为容器检查。接口清单仅接受 HTTP/HTTPS URL，默认命令使用 GET；非 GET 方法附 `HTTP_METHOD_NOT_TESTED`。中间件端口与进程分开；Nginx、Keepalived、Tomcat、Hadoop 明确角色、Apache HTTP Server/httpd、Codis 明确角色、ZooKeeper 服务端角色、Storm 明确 Nimbus/Supervisor 角色有静态映射，未知产品或角色返回待填进程标识。材料中的启动/停止命令、密码和脚本不会用于命令。
 - 输出契约：存活/状态/进程/K8S 输出 `OK` 或 `ERROR`；TCP/HTTP 耗时为毫秒；磁盘大小为 bytes，使用率为 percent；失败输出 `ERROR` 并非零退出。命令执行位置为 `remote`、`local` 或 `kubeconfig`，依赖在每个 Shell 命令中列出。
 - `monitor-commands-v2` 返回单行 Bash/PowerShell 命令。item 新增 `ip_list`、`monitor_service_name`、`alarm_level`、`check_interval_seconds`、`expected_business_impact`；Shell 对象新增 `execution_label`，原字段保留。`local` 显示“适用于本机”（检查执行主机自身），`remote` 显示“适用于所有机器”（其他机器检查我方目标），`kubeconfig` 显示“适用于所有机器（需配置集群访问权限）”。前端可使用该标签替换原“监控机远程拨测”。
 - `ip_list` 为目标 IP 字符串数组，通常一个元素；未知绑定或域名目标为空，不做 DNS 查询或跨表关联。接口 URL 的 IP 字面量可进入列表，域名仍保留在 `target.url`。`monitor_service_name` 按目标及检查类型生成，通常等于 title，不保证唯一。检测命令直接使用 `commands.bash.command` / `commands.powershell.command`。
@@ -506,7 +520,7 @@ CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`
 
 附加字段：`review_scope=full|partial|merged`、`target_item_names:string[]`；复审另有 `recheck_scope=partial`、`raw_review_scope`、可选 `missing_target_items`。人工确认报告额外有 `force_pass`、`force_pass_base_run_id`、`force_pass_base_run_no`。历史报告允许缺少这些字段。
 
-所有审核报告响应均不再包含 `extracted_information`。历史旧实体信息不删除；已删除的全材料实体提取接口不恢复。当前新增的标准清单提取仅读取模板固定的两个工作簿，不生成主机/账号实体，也不参与审核结论。审核、复审、证据、报告导出和通知发送功能保持保留。
+所有审核报告响应均不再包含 `extracted_information`。历史旧实体信息不删除；已删除的全材料实体提取接口不恢复。当前标准清单提取仅读取各域固定清单及 BM/S 可选 K8S 工作簿，不生成主机/账号实体，也不参与审核结论。审核、复审、证据、报告导出和通知发送功能保持保留。
 
 ## 通用错误与下载规则
 

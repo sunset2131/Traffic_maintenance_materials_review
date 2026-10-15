@@ -318,6 +318,10 @@ SMTP_USE_SSL=true
 
 检查项、必需字段和同义词统一维护在 `backend/rules.json`。
 
+BM/S 的容器 K8S 资产表为可选材料：BM 使用 `8.资产配置管理/8.2 容器K8S资产表.xlsx`，S 使用 `5.资产配置管理/5.2 容器K8S资产表.xlsx`。未提交不扣分，提取接口不返回 `workbooks.k8s`；提交后检查实际部署记录，跳过分组标题和示例，配额、用途、负责人等按普通完整性提醒。提取、分页、变化提示、XLSX 导出及监控命令共用现有接口；每轮保留独立快照，上传复审未提交 K8S 不沿用旧表，无材料的人工确认通过仍可继承。OS 没有 K8S 清单。
+
+容器模板下载 ID `container-v1.2` 保持兼容，对应 `统一运维纳管文档_BM域_容器_V1.2.zip`（BM域容器模板）；新增 `s-container-v2.1` 对应 `统一运维纳管文档_S域_容器_V2.1.zip`（S域容器模板）。普通 BM/S/OS 模板继续提供，部署时需同步 `resources/material-templates/`。
+
 ### OS 域（11 项）
 
 交维设备清单、安全评估、主机镜像配置、高可用演练、故障记录、监控交接、备份策略、集成方案、网络策略审核、日志保留、后台账号。依据 `统一运维纳管文档_OS操作系统_V1` 更新后的模板检查，已删除的 1.3 不作为缺项。
@@ -379,7 +383,7 @@ AI-1/
 | `GET` | `/api/review-runs/{run_id}/report.pdf` | 下载 PDF 报告 |
 | `GET` | `/api/review-runs/{run_id}/report.xlsx` | 下载 XLSX 报告 |
 | `GET` | `/api/material-templates` | 获取可下载的纳管材料模板列表 |
-| `GET` | `/api/material-templates/{template_id}/download` | 下载指定模板 ZIP；当前 ID：`container-v1.2`、`bm-v2.1`、`s-v2.1`、`os-v1` |
+| `GET` | `/api/material-templates/{template_id}/download` | 下载指定模板 ZIP；当前 ID：`container-v1.2`、`s-container-v2.1`、`bm-v2.1`、`s-v2.1`、`os-v1` |
 | `GET/PUT` | `/api/systems/{system_id}/contacts` | 查询或覆盖负责人 |
 `/api/review-runs/{run_id}/notifications` 和确认交维邮件相关 API 已不再注册。原审核通知记录及交维邮件历史仍保留在数据库中，但不提供应用内查询或发送入口。`POST /api/review`、`POST /api/test/raw` 和 `POST /api/test/pipeline` 是保留的调试接口。
 

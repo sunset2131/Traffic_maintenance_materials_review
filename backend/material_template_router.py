@@ -8,8 +8,12 @@ router = APIRouter()
 TEMPLATE_DIR = BASE_DIR / "resources" / "material-templates"
 TEMPLATES = {
     "container-v1.2": {
-        "name": "容器模板",
-        "filename": "统一运维纳管文档_容器_V1.2.zip",
+        "name": "BM域容器模板",
+        "filename": "统一运维纳管文档_BM域_容器_V1.2.zip",
+    },
+    "s-container-v2.1": {
+        "name": "S域容器模板",
+        "filename": "统一运维纳管文档_S域_容器_V2.1.zip",
     },
     "bm-v2.1": {
         "name": "BM域模板",

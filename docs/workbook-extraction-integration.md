@@ -64,7 +64,7 @@ curl -OJ "http://192.168.70.86:9089/api/systems/5/extractions.xlsx?run_id=14"
 4. 保存 `system_id`、`review_run_id`、工作簿 `source_run_id`、`status`、Sheet `name`、`row_number` 作为来源。轮次成功保存不等于审核通过，审核结论另读 Run.status；提取接口不会过滤未通过系统。
 5. 查历史时先读 `GET /api/systems/{id}/runs`，使用轮次对象的 `id` 作为 `run_id`，不是 `run_no`。原始 ZIP 被移动时已持久化快照仍可读取，但重解析或证据预览需要原 ZIP。
 
-BM/S 返回 `workbooks.interfaces`、`workbooks.assets`；BM 提交可选 K8S 表时另有 `workbooks.k8s`。OS 返回 `workbooks.devices`、`workbooks.accounts`，没有 `assets`、`interfaces` 或 AI 概述。OS 设备表包含交维设备清单、文件系统规划、用户规划、网络映射关系四个 Sheet；6.1 监控清单只审核、不提取。
+BM/S 返回 `workbooks.interfaces`、`workbooks.assets`；两域提交可选 K8S 表时另有 `workbooks.k8s`，BM 路径为 `8.资产配置管理/8.2 容器K8S资产表.xlsx`，S 路径为 `5.资产配置管理/5.2 容器K8S资产表.xlsx`。元数据、分页行及导出接口同样支持 S 域 K8S；上传轮次未提供可选表则省略该键，历史轮次保留。OS 返回 `workbooks.devices`、`workbooks.accounts`，没有 `assets`、`interfaces`、`k8s` 或 AI 概述。OS 设备表包含交维设备清单、文件系统规划、用户规划、网络映射关系四个 Sheet；6.1 监控清单只审核、不提取。
 
 ## 字段映射
 
@@ -81,7 +81,7 @@ BM/S 返回 `workbooks.interfaces`、`workbooks.assets`；BM 提交可选 K8S �
 | 规划账号 | BM/S `assets` 或 OS `devices` / `用户规划` | `主机名/主机组`、`帐号名`、`用户ID`、`主组名`、`组ID`、`关联组`、`路径目录`、`用途`；账号规划与实际账号区分 |
 | 数据源 | BM/S `assets` / `数据库源清单` | `模块名`、`服务器`、`数据库用户`、`处理人`、`数据源配置文件位置` |
 | 外部接口 | BM/S `interfaces` / `接口信息` | `接口名称`、`接口类型`、`接口用途`、`提供方`、`使用方`、`URL/地址`、`请求方法`、`输入参数（选填）`、`输出参数（选填）` |
-| 容器服务 | BM 可选 `k8s` / `容器K8S资产清单` | `集群名称`、`命名空间`、`服务名称`、`是否启用`、`映射端口`、`镜像名称`、`镜像仓库`、`部署方式`、`副本数量`、`镜像版本` 等 |
+| 容器服务 | BM/S 可选 `k8s` / `容器K8S资产清单` | `集群名称`、`命名空间`、`服务名称`、`是否启用`、`映射端口`、`镜像名称`、`镜像仓库`、`部署方式`、`副本数量`、`镜像版本` 等 |
 | OS 交维设备 | OS `devices` / `交维设备清单` | `业务IP`、`管理IP（如有）`、`存储网IP`、`MDNC IP`、`登陆端口`、`操作系统类型及版本`、`所属应用模块`、`业务集群信息`；当前主表没有独立主机名列 |
 | OS 实际账号 | OS `accounts` / `主机账号清单` | `主机名`、`主机IP`、`用户名`、`账号类型`、`用途`、责任人及联系方式；密码列已删除 |
 | 网络映射 | BM/S `assets` 或 OS `devices` / `网络映射关系` | `IP网段`、`MDCN网映射地址`，不自动展开为主机地址 |

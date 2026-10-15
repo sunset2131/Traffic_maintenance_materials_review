@@ -425,7 +425,7 @@ const summary = await apiJson(`/systems/${systemId}/extractions/assets-summary?r
 
 按域渲染：
 
-- BM/S：渲染 `interfaces` 和 `assets`；BM 只有在响应中存在 `k8s` 时才渲染 K8S。
+- BM/S：渲染 `interfaces` 和 `assets`；两域都只在响应中存在 `k8s` 时才渲染 K8S。BM 来源为 `8.资产配置管理/8.2 容器K8S资产表.xlsx`，S 来源为 `5.资产配置管理/5.2 容器K8S资产表.xlsx`。元数据、分页行、XLSX 导出及监控命令接口沿用现有调用方式。
 - OS：渲染 `devices` 和 `accounts`。
 - 不要因为某个可选工作簿键不存在而显示解析失败；K8S 缺失表示材料没有提交该可选表。
 - `status` 为 `ready`、`inherited`、`stale` 时可以渲染 `sheets`；`missing`、`failed`、`ambiguous` 时显示状态和 `error`。
@@ -601,7 +601,7 @@ const templates = await apiJson<{ id: string; name: string; filename: string }[]
 // 下载：/api/material-templates/{id}/download
 ```
 
-可用模板由服务器实际文件决定，前端不要写死不存在的模板。当前 ID 包括 `container-v1.2`、`bm-v2.1`、`s-v2.1`、`os-v1`。
+可用模板由服务器实际文件决定，前端不要写死不存在的模板。当前 ID 包括 `container-v1.2`、`s-container-v2.1`、`bm-v2.1`、`s-v2.1`、`os-v1`。`container-v1.2` 保持兼容，名称改为“BM域容器模板”，文件改为 `统一运维纳管文档_BM域_容器_V1.2.zip`；新增 `s-container-v2.1` 为“S域容器模板”，文件为 `统一运维纳管文档_S域_容器_V2.1.zip`。OS 不提供容器模板。
 
 ## 10. 系统维护操作
 

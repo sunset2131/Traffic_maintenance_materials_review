@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import create_engine, event
 import httpx
 from sqlalchemy.orm import sessionmaker
@@ -24,6 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from db.models import Base, K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
 from services import workbook_extraction_service as extraction
 import workbook_extraction_router as router_module
+from services.monitor_command_service import generate_monitor_commands
+from services.workbook_export import build_extractions_xlsx
 
 
 class WorkbookExtractionTest(unittest.TestCase):
@@ -60,12 +62,69 @@ class WorkbookExtractionTest(unittest.TestCase):
         sheet.append([None, None, None, None])
         sheet.append(["【示例】正式环境", "prod-cluster-01", "business", "example-service"])
         sheet.append(["正式环境", "prod-cluster-02", "orders", "orders-api"])
-        path = extraction.TEMPLATES["BM"]["k8s"]
-        result = extraction.extract_workbooks(self._archive({path: self._xlsx(workbook)}), "BM")
-        self.assertEqual(result["k8s"]["status"], "ready")
-        self.assertEqual(result["k8s"]["sheets"][0]["headers"], [None, "集群名称", "命名空间", "服务名称"])
-        self.assertEqual(result["k8s"]["sheets"][0]["rows"], [{"row_number": 5, "values": ["正式环境", "prod-cluster-02", "orders", "orders-api"]}])
-        self.assertNotIn("k8s", extraction.extract_workbooks(self._archive({}), "S"))
+        for domain in ("BM", "S"):
+            with self.subTest(domain=domain):
+                path = extraction.TEMPLATES[domain]["k8s"]
+                result = extraction.extract_workbooks(self._archive({"system/" + path: self._xlsx(workbook)}), domain)
+                self.assertEqual(result["k8s"]["status"], "ready")
+                self.assertEqual(result["k8s"]["sheets"][0]["headers"], [None, "集群名称", "命名空间", "服务名称"])
+                self.assertEqual(result["k8s"]["sheets"][0]["rows"], [{"row_number": 5, "values": ["正式环境", "prod-cluster-02", "orders", "orders-api"]}])
+                self.assertEqual(extraction.extract_workbooks(self._archive({}), domain)["k8s"]["status"], "missing")
+        self.assertNotIn("k8s", extraction.extract_workbooks(self._archive({}), "OS"))
+
+    def test_s_k8s_round_snapshots_metadata_rows_export_and_monitor(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "容器K8S资产清单"
+        sheet.append(["环境状态", "集群信息", None, "K8S服务详细信息"])
+        sheet.append([None, "集群名称", "命名空间", "服务名称"])
+        sheet.append(["正式环境", "prod", "orders", "orders-api"])
+        path = extraction.TEMPLATES["S"]["k8s"]
+        first_parsed = extraction.extract_workbooks(self._archive({path: self._xlsx(workbook)}), "S")
+        sheet["D3"] = "orders-api-v2"
+        second_parsed = extraction.extract_workbooks(self._archive({path: self._xlsx(workbook)}), "S")
+        with self.Session() as db:
+            system = System(system_key="k8s_S", system_name="orders", normalized_name="orders", domain="S")
+            db.add(system)
+            db.flush()
+            first = self._run(db, system, 1)
+            extraction.stage_run_extractions(db, first, first_parsed)
+            db.flush()
+            second = self._run(db, system, 2)
+            extraction.stage_run_extractions(db, second, second_parsed, first.id)
+            db.flush()
+            snapshot = extraction.list_run_extractions(db, system.id, second.id)
+            self.assertEqual(snapshot["workbooks"]["k8s"]["changes"]["changed"], [sheet.title])
+            original = extraction.list_run_extractions(db, system.id, first.id)
+            self.assertEqual(original["workbooks"]["k8s"]["sheets"][0]["rows"][0]["values"][-1], "orders-api")
+            third = self._run(db, system, 3)
+            extraction.stage_run_extractions(db, third, extraction.extract_workbooks(self._archive({}), "S"), second.id)
+            db.flush()
+            self.assertNotIn("k8s", extraction.list_run_extractions(db, system.id, third.id)["workbooks"])
+            fourth = self._run(db, system, 4)
+            extraction.stage_inherited_extractions(db, second.id, fourth)
+            db.flush()
+            self.assertEqual(extraction.list_run_extractions(db, system.id, fourth.id)["workbooks"]["k8s"]["status"], "inherited")
+            system.latest_run_id = second.id
+            db.commit()
+            system_id, run_id = system.id, second.id
+        app = FastAPI()
+        app.include_router(router_module.router, prefix="/api")
+        with patch.object(router_module, "SessionLocal", self.Session), TestClient(app) as client:
+            prefix = f"/api/systems/{system_id}/extractions"
+            metadata = client.get(prefix + "/metadata").json()["workbooks"]["k8s"]
+            self.assertEqual(metadata["source_file"], path)
+            self.assertEqual(metadata["sheets"][0]["row_count"], 1)
+            self.assertNotIn("rows", metadata["sheets"][0])
+            response = client.get(prefix + "/rows", params={"run_id": run_id, "workbook_type": "k8s", "sheet_name": sheet.title, "q": "v2"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["rows"][0]["values"][-1], "orders-api-v2")
+        exported = load_workbook(io.BytesIO(build_extractions_xlsx(snapshot, "orders")))
+        self.assertEqual(exported["容器K8S_" + sheet.title]["D2"].value, "orders-api-v2")
+        exported.close()
+        monitors = generate_monitor_commands(snapshot)
+        container = next(category for category in monitors["categories"] if category["key"] == "container")
+        self.assertEqual(container["items"][0]["target"]["service_name"], "orders-api-v2")
 
     def test_archive_size_limits_accept_large_docs_and_keep_safety_bounds(self):
         workbook = Workbook()
@@ -324,7 +383,7 @@ class WorkbookExtractionTest(unittest.TestCase):
 
     @staticmethod
     def _run(db, system, run_no):
-        run = ReviewRun(system_id=system.id, run_no=run_no, review_type="full", status="failed", result_message="failed", domain="BM", system_name=system.system_name, merged_report_json="{}", raw_report_json="{}")
+        run = ReviewRun(system_id=system.id, run_no=run_no, review_type="full", status="failed", result_message="failed", domain=system.domain, system_name=system.system_name, merged_report_json="{}", raw_report_json="{}")
         db.add(run)
         db.flush()
         return run
@@ -372,6 +431,9 @@ class WorkbookExtractionTest(unittest.TestCase):
         self.assertEqual(extraction.extract_workbooks(self._archive({path: data}), "S")["interfaces"]["status"], "missing")
         self.assertEqual(extraction.extract_workbooks(self._archive({"../" + path: data}), "BM")["interfaces"]["status"], "missing")
         self.assertEqual(extraction.extract_workbooks(self._archive({"first/" + path: data, "second/" + path: data}), "BM")["interfaces"]["status"], "ambiguous")
+        spaced_path = path.replace("1.2", "1.2 ")
+        self.assertEqual(extraction.extract_workbooks(self._archive({spaced_path: data}), "BM")["interfaces"]["status"], "ready")
+        self.assertEqual(extraction.extract_workbooks(self._archive({path: data, spaced_path: data}), "BM")["interfaces"]["status"], "ambiguous")
 
     def test_dimension_limit(self):
         workbook = Workbook()
@@ -387,20 +449,32 @@ class WorkbookExtractionTest(unittest.TestCase):
             root = material_root / f"统一运维纳管文档_{domain}域_V2.1"
             if not root.exists():
                 self.skipTest("本机未提供模板")
-            files = {name: (root / name).read_bytes() for name in extraction.TEMPLATES[domain].values()}
+            files = {name: (root / name).read_bytes() for name in extraction.TEMPLATES[domain].values() if (root / name).is_file()}
             result = extraction.extract_workbooks(self._archive(files), domain)
             self.assertEqual(result["interfaces"]["status"], "ready")
             self.assertEqual(result["assets"]["status"], "ready")
             self.assertEqual(len(result["interfaces"]["sheets"][0]["headers"]), 10)
             self.assertEqual(len(result["assets"]["sheets"]), 10)
             self.assertNotIn("系统信息", [sheet["name"] for sheet in result["assets"]["sheets"]])
-            if domain == "BM":
+            if extraction.TEMPLATES[domain]["k8s"] in files:
                 self.assertEqual(result["k8s"]["status"], "ready")
                 self.assertEqual(result["k8s"]["sheets"][0]["name"], "容器K8S资产清单")
                 self.assertEqual(len(result["k8s"]["sheets"][0]["headers"]), 19)
                 self.assertTrue(result["k8s"]["sheets"][0]["rows"])
             else:
-                self.assertNotIn("k8s", result)
+                self.assertEqual(result["k8s"]["status"], "missing")
+
+    def test_downloadable_container_templates(self):
+        from material_template_router import TEMPLATE_DIR, TEMPLATES
+        for template_id, domain in (("container-v1.2", "BM"), ("s-container-v2.1", "S")):
+            with self.subTest(domain=domain):
+                archive = (TEMPLATE_DIR / TEMPLATES[template_id]["filename"]).read_bytes()
+                result = extraction.extract_workbooks(archive, domain)
+                self.assertEqual(result["interfaces"]["status"], "ready")
+                self.assertEqual(result["assets"]["status"], "ready")
+                self.assertEqual(result["k8s"]["status"], "ready")
+                self.assertEqual(result["k8s"]["source_file"], extraction.TEMPLATES[domain]["k8s"])
+                self.assertEqual(len(result["k8s"]["sheets"][0]["headers"]), 19)
 
     def test_retry_endpoint_is_idempotent_and_keeps_table_data(self):
         with self.Session() as db:

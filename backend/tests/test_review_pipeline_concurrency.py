@@ -1,9 +1,11 @@
 import sys
+import json
 import threading
 import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -247,6 +249,23 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
                 self.assertTrue(optional.issubset(required))
                 self.assertTrue(critical.isdisjoint(optional))
                 self.assertTrue(set(rule.get("semantic_critical_fields", [])).issubset(critical))
+
+    def test_optional_container_rules_reach_ai_scoring_for_both_domains(self):
+        from pipeline import ai_decision
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"score_detail":{"compliance":30,"evidence_quality":15,"defect_risk":15},"reason":"checked","missing_fields":[],"suggestions":[]}'))])
+        for domain, workbook_number in (("BM", "8.2"), ("S", "5.2")):
+            with self.subTest(domain=domain):
+                rule = next(rule for rule in orchestrator.load_rules() if rule["name"] == "资产配置管理" and domain in rule["domains"])
+                with patch.object(ai_decision, "create_chat_completion", return_value=response) as request:
+                    ai_decision._request_ai_score(rule, {}, {}, [], [], [], "部署信息", {})
+                prompt = request.call_args.kwargs["messages"][1]["content"]
+                payload = json.loads(prompt.split("【结构化输入】\n", 1)[1].split("\n\n【材料证据】", 1)[0])
+                criteria = "\n".join(payload["semantic_criteria"])
+                self.assertIn(workbook_number + " 容器K8S资产表.xlsx", criteria)
+                self.assertIn("文件不存在时不得作为缺项或扣分理由", criteria)
+                self.assertIn("文件存在时必须检查其实际容器部署记录", criteria)
+                self.assertIn("不是实际部署证据", criteria)
+                self.assertFalse(any("K8S" in field for field in payload["required_fields"]))
 
 
 if __name__ == "__main__":

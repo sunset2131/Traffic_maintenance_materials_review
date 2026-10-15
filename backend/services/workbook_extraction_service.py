@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import posixpath
+import re
 import zipfile
 from collections import Counter
 from datetime import date, datetime, time, timedelta
@@ -33,7 +34,7 @@ MAX_SUMMARY_ROWS_PER_SHEET = 100
 PROMPT_VERSION = "asset-workbook-summary-v2"
 TEMPLATES = {
     "BM": {"interfaces": "1.统一服务台/1.2与其他系统的接口列表.xlsx", "assets": "8.资产配置管理/8.1 系统资产表.xlsx", "k8s": "8.资产配置管理/8.2 容器K8S资产表.xlsx"},
-    "S": {"interfaces": "2.系统故障处理服务/2.4 与其他系统的接口列表.xlsx", "assets": "5.资产配置管理/5.1 系统资产表.xlsx"},
+    "S": {"interfaces": "2.系统故障处理服务/2.4 与其他系统的接口列表.xlsx", "assets": "5.资产配置管理/5.1 系统资产表.xlsx", "k8s": "5.资产配置管理/5.2 容器K8S资产表.xlsx"},
     "OS": {"devices": "1.交维设备清单/1.1 交维设备清单.xlsx", "accounts": "11.后台账号/11.1 主机账号清单.xlsx"},
 }
 PERSISTED_WORKBOOK_KINDS = ("interfaces", "assets", "devices", "accounts")
@@ -43,6 +44,10 @@ class WorkbookExtractionError(Exception):
     def __init__(self, code: str, message: str, status: str = "failed"):
         super().__init__(message)
         self.code, self.message, self.status = code, message, status
+
+
+def _template_match_path(path: str) -> str:
+    return "/".join(re.sub(r"^(\d+(?:\.\d+)*\.?)\s+", r"\1", part) for part in path.casefold().split("/"))
 
 
 def extract_workbooks(archive_bytes: bytes, domain: str) -> dict:
@@ -63,10 +68,10 @@ def extract_workbooks(archive_bytes: bytes, domain: str) -> dict:
                 path = PurePosixPath(name)
                 if path.is_absolute() or PureWindowsPath(name).drive or ".." in path.parts or "\x00" in name or info.is_dir():
                     continue
-                normalized.append((posixpath.normpath(name).casefold(), info))
+                normalized.append((_template_match_path(posixpath.normpath(name)), info))
             result = {}
             for kind, expected in templates.items():
-                suffix = expected.casefold()
+                suffix = _template_match_path(expected)
                 matches = [info for name, info in normalized if name == suffix or name.endswith("/" + suffix)]
                 if not matches:
                     result[kind] = {"status": "missing", "source_file": expected}
