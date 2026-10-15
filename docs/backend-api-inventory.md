@@ -32,7 +32,9 @@
 
 #### `POST /api/review-uploads`
 
-- 请求 `application/json`：`task_type` 为 `new_full`、`existing_full` 或 `recheck`；已有系统必须提供 `system_id`，复审还必须提供该系统最新审核轮次的 `base_run_id`，创建和入队时均校验基准。完整审核的 `base_run_id` 必须为空；新系统的 `system_id` 为空并提供 `contacts` 数组，已有系统只能省略 `contacts` 或传空数组。
+- 请求 `application/json`：`task_type` 为 `new_full`、`existing_full` 或 `recheck`；可选 `domain` 为 `BM|S|OS`。已有系统必须提供 `system_id`；显式选择域的完整审核还必须提供当前最新轮次 `base_run_id`，创建、入队、执行和保存均校验基准。复审的 `base_run_id` 始终必填，且 `domain` 如提供必须等于系统当前域。新系统的 `system_id` 为空并提供 `contacts` 数组，已有系统只能省略 `contacts` 或传空数组。
+- 新系统示例：`{"task_type":"new_full","domain":"BM","file_name":"材料.zip","file_size":43418586,"contacts":[...]}`。已有系统切换域示例：`{"task_type":"existing_full","system_id":8,"base_run_id":25,"domain":"S","file_name":"系统S域完整材料.zip","file_size":43418586}`。域冲突在后台任务解压后、解析/AI 前检查，PUT 返回 `202` 只表示入队，不代表域检查通过。
+- 已有系统完整审核成功保存报告后创建下一轮并更新当前域，即使结果未通过也会切换；系统 ID、名称、别名和负责人不变。材料冲突时任务以 `REVIEW_DOMAIN_MISMATCH`、`REVIEW_DOMAIN_AMBIGUOUS` 或 `REVIEW_MATERIAL_STRUCTURE_INVALID` 失败且不新增轮次。复审跨域返回 `409 REVIEW_DOMAIN_SWITCH_REQUIRES_FULL`。
 - `file_name` 必须为 `.zip` 文件名，`file_size` 为正整数且不超过 `REVIEW_MAX_UPLOAD_BYTES`，默认 200 MiB（209715200 字节）。
 - 成功 `201`：`{"upload": {"id":"随机会话 ID","status":"created","file_size":41943040,"received_bytes":0,"progress":0,...}}`。会话 ID 是后续上传、查询和取消的凭证，不要把客户端本地路径发送给服务端。
 - `409` 表示同一系统已有活动审核或上传会话，或复审基准已不是最新轮次；`413` 表示超过文件大小限制；`429 REVIEW_QUEUE_FULL` 表示审核队列已满。创建会话本身不要求审核管理器已启动；如果文件已完成校验并入队但管理器暂时未唤醒，内容上传接口仍返回 `202`，同时返回 `warning`，前端应继续轮询任务，不要重复上传。
@@ -48,7 +50,7 @@
 
 #### `GET /api/review-uploads/{upload_id}`
 
-返回 `{"upload": UploadSession}`。字段包括 `id`、`task_type`、`system_id`、`file_name`、`file_size`、`received_bytes`、`actual_file_size`、`progress`、`error_code`、`error_message`、`review_task_id`、`created_at`、`started_at`、`last_progress_at` 和 `finished_at`；时间使用 UTC ISO 格式，未发生的时间及实际大小允许 null。`status` 为 `created`、`uploading`、`validating`、`review_queued`、`failed` 或 `cancelled`。上传会话没有自动续传能力，页面刷新后先查询状态；已入队恢复任务轮询，未完成的旧会话先取消再重新上传。
+返回 `{"upload": UploadSession}`。字段包括 `id`、`task_type`、`system_id`、`base_run_id`、`requested_domain`、`previous_domain`、`domain_changed`、`file_name`、`file_size`、`received_bytes`、`actual_file_size`、`progress`、`error_code`、`error_message`、`review_task_id`、`created_at`、`started_at`、`last_progress_at` 和 `finished_at`；域字段为会话冻结快照，表示目标域和切换意图，不代表审核完成前系统当前域已改变。时间使用 UTC ISO 格式，未发生的时间及实际大小允许 null。`status` 为 `created`、`uploading`、`validating`、`review_queued`、`failed` 或 `cancelled`。上传会话没有自动续传能力，页面刷新后先查询状态；已入队恢复任务轮询，未完成的旧会话先取消再重新上传。
 
 #### `DELETE /api/review-uploads/{upload_id}`
 
@@ -464,10 +466,10 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 ### Task（完整）
 
 ```json
-{"id":1,"task_type":"new_full","status":"queued","system_id":null,"base_run_id":null,"review_run_id":null,"run_no":null,"average_score":null,"warning_count":null,"review_status":null,"source_file_name":"materials.zip","source_file_size":12345,"error_code":null,"error_message":null,"created_at":"2026-10-11T00:00:00+08:00","started_at":null,"finished_at":null,"phase":null,"phase_label":null,"current_file":null,"completed_files":null,"total_files":null,"completed_items":null,"total_items":null,"last_progress_at":null,"heartbeat_at":null}
+{"id":1,"task_type":"new_full","status":"queued","system_id":null,"base_run_id":null,"requested_domain":"BM","previous_domain":null,"domain_changed":false,"review_run_id":null,"run_no":null,"average_score":null,"warning_count":null,"review_status":null,"source_file_name":"materials.zip","source_file_size":12345,"error_code":null,"error_message":null,"created_at":"2026-10-11T00:00:00+08:00","started_at":null,"finished_at":null,"phase":null,"phase_label":null,"current_file":null,"completed_files":null,"total_files":null,"completed_items":null,"total_items":null,"last_progress_at":null,"heartbeat_at":null}
 ```
 
-成功后 `status=succeeded`，`system_id`、`review_run_id`、`finished_at` 有值；失败时 `status=failed`，`error_code` / `error_message` 说明原因。不包含百分比进度。任务成功不代表审核通过，要读 Run.status。关联审核记录时额外返回 `run_no`（轮次）、`average_score`（该轮均分）、`review_status`（该轮通过状态），未完成或未关联时三者均为 null。
+成功后 `status=succeeded`，`system_id`、`review_run_id`、`finished_at` 有值；失败时 `status=failed`，`error_code` / `error_message` 说明原因。不包含百分比进度。任务含 `requested_domain`、`previous_domain`、`domain_changed` 冻结域切换意图；只有成功保存审核轮次后系统当前域才更新。任务成功不代表审核通过，要读 Run.status。关联审核记录时额外返回 `run_no`（轮次）、`average_score`（该轮均分）、`review_status`（该轮通过状态），未完成或未关联时三者均为 null。
 
 任务详情与列表新增下列可空进度字段；旧任务、排队任务或尚未进入相应阶段时允许 null。关联轮次时另有 `warning_count`（预警项数），未关联时为 null。
 
@@ -493,7 +495,7 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 ### Run（完整）
 
 ```json
-{"id":1,"system_id":1,"run_no":1,"review_type":"full","source_file_name":"materials.zip","source_file_size":12345,"status":"failed","result_message":"交维材料审核未通过，请复审","domain":"BM","system_name":"订单系统","total":1,"passed":0,"failed":1,"pass_rate":0.0,"average_score":72.0,"min_score":72.0,"max_score":72.0,"coverage_rate":0.5,"target_item_names":null,"created_at":"2026-10-11T00:00:00+08:00"}
+{"id":1,"system_id":1,"run_no":1,"review_type":"full","source_file_name":"materials.zip","source_file_size":12345,"status":"failed","result_message":"交维材料审核未通过，请复审","domain":"BM","previous_domain":null,"domain_changed":false,"system_name":"订单系统","total":1,"passed":0,"failed":1,"pass_rate":0.0,"average_score":72.0,"min_score":72.0,"max_score":72.0,"coverage_rate":0.5,"target_item_names":null,"created_at":"2026-10-11T00:00:00+08:00"}
 ```
 
 `review_type`: full / recheck / force_pass。`status`: passed / failed。score、coverage_rate 等字段允许 null；`pass_rate`、`coverage_rate` 是 0..1，不是百分数。轮次对象包含 `warning_count` 整数及 `review_outcome`（passed / failed）。人工确认接口的 run 是精简结构，见该接口定义。

@@ -18,6 +18,7 @@ from starlette.requests import ClientDisconnect
 
 from config import REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR
 from db.session import SessionLocal
+from db.models import System
 from services.contact_service import ContactValidationError, validate_contacts_payload
 from services.recheck_service import RecheckNotFoundError, RecheckStateError, get_recheck_basis
 from services.review_task_service import (
@@ -60,6 +61,7 @@ async def create_review_upload(payload: dict, request: Request):
     file_name = Path(str(payload.get("file_name") or "")).name
     file_size = payload.get("file_size")
     contacts = payload.get("contacts")
+    domain = payload.get("domain")
     if task_type == "new_full":
         try:
             contacts = validate_contacts_payload(contacts or [])
@@ -76,6 +78,7 @@ async def create_review_upload(payload: dict, request: Request):
             file_name,
             file_size,
             contacts,
+            domain,
         )
     except ReviewUploadError as exc:
         _raise_upload_error(exc)
@@ -184,6 +187,7 @@ async def submit_new_full_review(
     request: Request,
     file: UploadFile = File(...),
     contacts_json: str = Form(...),
+    domain: str | None = Form(default=None),
 ):
     try:
         contacts = validate_contacts_payload(json.loads(contacts_json))
@@ -196,16 +200,19 @@ async def submit_new_full_review(
         file=file,
         task_type="new_full",
         request_payload={"contacts": contacts},
+        requested_domain=domain,
     )
 
 
 @router.post("/systems/{system_id}/review/full")
-async def submit_existing_full_review(system_id: int, request: Request, file: UploadFile = File(...)):
+async def submit_existing_full_review(system_id: int, request: Request, file: UploadFile = File(...), domain: str | None = Form(default=None), base_run_id: int | None = Form(default=None)):
     return await _submit_task(
         request=request,
         file=file,
         task_type="existing_full",
         system_id=system_id,
+        base_run_id=base_run_id,
+        requested_domain=domain,
     )
 
 
@@ -263,6 +270,7 @@ async def _submit_task(
     system_id: int | None = None,
     base_run_id: int | None = None,
     request_payload: dict | None = None,
+    requested_domain: str | None = None,
 ):
     manager = _manager(request)
     _require_manager(manager)
@@ -296,6 +304,7 @@ async def _submit_task(
             relative_path,
             size,
             request_payload,
+            requested_domain,
         )
     except ReviewTaskError as exc:
         await run_in_threadpool(_unlink_if_exists, temp_path)
@@ -340,7 +349,7 @@ def _manager(request: Request):
     return getattr(request.app.state, "review_task_manager", None)
 
 
-def _create_upload(task_type, system_id, base_run_id, file_name, file_size, contacts):
+def _create_upload(task_type, system_id, base_run_id, file_name, file_size, contacts, domain=None):
     with SessionLocal() as db:
         return create_upload(
             db,
@@ -350,6 +359,7 @@ def _create_upload(task_type, system_id, base_run_id, file_name, file_size, cont
             file_name=file_name,
             file_size=file_size,
             contacts=contacts,
+            domain=domain,
         )
 
 
@@ -459,8 +469,12 @@ def _create_task(
     relative_path: str,
     size: int,
     request_payload: dict | None,
+    requested_domain: str | None = None,
 ):
     with SessionLocal() as db:
+        system = db.get(System, system_id) if system_id else None
+        if task_type == "existing_full" and base_run_id is None and system is not None:
+            base_run_id = system.latest_run_id
         return create_review_task(
             db,
             task_type=task_type,
@@ -470,6 +484,8 @@ def _create_task(
             source_file_path=relative_path,
             source_file_size=size,
             request_payload=request_payload,
+            requested_domain=requested_domain or (system.domain if system else None),
+            previous_domain=system.domain if system else None,
         )
 
 

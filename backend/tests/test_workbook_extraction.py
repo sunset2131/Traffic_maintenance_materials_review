@@ -26,6 +26,7 @@ from services import workbook_extraction_service as extraction
 import workbook_extraction_router as router_module
 from services.monitor_command_service import generate_monitor_commands
 from services.workbook_export import build_extractions_xlsx
+from pipeline.domain_detector import DomainStructureError, validate_requested_domain
 
 
 class WorkbookExtractionTest(unittest.TestCase):
@@ -52,6 +53,52 @@ class WorkbookExtractionTest(unittest.TestCase):
         self.assertEqual(len(result["interfaces"]["sheets"][0]["rows"]), 2)
         self.assertEqual(result["assets"]["status"], "missing")
         self.assertEqual(result["k8s"]["status"], "missing")
+
+    def test_domain_switch_starts_new_extraction_baseline_and_never_revives_old_domain(self):
+        with self.Session() as db:
+            system = System(system_key="sample_BM", system_name="sample", normalized_name="sample", domain="BM")
+            db.add(system)
+            db.flush()
+            bm = self._domain_run(db, system, 1, domain="BM")
+            bm_assets = {"assets": {"status": "ready", "sheets": [{"name": "BM主机", "headers": ["主机"], "rows": [{"row_number": 2, "values": ["10.0.0.1"]}]}]}}
+            extraction.stage_run_extractions(db, bm, bm_assets)
+            db.flush()
+            s = self._domain_run(db, system, 2, domain="S")
+            extraction.stage_run_extractions(db, s, {"assets": {"status": "missing"}})
+            db.flush()
+            bm_again = self._domain_run(db, system, 3, domain="BM")
+            extraction.stage_run_extractions(db, bm_again, {"assets": {"status": "missing"}})
+            db.flush()
+            snapshot = extraction.list_run_extractions(db, system.id, bm_again.id)
+            self.assertEqual(snapshot["workbooks"]["assets"]["status"], "missing")
+
+    def test_explicit_domain_validation_uses_only_exclusive_workbook_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "package"
+            (root / "5.资产配置管理").mkdir(parents=True)
+            (root / "5.资产配置管理" / "5.1 系统资产表.xlsx").write_bytes(b"fixture")
+            (root / "4.工程管理").mkdir()
+            self.assertEqual(validate_requested_domain(directory, "s")["domain"], "S")
+            with self.assertRaises(DomainStructureError) as raised:
+                validate_requested_domain(directory, "BM")
+            self.assertEqual(raised.exception.code, "REVIEW_DOMAIN_MISMATCH")
+
+    def test_explicit_domain_validation_rejects_mixed_markers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "package"
+            (root / "5.资产配置管理").mkdir(parents=True)
+            (root / "5.资产配置管理" / "5.1 系统资产表.xlsx").write_bytes(b"fixture")
+            (root / "11.后台账号").mkdir()
+            (root / "11.后台账号" / "11.1 主机账号清单.xlsx").write_bytes(b"fixture")
+            with self.assertRaises(DomainStructureError) as raised:
+                validate_requested_domain(directory, "S")
+            self.assertEqual(raised.exception.code, "REVIEW_DOMAIN_AMBIGUOUS")
+
+    def _domain_run(self, db, system, run_no, domain):
+        run = ReviewRun(system_id=system.id, run_no=run_no, domain=domain, system_name=system.system_name, review_type="full", status="failed", result_message="failed", merged_report_json="{}", raw_report_json="{}")
+        db.add(run)
+        db.flush()
+        return run
 
     def test_extracts_optional_k8s_workbook_with_group_headers_and_examples(self):
         workbook = Workbook()

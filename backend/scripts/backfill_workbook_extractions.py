@@ -38,6 +38,22 @@ def _archive_for_task(task: ReviewTask) -> Path | None:
     return archive if archive.is_file() and archive.suffix.lower() == ".zip" else None
 
 
+def _latest_same_domain_run_id(db, run: ReviewRun) -> int | None:
+    previous = db.execute(select(ReviewRun).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+    if previous is None or previous.domain != run.domain:
+        return None
+    boundary = db.execute(select(ReviewRun.run_no).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no, ReviewRun.domain != run.domain).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none() or 0
+    return db.execute(select(ReviewRun.id).where(ReviewRun.system_id == run.system_id, ReviewRun.domain == run.domain, ReviewRun.run_no > boundary, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+
+
+def _same_domain_interval_contains(db, run: ReviewRun, source_run_id: int) -> bool:
+    source = db.get(ReviewRun, source_run_id)
+    if source is None or source.system_id != run.system_id or source.domain != run.domain or source.run_no >= run.run_no:
+        return False
+    boundary = db.execute(select(ReviewRun.run_no).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no, ReviewRun.domain != run.domain).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none() or 0
+    return source.run_no > boundary
+
+
 def _backup_database() -> Path | None:
     if DATABASE_PATH is None or not DATABASE_PATH.is_file():
         return None
@@ -76,7 +92,9 @@ def backfill(apply: bool) -> dict:
                     report = {}
                 source_run_id = report.get("force_pass_base_run_id")
                 if not isinstance(source_run_id, int):
-                    source_run_id = db.execute(select(ReviewRun.id).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+                    source_run_id = _latest_same_domain_run_id(db, run)
+                elif not _same_domain_interval_contains(db, run, source_run_id):
+                    source_run_id = None
                 prepared.append({"run_id": run.id, "action": "inherit", "source_run_id": source_run_id})
                 continue
 
@@ -114,7 +132,7 @@ def backfill(apply: bool) -> dict:
                             missing = {kind: {"status": "missing"} for kind in TEMPLATES.get(str(run.domain or "").upper(), {"interfaces": None, "assets": None})}
                             stage_run_extractions(db, run, missing)
                     elif "parsed" in entry:
-                        previous_run_id = db.execute(select(ReviewRun.id).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+                        previous_run_id = _latest_same_domain_run_id(db, run)
                         stage_run_extractions(db, run, entry["parsed"], inherit_from_run_id=previous_run_id)
                     entry.pop("parsed", None)
                 db.commit()

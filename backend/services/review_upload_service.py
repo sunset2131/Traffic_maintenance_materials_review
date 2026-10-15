@@ -48,6 +48,7 @@ def create_upload(
     file_name: str,
     file_size: int,
     contacts: list[dict] | None,
+    domain: str | None = None,
 ) -> ReviewUpload:
     if type(file_size) is not int or file_size <= 0:
         raise ReviewUploadError(400, "REVIEW_UPLOAD_SIZE_INVALID", "文件大小必须为正整数。")
@@ -58,13 +59,35 @@ def create_upload(
 
     if not isinstance(task_type, str) or any(value is not None and (type(value) is not int or value <= 0) for value in (system_id, base_run_id)):
         raise ReviewUploadError(400, "REVIEW_UPLOAD_IDENTITY_INVALID", "任务类型或系统、轮次编号格式不正确。")
+    if domain is not None:
+        if not isinstance(domain, str) or domain.strip().upper() not in {"BM", "S", "OS"}:
+            raise ReviewUploadError(400, "REVIEW_DOMAIN_INVALID", "审核域必须为 BM、S 或 OS。")
+        domain = domain.strip().upper()
+    if domain is not None and task_type == "existing_full" and base_run_id is None:
+        raise ReviewUploadError(400, "REVIEW_BASE_RUN_REQUIRED", "已有系统完整审核需提供当前最新轮次编号。")
+    if task_type == "recheck" and domain is not None:
+        with_domain = db.get(System, system_id)
+        if with_domain is not None and domain != with_domain.domain:
+            raise ReviewUploadError(409, "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL", "切换审核域需上传完整材料并执行重新完整审核。")
     expire_uploads(db)
     db.execute(text("BEGIN IMMEDIATE"))
     try:
         _validate_upload_identity(db, task_type, system_id, base_run_id)
+        system = db.get(System, system_id) if system_id is not None else None
+        if task_type == "existing_full" and base_run_id is not None:
+            if system is None or system.latest_run_id != base_run_id:
+                raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "系统最新轮次已变化，请刷新后重新提交。", {"base_run_id": base_run_id, "latest_run_id": system.latest_run_id if system else None})
+        if task_type == "existing_full" and base_run_id is None and system is not None:
+            base_run_id = system.latest_run_id
+        previous_domain = system.domain if system is not None else None
+        if domain is None and task_type != "new_full":
+            domain = previous_domain
     except ReviewTaskError as exc:
         db.rollback()
         raise ReviewUploadError(exc.status_code, exc.code, exc.message, exc.context) from exc
+    except ReviewUploadError:
+        db.rollback()
+        raise
     except Exception:
         db.rollback()
         raise
@@ -75,6 +98,8 @@ def create_upload(
         task_type=task_type,
         system_id=system_id,
         base_run_id=base_run_id,
+        requested_domain=domain,
+        previous_domain=previous_domain,
         status="created",
         file_name=Path(file_name).name[:512],
         file_size=file_size,
@@ -253,6 +278,8 @@ def queue_review_task(db: Session, upload_id: str, source_file_path: str, actual
             status="queued",
             system_id=upload.system_id,
             base_run_id=upload.base_run_id,
+            requested_domain=upload.requested_domain,
+            previous_domain=upload.previous_domain,
             source_file_name=upload.file_name,
             source_file_path=source_file_path,
             source_file_size=actual_size,
@@ -286,6 +313,10 @@ def upload_to_dict(upload: ReviewUpload) -> dict:
         "status": upload.status,
         "task_type": upload.task_type,
         "system_id": upload.system_id,
+        "base_run_id": upload.base_run_id,
+        "requested_domain": upload.requested_domain,
+        "previous_domain": upload.previous_domain,
+        "domain_changed": bool(upload.previous_domain and upload.requested_domain and upload.previous_domain != upload.requested_domain),
         "file_name": upload.file_name,
         "file_size": upload.file_size,
         "received_bytes": upload.received_bytes,
@@ -320,6 +351,15 @@ def _validate_upload_identity(
                 "REVIEW_RECHECK_BASIS_STALE",
                 "复审基准已不是该系统最新审核记录，请刷新后重新提交。",
                 {"base_run_id": base_run_id, "system_id": system_id},
+            )
+    elif task_type == "existing_full" and base_run_id is not None:
+        system = db.get(System, system_id)
+        if system is None or system.latest_run_id != base_run_id:
+            raise ReviewUploadError(
+                409,
+                "REVIEW_BASE_RUN_STALE",
+                "系统最新轮次已变化，请刷新后重新提交。",
+                {"base_run_id": base_run_id, "latest_run_id": system.latest_run_id if system else None},
             )
     _ensure_no_system_activity(db, system_id, exclude_upload_id=exclude_upload_id)
     queued = db.scalar(select(func.count(ReviewTask.id)).where(ReviewTask.status == "queued")) or 0

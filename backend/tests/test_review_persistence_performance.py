@@ -64,6 +64,30 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
             db.commit()
             return runner.TaskInput(task.id, task_type, system_id, base_run_id, "fixture.zip", 3, Path("fixture.zip"), {"contacts": [{"name": "Owner", "email": "owner@example.com", "enabled": True}]})
 
+    def test_existing_full_switch_keeps_identity_and_persists_selected_domain(self):
+        system_id, base_run_id = self._seed()
+        task = self._task("existing_full", system_id, base_run_id)
+        task = runner.TaskInput(
+            task.id, task.task_type, task.system_id, task.base_run_id,
+            task.source_file_name, task.source_file_size, task.source_path, task.request_payload,
+            requested_domain="S", previous_domain="BM",
+        )
+        with self.Session() as db:
+            persisted_task = db.get(ReviewTask, task.id)
+            persisted_task.requested_domain = "S"
+            persisted_task.previous_domain = "BM"
+            db.commit()
+        result = self._result()
+        result["report"]["domain"] = "BM"
+        run_id, run_no, _ = runner._persist_result(self.Session, task, result)
+        with self.Session() as db:
+            system = db.get(System, system_id)
+            run = db.get(ReviewRun, run_id)
+            self.assertEqual((run_no, system.domain, run.domain), (2, "S", "S"))
+            self.assertEqual(system.system_name, "Persistence fixture")
+            self.assertEqual(run.system_name, "Persistence fixture")
+            self.assertEqual(system.latest_run_id, run.id)
+
     def _result(self):
         return {"report": copy.deepcopy(self.report), "extractions": copy.deepcopy(self.parsed)}
 

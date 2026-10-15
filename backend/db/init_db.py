@@ -22,6 +22,7 @@ def init_db() -> None:
     _preserve_legacy_handover_tables()
     Base.metadata.create_all(bind=engine)
     _migrate_review_progress()
+    _migrate_review_domains()
     _migrate_milestone_requested_version()
     _migrate_workbook_extractions()
     _migrate_system_alias()
@@ -52,6 +53,17 @@ def _migrate_review_progress() -> None:
         if "summary_cache_json" not in run_columns:
             connection.exec_driver_sql("ALTER TABLE review_runs ADD COLUMN summary_cache_json TEXT")
         connection.exec_driver_sql("UPDATE review_runs SET summary_cache_json = CASE WHEN json_valid(merged_report_json) THEN json_extract(merged_report_json, '$.summary') ELSE '{}' END WHERE summary_cache_json IS NULL")
+
+
+def _migrate_review_domains() -> None:
+    if not str(engine.url).startswith("sqlite"):
+        return
+    with engine.begin() as connection:
+        for table in ("review_uploads", "review_tasks"):
+            columns = {column["name"] for column in inspect(connection).get_columns(table)}
+            for name in ("requested_domain", "previous_domain"):
+                if name not in columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" VARCHAR(8)')
 
 
 def _migrate_milestone_requested_version() -> None:

@@ -103,6 +103,52 @@ class ReviewUploadTest(unittest.TestCase):
         )
         self.assertEqual(duplicate.status_code, 409)
 
+    def test_explicit_domain_is_normalized_and_frozen_with_latest_baseline(self):
+        with self.Session() as db:
+            system = System(system_key="sample_BM", system_name="sample", normalized_name="sample", domain="BM")
+            db.add(system)
+            db.flush()
+            run = ReviewRun(system_id=system.id, run_no=1, domain="BM", system_name="sample", review_type="full", status="failed", result_message="failed", merged_report_json="{}", raw_report_json="{}")
+            db.add(run)
+            db.flush()
+            system.latest_run_id = run.id
+            db.commit()
+            system_id, run_id = system.id, run.id
+
+        response = self.client.post("/api/review-uploads", json={
+            "task_type": "existing_full", "system_id": system_id, "base_run_id": run_id,
+            "domain": " s ", "file_name": "switch.zip", "file_size": 20,
+        })
+        self.assertEqual(response.status_code, 201)
+        upload = response.json()["upload"]
+        self.assertEqual(upload["requested_domain"], "S")
+        self.assertEqual(upload["previous_domain"], "BM")
+        self.assertTrue(upload["domain_changed"])
+        self.assertEqual(upload["base_run_id"], run_id)
+        with self.Session() as db:
+            db.get(ReviewUpload, upload["id"]).status = "validating"
+            db.commit()
+            task = upload_service.queue_review_task(db, upload["id"], "review-tasks/switch.zip", 20)
+            self.assertEqual(task.requested_domain, "S")
+            self.assertEqual(task.previous_domain, "BM")
+
+    def test_explicit_existing_full_requires_baseline_and_valid_domain(self):
+        with self.Session() as db:
+            system = System(system_key="sample_BM", system_name="sample", normalized_name="sample", domain="BM")
+            db.add(system)
+            db.commit()
+            system_id = system.id
+        missing_base = self.client.post("/api/review-uploads", json={
+            "task_type": "existing_full", "system_id": system_id, "domain": "OS",
+            "file_name": "switch.zip", "file_size": 20,
+        })
+        invalid_domain = self.client.post("/api/review-uploads", json={
+            "task_type": "new_full", "domain": "bad", "file_name": "first.zip", "file_size": 20,
+        })
+        self.assertEqual(missing_base.status_code, 400)
+        self.assertEqual(missing_base.json()["detail"]["code"], "REVIEW_BASE_RUN_REQUIRED")
+        self.assertEqual(invalid_domain.status_code, 400)
+
     def test_expired_upload_is_failed_and_same_system_can_submit_again(self):
         system = System(system_key="expired", system_name="过期", normalized_name="过期", domain="S")
         self._add_system_run(system, 1)

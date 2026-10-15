@@ -117,6 +117,8 @@ class ReviewTask(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     system_id: Mapped[int | None] = mapped_column(ForeignKey("systems.id"), nullable=True)
     base_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id"), nullable=True)
+    requested_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    previous_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
     review_run_id: Mapped[int | None] = mapped_column(
         ForeignKey("review_runs.id"),
         nullable=True,
@@ -161,6 +163,8 @@ class ReviewUpload(Base):
     task_type: Mapped[str] = mapped_column(String(32), nullable=False)
     system_id: Mapped[int | None] = mapped_column(ForeignKey("systems.id"), nullable=True)
     base_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id"), nullable=True)
+    requested_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    previous_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="created", index=True)
     file_name: Mapped[str] = mapped_column(String(512), nullable=False)
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)

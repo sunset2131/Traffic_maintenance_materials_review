@@ -32,7 +32,7 @@ from services.review_store import (
 )
 from services.review_task_service import mark_task_failed
 from services.workbook_extraction_service import TEMPLATES, extract_workbooks, prepare_run_extractions, stage_run_extractions
-from services.system_service import build_system_key
+from services.system_service import build_system_key, normalize_system_name
 from services.review_observability import progress
 
 
@@ -49,6 +49,8 @@ class TaskInput:
     source_file_size: int
     source_path: Path
     request_payload: dict
+    requested_domain: str | None = None
+    previous_domain: str | None = None
 
 
 class ReviewTaskRunError(Exception):
@@ -108,6 +110,14 @@ def _load_task_input(
             raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务参数损坏。") from exc
         if not isinstance(payload, dict):
             raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务参数格式不正确。")
+        if task.requested_domain is None and task.system_id is not None:
+            system = db.get(System, task.system_id)
+            if system is not None:
+                task.requested_domain = system.domain
+                task.previous_domain = system.domain
+                db.commit()
+            if task.requested_domain is None and task.task_type == "new_full" and payload.get("domain"):
+                task.requested_domain = str(payload["domain"]).strip().upper()
 
         source_path = _resolve_source_path(task.source_file_path)
         return TaskInput(
@@ -115,6 +125,8 @@ def _load_task_input(
             task_type=task.task_type,
             system_id=task.system_id,
             base_run_id=task.base_run_id,
+            requested_domain=task.requested_domain,
+            previous_domain=task.previous_domain,
             source_file_name=task.source_file_name,
             source_file_size=task.source_file_size,
             source_path=source_path,
@@ -136,17 +148,18 @@ def _calculate(
 
     try:
         if task.task_type != "recheck":
-            report = pipeline_runner(zip_bytes)
+            report = pipeline_runner(zip_bytes, requested_domain=task.requested_domain) if task.requested_domain else pipeline_runner(zip_bytes)
             return {"report": report, "extractions": _extract_workbooks(zip_bytes, report.get("domain"))}
 
         with session_factory() as db:
             basis = get_recheck_basis(db, task.system_id, task.base_run_id)
         if not basis["needs_recheck"]:
             raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已无需复审，请重新确认。")
-        raw_report = pipeline_runner(
-            zip_bytes,
-            target_item_names=basis["failed_item_names"],
-        )
+        pipeline_kwargs = {"target_item_names": basis["failed_item_names"]}
+        requested_domain = task.requested_domain or basis["previous_report"].get("domain")
+        if requested_domain:
+            pipeline_kwargs["requested_domain"] = requested_domain
+        raw_report = pipeline_runner(zip_bytes, **pipeline_kwargs)
         merged_report = merge_recheck_report(
             previous_report=basis["previous_report"],
             raw_report=raw_report,
@@ -163,6 +176,8 @@ def _calculate(
     except (RecheckNotFoundError, RecheckStateError) as exc:
         raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已发生变化，请重新提交。") from exc
     except Exception as exc:
+        if getattr(exc, "code", None):
+            raise ReviewTaskRunError(exc.code, str(exc)) from exc
         raise ReviewTaskRunError("REVIEW_PIPELINE_FAILED", "审核处理失败，请检查材料后重新提交。") from exc
 
 
@@ -185,6 +200,8 @@ def _persist_result(
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务状态已发生变化。")
             if (task.task_type, task.system_id, task.base_run_id) != (task_input.task_type, task_input.system_id, task_input.base_run_id):
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务参数已发生变化。")
+            if (task.requested_domain, task.previous_domain) != (task_input.requested_domain, task_input.previous_domain):
+                raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核域参数已发生变化。")
             _validate_baseline(db, task_input, prepared, baseline)
 
             if task_input.task_type == "new_full":
@@ -202,6 +219,8 @@ def _persist_result(
                     raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "负责人保存失败。")
                 _stage_extractions(db, run, result.get("extractions"), prepared=extractions)
             elif task_input.task_type == "existing_full":
+                if task_input.base_run_id is not None and (system := db.get(System, task_input.system_id)) is not None and system.latest_run_id != task_input.base_run_id:
+                    raise ReviewTaskRunError("REVIEW_BASE_RUN_STALE", "系统最新轮次已发生变化，请刷新后重新提交。")
                 staged = stage_full_review_for_system(
                     db,
                     task_input.system_id,
@@ -213,6 +232,15 @@ def _persist_result(
                 if staged is None:
                     raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "目标系统不存在。")
                 system, run = staged
+                if task_input.requested_domain:
+                    system.domain = task_input.requested_domain
+                    run.domain = task_input.requested_domain
+                run.system_name = system.system_name
+                report_payload = json.loads(run.merged_report_json or "{}")
+                report_payload["system_name"] = system.system_name
+                report_payload["domain"] = run.domain
+                run.merged_report_json = _json_dumps(report_payload)
+                run.raw_report_json = run.merged_report_json
                 _stage_extractions(db, run, result.get("extractions"), prepared=extractions)
             elif task_input.task_type == "recheck":
                 system = db.get(System, task_input.system_id)
@@ -261,8 +289,22 @@ def _persist_result(
 
 def _find_target_system(db, task_input, prepared):
     if task_input.task_type == "new_full":
-        key = build_system_key(prepared.identity_name, str(prepared.report.get("domain") or "未知"))
-        return db.scalar(select(System).where(System.system_key == key))
+        domain = str(task_input.requested_domain or prepared.report.get("domain") or "未知")
+        normalized_name = normalize_system_name(prepared.identity_name)
+        key = build_system_key(prepared.identity_name, domain)
+        existing = db.scalar(select(System).where(System.system_key == key))
+        if existing is not None:
+            return existing
+        matching = db.scalars(select(System).where(System.normalized_name == normalized_name)).all()
+        same_domain = [system for system in matching if system.domain == domain]
+        if len(same_domain) == 1:
+            return same_domain[0]
+        if matching:
+            raise ReviewTaskRunError(
+                "REVIEW_SYSTEM_IDENTITY_CONFLICT",
+                "检测到同名纳管系统，请从已有系统发起重新完整审核，避免重复创建系统记录。",
+            )
+        return None
     return db.get(System, task_input.system_id)
 
 
@@ -275,8 +317,9 @@ def _system_baseline(db, system):
 
 def _validate_baseline(db, task_input, prepared, baseline):
     system = _find_target_system(db, task_input, prepared)
-    if task_input.task_type == "recheck" and (system is None or system.latest_run_id != task_input.base_run_id):
-        raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已发生变化，请重新提交。")
+    if task_input.task_type in {"recheck", "existing_full"} and task_input.base_run_id is not None and (system is None or system.latest_run_id != task_input.base_run_id):
+        code = "RECHECK_BASE_RUN_STALE" if task_input.task_type == "recheck" else "REVIEW_BASE_RUN_STALE"
+        raise ReviewTaskRunError(code, "系统最新轮次已发生变化，请刷新后重新提交。")
     if _system_baseline(db, system) != baseline:
         code = "RECHECK_BASE_RUN_STALE" if task_input.task_type == "recheck" else "REVIEW_PERSIST_FAILED"
         raise ReviewTaskRunError(code, "审核保存基准已发生变化，请重新提交。")
@@ -293,18 +336,31 @@ def _prepare_result(session_factory, task_input, result):
     elif task_input.task_type == "new_full":
         prepared = prepare_new_full_report(result["report"], task_input.source_file_name)
     elif task_input.task_type == "existing_full":
-        prepared = prepare_review_report(result["report"])
+        report = dict(result["report"])
+        with session_factory() as db:
+            system = db.get(System, task_input.system_id)
+            if system is None:
+                raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "目标系统不存在。")
+            report["system_name"] = system.system_name
+            report["domain"] = task_input.requested_domain or report.get("domain") or system.domain
+        prepared = prepare_review_report(report)
     else:
         raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务类型不正确。")
 
     with session_factory() as db:
         system = _find_target_system(db, task_input, prepared)
         baseline = _system_baseline(db, system)
-        if task_input.task_type == "recheck" and (system is None or system.latest_run_id != task_input.base_run_id):
-            raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已发生变化，请重新提交。")
+        if task_input.task_type in {"recheck", "existing_full"} and task_input.base_run_id is not None and (system is None or system.latest_run_id != task_input.base_run_id):
+            code = "RECHECK_BASE_RUN_STALE" if task_input.task_type == "recheck" else "REVIEW_BASE_RUN_STALE"
+            raise ReviewTaskRunError(code, "系统最新轮次已发生变化，请刷新后重新提交。")
+        selected_domain = task_input.requested_domain or prepared.report.get("domain") or (system.domain if system else "未知")
+        if task_input.task_type == "existing_full" and system is not None:
+            prepared.report["system_name"] = system.system_name
+            prepared.report["domain"] = selected_domain
+            prepared = prepare_review_report(prepared.report)
         run = ReviewRun(
             system_id=baseline[0], run_no=baseline[2] + 1,
-            domain=str(prepared.report.get("domain") or (system.domain if system else "未知")),
+            domain=str(selected_domain),
         )
         inherit_from = task_input.base_run_id if task_input.task_type == "recheck" else None
         try:

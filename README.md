@@ -237,7 +237,7 @@ SMTP_USE_SSL=true
 
 前后端已接入上传会话接口，页面展示上传进度，支持收起弹窗继续上传与显式取消。刷新或复制标签页后先查询保存的会话，未完成会话由用户确认取消，已入队则恢复审核任务跟踪；后台上传需要页面保持打开，不支持刷新后的断点续传。原有 multipart 提交接口保留用于兼容旧调用方。以下为接口接入方式。
 
-新前端先调用 `POST /api/review-uploads`，提交 `task_type`、文件名和字节数；新系统提交 `contacts` 数组，已有系统提交 `system_id`，复审还必须提交该系统最新轮次的 `base_run_id`。收到 `201` 和 `upload.id` 后，用 `PUT /api/review-uploads/{upload_id}/content` 发送原始 ZIP，`Content-Type: application/zip`，不使用 `FormData`。Axios/XHR 的进度回调达到 100% 只表示浏览器已发送文件，仍需等待服务端校验、原子归档和入队后的 `202`，再轮询 `GET /api/review-tasks/{task_id}`。上传阶段可用 `GET /api/review-uploads/{upload_id}` 查询状态；不支持断点续传。
+新前端先调用 `POST /api/review-uploads`，提交 `task_type`、文件名和字节数；新系统另提交 `domain`（BM/S/OS）及 `contacts`，已有系统重新完整审核提交 `system_id`、`domain` 和系统当前最新轮次 `base_run_id`，复审提交 `system_id` 和最新 `base_run_id` 且不能跨域。域切换需要上传新域完整材料并完成完整审核；报告保存后即使审核结果未通过也切换当前域，系统名称、ID、负责人及历史轮次保持不变。收到 `201` 和 `upload.id` 后，用 `PUT /api/review-uploads/{upload_id}/content` 发送原始 ZIP，`Content-Type: application/zip`，不使用 `FormData`。Axios/XHR 的进度回调达到 100% 只表示浏览器已发送文件，仍需等待服务端校验、原子归档和入队后的 `202`，再轮询 `GET /api/review-tasks/{task_id}`。上传阶段可用 `GET /api/review-uploads/{upload_id}` 查询状态；不支持断点续传。材料域检查在后台任务解压后、解析和 AI 调用前执行，上传入队 `202` 不代表域校验通过。
 
 取消时先发送 `DELETE /api/review-uploads/{upload_id}`，服务器确认 `cancelled` 后再中止上传控制器。可取消 `created`、`uploading`、`validating`，以及错误码为 `UPLOAD_CLIENT_DISCONNECTED` 的 `failed` 会话；重复取消幂等。创建会话的 POST 尚未返回时，记录取消意图，等待会话 ID 后直接 DELETE，不开始 PUT。已入队返回 `409`，应 GET 上传会话，再用 `review_task_id` GET 审核任务并恢复轮询，不能显示为取消成功。任务已保存后审核管理器不可用或唤醒失败，PUT 仍返回 `202` 和 `warning`，继续查询任务，不要求重新上传。
 

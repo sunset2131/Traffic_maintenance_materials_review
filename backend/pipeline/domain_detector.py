@@ -4,6 +4,7 @@
 import logging
 import os
 import re
+from pathlib import Path
 
 from config import BM_SIGNATURE_DIRS
 
@@ -11,6 +12,12 @@ logger = logging.getLogger(__name__)
 
 # 目录名编号前缀模式：匹配 "1."、"01-"、"10."、"2-1." 等变体
 _NUMBER_PREFIX_RE = re.compile(r"^\d+[\.\-]\s*")
+
+
+class DomainStructureError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 def normalize_dirname(name: str) -> str:
@@ -117,6 +124,47 @@ def detect_domain(extract_dir: str) -> dict:
         "system_name": system_name,
         "check_dirs": check_dirs,
     }
+
+
+def validate_requested_domain(extract_dir: str, requested_domain: str) -> dict:
+    """Validate explicit domain against exclusive template workbook paths."""
+    domain = str(requested_domain or "").strip().upper()
+    if domain not in {"BM", "S", "OS"}:
+        raise DomainStructureError("REVIEW_DOMAIN_INVALID", "审核域必须为 BM、S 或 OS。")
+    detected = detect_domain(extract_dir)
+    if not detected["check_dirs"]:
+        raise DomainStructureError("REVIEW_MATERIAL_STRUCTURE_INVALID", "压缩包中未找到可审核的材料目录。")
+
+    paths = []
+    top_dirs = [name for name in os.listdir(extract_dir) if os.path.isdir(os.path.join(extract_dir, name))]
+    wrapper = top_dirs[0] if len(top_dirs) == 1 and not _NUMBER_PREFIX_RE.match(top_dirs[0]) else None
+    for root, _, files in os.walk(extract_dir):
+        for filename in files:
+            relative = Path(root, filename).relative_to(extract_dir).as_posix()
+            parts = relative.split("/")
+            if wrapper and parts[0] == wrapper:
+                parts = parts[1:]
+            if len(parts) > 2:
+                continue
+            paths.append("/".join(re.sub(r"^(\d+[.\-])\s*", r"\1", part).casefold() for part in parts))
+
+    evidence = {
+        "BM": any(re.search(r"(?:^|/)8\.1\s*.*系统资产表\.xlsx$", path) for path in paths),
+        "S": any(re.search(r"(?:^|/)5\.1\s*.*系统资产表\.xlsx$", path) or re.search(r"(?:^|/)2\.4\s*.*与其他系统的接口列表\.xlsx$", path) for path in paths),
+        "OS": any(re.search(r"(?:^|/)1\.1\s*.*交维设备清单\.xlsx$", path) or re.search(r"(?:^|/)11\.1\s*.*主机账号清单\.xlsx$", path) for path in paths),
+    }
+    matched_domains = [name for name, matched in evidence.items() if matched]
+    if len(matched_domains) > 1:
+        raise DomainStructureError("REVIEW_DOMAIN_AMBIGUOUS", "压缩包同时包含多个域的专属清单，请仅上传一个域的完整材料。")
+    conflicting = [name for name in matched_domains if name != domain]
+    if conflicting:
+        found = "/".join(conflicting)
+        raise DomainStructureError(
+            "REVIEW_DOMAIN_MISMATCH",
+            f"所选审核域为 {domain}，但材料包含 {found} 域专属清单，请选择匹配的域或上传对应材料。",
+        )
+    detected["domain"] = domain
+    return detected
 
 
 def _extract_system_name(dirname: str) -> str:

@@ -61,12 +61,34 @@ def create_review_task(
     source_file_path: str,
     source_file_size: int,
     request_payload: dict | None = None,
+    requested_domain: str | None = None,
+    previous_domain: str | None = None,
 ) -> ReviewTask:
     """Atomically validate and create a queued review task."""
     _validate_task_identity(task_type, system_id, base_run_id)
     _begin_immediate(db)
     try:
         _ensure_system_exists(db, task_type, system_id)
+        if requested_domain is not None:
+            requested_domain = str(requested_domain).strip().upper()
+            if requested_domain not in {"BM", "S", "OS"}:
+                raise ReviewTaskError(400, "REVIEW_DOMAIN_INVALID", "审核域必须为 BM、S 或 OS。")
+            if task_type == "existing_full" and base_run_id is None:
+                raise ReviewTaskError(400, "REVIEW_BASE_RUN_REQUIRED", "已有系统完整审核需提供当前最新轮次编号。")
+        if task_type == "existing_full" and base_run_id is not None:
+            system = db.get(System, system_id)
+            if system is None or system.latest_run_id != base_run_id:
+                raise ReviewTaskError(409, "REVIEW_BASE_RUN_STALE", "系统最新轮次已变化，请刷新后重新提交。")
+        if task_type == "recheck" and requested_domain is not None:
+            system = db.get(System, system_id)
+            if system is not None and requested_domain != system.domain:
+                raise ReviewTaskError(409, "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL", "切换审核域需上传完整材料并执行重新完整审核。")
+        system = db.get(System, system_id) if system_id is not None else None
+        if system is not None:
+            if previous_domain is None:
+                previous_domain = system.domain
+            if requested_domain is None:
+                requested_domain = system.domain
         _ensure_no_system_activity(db, system_id)
         _ensure_queue_capacity(db)
         task = ReviewTask(
@@ -74,6 +96,8 @@ def create_review_task(
             status="queued",
             system_id=system_id,
             base_run_id=base_run_id,
+            requested_domain=requested_domain,
+            previous_domain=previous_domain,
             source_file_name=str(source_file_name or "材料.zip")[:512],
             source_file_path=source_file_path,
             source_file_size=int(source_file_size),
@@ -245,6 +269,9 @@ def review_task_to_dict(task: ReviewTask, run: ReviewRun | None = None) -> dict:
         "status": task.status,
         "system_id": task.system_id,
         "base_run_id": task.base_run_id,
+        "requested_domain": task.requested_domain,
+        "previous_domain": task.previous_domain,
+        "domain_changed": bool(task.previous_domain and task.requested_domain and task.previous_domain != task.requested_domain),
         "review_run_id": task.review_run_id,
         # 关联审核记录的快照字段，供前端展示轮次与成绩；未完成时为空。
         "run_no": run.run_no if run is not None else None,
@@ -293,7 +320,9 @@ def _validate_task_identity(
         raise ReviewTaskError(400, "REVIEW_TASK_TARGET_INVALID", "审核任务缺少目标系统。")
     if task_type == "recheck" and base_run_id is None:
         raise ReviewTaskError(400, "REVIEW_TASK_TARGET_INVALID", "复审任务缺少基准轮次。")
-    if task_type != "recheck" and base_run_id is not None:
+    if task_type == "existing_full" and base_run_id is None:
+        return
+    if task_type != "recheck" and base_run_id is not None and task_type != "existing_full":
         raise ReviewTaskError(400, "REVIEW_TASK_TARGET_INVALID", "完整审核不能指定复审基准。")
 
 

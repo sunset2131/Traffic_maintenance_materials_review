@@ -432,6 +432,8 @@ def run_to_dict(run: ReviewRun) -> dict:
         "status": run.status,
         "result_message": run.result_message,
         "domain": run.domain,
+        "previous_domain": None,
+        "domain_changed": False,
         "system_name": run.system_name,
         "total": run.total,
         "passed": run.passed,
@@ -477,12 +479,19 @@ def get_system_runs(db: Session, system_id: int) -> dict | None:
         select(ReviewRun)
         .options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json))
         .where(ReviewRun.system_id == system_id)
-        .order_by(ReviewRun.created_at.desc(), ReviewRun.id.desc())
+        .order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc())
     ).scalars().all()
 
     return {
         "system": system_to_dict(system),
-        "runs": [run_to_dict(run) for run in runs],
+        "runs": [
+            {
+                **run_to_dict(run),
+                "previous_domain": runs[index + 1].domain if index + 1 < len(runs) else None,
+                "domain_changed": index + 1 < len(runs) and runs[index + 1].domain != run.domain,
+            }
+            for index, run in enumerate(runs)
+        ],
     }
 
 
@@ -490,6 +499,8 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
     run = db.get(ReviewRun, run_id)
     if run is None:
         return None
+
+    previous = db.scalar(select(ReviewRun).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1))
 
     items = db.execute(
         select(ReviewItem)
@@ -506,7 +517,11 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
             report_item["review_item_id"] = stored_item.id
 
     return {
-        "run": run_to_dict(run),
+        "run": {
+            **run_to_dict(run),
+            "previous_domain": previous.domain if previous else None,
+            "domain_changed": bool(previous and previous.domain != run.domain),
+        },
         "report": report,
         "items": [
             redact_material_payload(

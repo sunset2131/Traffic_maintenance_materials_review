@@ -13,7 +13,7 @@ from io import BytesIO
 from pathlib import PurePosixPath, PureWindowsPath
 
 from openpyxl import load_workbook
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, aliased, defer, load_only
 
 from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, MATERIAL_PRIVACY_REDACTION_ENABLED
@@ -209,17 +209,25 @@ def stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None = Non
 def _stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None, inherit_from_run_id: int | None, add_row) -> None:
     prior_rows = {}
     if inherit_from_run_id:
-        prior_rows = {row.workbook_type: row for row in db.execute(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == inherit_from_run_id)).scalars()}
-        prior_k8s = db.execute(select(K8SWorkbookExtraction).where(K8SWorkbookExtraction.review_run_id == inherit_from_run_id)).scalar_one_or_none()
+        source_run = db.get(ReviewRun, inherit_from_run_id)
+        if source_run is not None and source_run.system_id == run.system_id and source_run.domain == run.domain:
+            prior_rows = {row.workbook_type: row for row in db.execute(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == inherit_from_run_id)).scalars()}
+            prior_k8s = db.execute(select(K8SWorkbookExtraction).where(K8SWorkbookExtraction.review_run_id == inherit_from_run_id)).scalar_one_or_none()
+        else:
+            prior_k8s = None
     else:
         prior_k8s = None
-        for kind in PERSISTED_WORKBOOK_KINDS:
-            if kind not in TEMPLATES.get(str(run.domain or "").upper(), {}):
-                continue
-            prior = db.execute(select(WorkbookExtraction).join(ReviewRun, ReviewRun.id == WorkbookExtraction.review_run_id).where(WorkbookExtraction.system_id == run.system_id, WorkbookExtraction.workbook_type == kind, ReviewRun.run_no < run.run_no, WorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
-            if prior is not None:
-                prior_rows[kind] = prior
-        prior_k8s = db.execute(select(K8SWorkbookExtraction).join(ReviewRun, ReviewRun.id == K8SWorkbookExtraction.review_run_id).where(K8SWorkbookExtraction.system_id == run.system_id, ReviewRun.run_no < run.run_no, K8SWorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+        latest_prior_run = db.execute(select(ReviewRun).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+        same_domain_interval = latest_prior_run is not None and latest_prior_run.domain == run.domain
+        if same_domain_interval:
+            interval_start = db.execute(select(func.max(ReviewRun.run_no)).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no, ReviewRun.domain != run.domain)).scalar_one_or_none() or 0
+            for kind in PERSISTED_WORKBOOK_KINDS:
+                if kind not in TEMPLATES.get(str(run.domain or "").upper(), {}):
+                    continue
+                prior = db.execute(select(WorkbookExtraction).join(ReviewRun, ReviewRun.id == WorkbookExtraction.review_run_id).where(WorkbookExtraction.system_id == run.system_id, WorkbookExtraction.workbook_type == kind, ReviewRun.run_no > interval_start, ReviewRun.run_no <= latest_prior_run.run_no, ReviewRun.domain == run.domain, WorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+                if prior is not None:
+                    prior_rows[kind] = prior
+            prior_k8s = db.execute(select(K8SWorkbookExtraction).join(ReviewRun, ReviewRun.id == K8SWorkbookExtraction.review_run_id).where(K8SWorkbookExtraction.system_id == run.system_id, ReviewRun.run_no > interval_start, ReviewRun.run_no <= latest_prior_run.run_no, ReviewRun.domain == run.domain, K8SWorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
     parsed = parsed or {}
     for kind in PERSISTED_WORKBOOK_KINDS:
         if kind not in TEMPLATES.get(str(run.domain or "").upper(), {}):
@@ -263,7 +271,13 @@ def _stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None, inh
 
 
 def stage_inherited_extractions(db: Session, source_run_id: int, run: ReviewRun) -> None:
-    stage_run_extractions(db, run, inherit_from_run_id=source_run_id)
+    source = db.get(ReviewRun, source_run_id)
+    previous = db.execute(select(ReviewRun).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc()).limit(1)).scalar_one_or_none()
+    boundary = db.execute(select(func.max(ReviewRun.run_no)).where(ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no, ReviewRun.domain != run.domain)).scalar_one_or_none() or 0
+    if source is not None and previous is not None and previous.domain == run.domain and source.system_id == run.system_id and source.domain == run.domain and boundary < source.run_no < run.run_no:
+        stage_run_extractions(db, run, inherit_from_run_id=source_run_id)
+        return
+    stage_run_extractions(db, run, {kind: {"status": "missing"} for kind in TEMPLATES.get(str(run.domain or "").upper(), {})})
 
 
 def compare_sheets(previous: list[dict], current: list[dict], from_run_id: int | None) -> dict:

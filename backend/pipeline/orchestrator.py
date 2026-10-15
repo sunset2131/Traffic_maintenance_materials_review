@@ -22,7 +22,7 @@ from config import (
 )
 
 from .archive_handler import extract_and_filter, sanitize_os_account_workbooks, material_workspace
-from .domain_detector import detect_domain
+from .domain_detector import detect_domain, validate_requested_domain
 from .doc_parser import parse_directory, parse_material_directory
 from .ai_extractor import extract_fields
 from .rule_prescreener import prescreen
@@ -104,7 +104,7 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
 
 
 @_owned_workspace
-def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
+def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None) -> dict:
     """
     执行审核管道。
 
@@ -118,7 +118,10 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None) -> dict:
     # 1. 解压 + 过滤
     extract_dir = extract_and_filter(zip_bytes)
     progress("detecting_domain")
-    domain_info = detect_domain(extract_dir)
+    try:
+        domain_info = validate_requested_domain(extract_dir, requested_domain) if requested_domain else detect_domain(extract_dir)
+    except Exception as exc:
+        raise
     domain = domain_info["domain"]
     check_dirs = domain_info["check_dirs"]
     if domain == "OS":

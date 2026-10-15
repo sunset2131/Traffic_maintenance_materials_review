@@ -317,6 +317,23 @@ class ReviewPerformanceTest(unittest.TestCase):
             self.assertIn("heartbeat_at", {column["name"] for column in inspect(engine).get_columns("review_tasks")})
             engine.dispose()
 
+    def test_review_domain_migration_is_additive_and_idempotent(self):
+        import importlib
+        from sqlalchemy import inspect
+        initializer = importlib.import_module("db.init_db")
+        with tempfile.TemporaryDirectory() as directory:
+            engine = create_engine(f"sqlite:///{Path(directory).as_posix()}/domains.db")
+            with engine.begin() as connection:
+                connection.exec_driver_sql("CREATE TABLE review_uploads (id TEXT PRIMARY KEY)")
+                connection.exec_driver_sql("CREATE TABLE review_tasks (id INTEGER PRIMARY KEY)")
+            with patch.object(initializer, "engine", engine):
+                initializer._migrate_review_domains()
+                initializer._migrate_review_domains()
+            for table in ("review_uploads", "review_tasks"):
+                columns = {column["name"] for column in inspect(engine).get_columns(table)}
+                self.assertTrue({"requested_domain", "previous_domain"}.issubset(columns))
+            engine.dispose()
+
     def test_model_wall_timeout_kills_worker_and_releases_slot(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import services.ai_execution as execution

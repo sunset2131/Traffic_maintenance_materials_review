@@ -127,7 +127,7 @@ const systems = await apiJson<{ items: System[] }>("/systems");
 
 新前端使用四步流程：POST 创建上传会话、PUT 上传原始 ZIP 二进制、等待 `202` 中的审核任务、轮询任务状态。上传接口不是 `multipart/form-data`，请求体就是文件内容；服务端按约 1 MiB 分块写盘，不会把整个 ZIP 读入内存。请求出错或响应丢失时先 GET 上传会话：若已存在 `review_task_id`，GET 审核任务并恢复轮询；确认失败后再重新创建会话，不重复写入已结束的会话。
 
-`new_full` 提交 `contacts` 数组并令 `system_id/base_run_id` 为空；`existing_full` 提交 `system_id` 并令 `base_run_id` 为空；`recheck` 必须提交 `system_id` 和该系统最新轮次的 `base_run_id`（来自系统列表的 `latest_run_id` 或最新轮次详情）。创建和入队时均检查基准，`409 REVIEW_RECHECK_BASIS_STALE` 时刷新轮次后重新提交；legacy multipart 复审才由服务端自动取得基准。
+`new_full` 提交 `domain`（BM/S/OS）、`contacts` 数组并令 `system_id/base_run_id` 为空；`existing_full` 提交 `system_id`、`domain` 和当前最新轮次 `base_run_id`；`recheck` 必须提交 `system_id` 和该系统最新轮次的 `base_run_id`，不允许跨域。基准创建、入队及任务保存时均检查，过期时刷新轮次后重新提交。已有系统选择不同域时必须上传完整新域材料并执行完整审核；任务响应中的 `requested_domain`、`previous_domain`、`domain_changed` 只表示冻结的请求和切换意图，直到审核报告成功保存后系统当前域才改变。材料域冲突在任务执行阶段返回 `REVIEW_DOMAIN_MISMATCH` 或 `REVIEW_DOMAIN_AMBIGUOUS`。
 
 默认同时接收 2 个内容流，上传 ZIP 最大 200 MiB，审核排队最多 20 个。入队前仅检查 ZIP 格式与元数据：最多 5000 个条目、单条目声明解压大小最多 100 MiB、总声明解压大小最多 500 MiB，拒绝越界路径和加密条目；不进行全量解压或 CRC 校验，完整处理交给审核 worker。
 
