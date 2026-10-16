@@ -422,7 +422,7 @@
           <div v-if="rowLoading" class="py-6 text-center text-sm text-slate-400">正在读取记录…</div>
           <div v-else-if="rowError" class="py-6 text-center text-sm text-rose-600">{{ rowError }} <button type="button" class="ml-2 text-blue-600" @click="loadRows">重试</button></div>
           <div v-else-if="filteredRows.length === 0" class="py-12 text-center">
-            <p class="text-sm sm:text-base font-semibold text-slate-600">未找到匹配记录</p>
+            <p class="text-sm sm:text-base font-semibold text-slate-600">{{ emptyRowTitle }}</p>
             <p class="mt-1 text-xs sm:text-sm text-slate-400">
               {{ emptyRowHint }}
             </p>
@@ -672,12 +672,28 @@ function rowSourceTitle(row) {
   return row.source_run_id ? `${label}（沿用历史轮次数据）` : label
 }
 
-const filteredRows = computed(() => pageRows.value)
+// 材料模板里用来做填表说明的【示例】行会被当成真实数据提取出来；它不属于交维内容，展示时直接屏蔽。
+function isSampleRow(row) {
+  return (row?.values || []).some((value) => {
+    if (typeof value === 'string') return value.includes('【示例】')
+    if (isFormula(value)) return String(value.formula || '').includes('【示例】')
+    return false
+  })
+}
+
+const filteredRows = computed(() => pageRows.value.filter((row) => !isSampleRow(row)))
 
 const emptyRowHint = computed(() => {
+  // 这一页取到了记录却一条都不剩，说明整页都是被屏蔽的示例行。
+  if (pageRows.value.length) return '当前工作表只有【示例】填表说明行，已在前端屏蔽'
   if (searchQuery.value) return '请尝试清除或更改搜索关键字'
   if (sourceDomainFilter.value !== 'all') return '当前工作表没有来自该来源域的记录'
   return '当前工作表暂无数据行'
+})
+
+const emptyRowTitle = computed(() => {
+  if (pageRows.value.length) return '示例行已屏蔽'
+  return searchQuery.value ? '未找到匹配记录' : '暂无记录'
 })
 
 async function loadRows() {
