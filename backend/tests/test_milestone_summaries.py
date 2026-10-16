@@ -153,9 +153,26 @@ class MilestoneSummaryTest(unittest.TestCase):
         prompt = " ".join(message["content"] for message in completion.call_args.kwargs["messages"])
         self.assertIn("自然、平实的工作口语", prompt)
         self.assertIn("不要刻意倒装、制造语病", prompt)
-        self.assertIn("不使用 Markdown、编号、项目符号、格式化列表或 JSON", prompt)
-        self.assertIn("failed_items 中每一个检查项的名称必须同时出现在未通过项与整改要求两个段落中", prompt)
+        self.assertIn("每个目录独占一行", prompt)
+        self.assertIn("相邻编号项之间均使用一个换行符，不插入空行", prompt)
+        self.assertIn("已通过项：\n1. 统一服务台：……\n2. 监控服务：……", prompt)
+        self.assertIn("每个 failed_items 检查项名称必须同时出现在未通过项和整改要求段落中", prompt)
         self.assertEqual(summary, natural_summary)
+
+    def test_numbered_check_items_are_accepted_inside_four_sections(self):
+        summary = (
+            "当前材料：提交订单材料.zip，完整审核。\n\n"
+            "已通过项：\n1. 统一服务台：系统架构材料齐全。\n2. 监控服务：监控内容齐全。\n\n"
+            "未通过项：\n1. 统一服务台：接口清单缺少调用方。\n\n"
+            "整改要求：\n1. 统一服务台：接口清单补充调用方后再提交。"
+        )
+        run_id = self._run()
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=summary))])
+        with self.Session() as db, patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+            summary_service, "create_chat_completion", return_value=response
+        ):
+            generated, _ = summary_service.generate_milestone_summary(db.get(ReviewRun, run_id))
+        self.assertEqual(generated, summary)
 
     def test_warning_name_omission_does_not_fail_summary_generation(self):
         run_id = self._run(
