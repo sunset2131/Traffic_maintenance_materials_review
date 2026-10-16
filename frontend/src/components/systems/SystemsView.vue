@@ -18,42 +18,28 @@
         </div>
       </template>
     <template #actions>
-      <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
-        <button
-          v-for="option in filters"
-          :key="option.value"
-          type="button"
-          class="h-7.5 px-3 text-xs font-medium transition-colors rounded-[8px]"
-          :class="filter === option.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
-          @click="filter = option.value"
-        >
-          {{ option.label }}
-        </button>
-      </div>
-      <!-- 业务域与纳管类型是并列的业务筛选，和状态筛选一起放在卡片头部，不另占一行。 -->
+      <!-- 重置放在筛选控件最左侧；无筛选可清时置灰而非隐藏，避免整行控件随点击左右跳动。 -->
+      <button type="button" class="btn h-8 px-2.5 text-xs" :disabled="!canReset" @click="resetFilters">
+        <RotateCcw :size="13" />
+        重置筛选
+      </button>
       <span class="mx-0.5 hidden h-5 w-px bg-slate-200/80 sm:block" aria-hidden="true" />
-      <label class="flex items-center gap-1.5 text-xs font-medium text-slate-500">
-        业务域
-        <span class="relative">
-          <select v-model="domainFilter" class="h-8 appearance-none rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pr-7 pl-2.5 text-xs font-medium text-slate-700 shadow-2xs outline-none transition-[border-color,box-shadow] focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15" aria-label="筛选业务域">
-            <option value="all">全部业务域</option>
-            <option v-for="domain in ['B', 'M', 'S']" :key="domain" :value="domain">{{ domain }} 域</option>
-          </select>
-          <ChevronDown :size="13" class="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-slate-400" />
-        </span>
-      </label>
-      <label class="flex items-center gap-1.5 text-xs font-medium text-slate-500">
-        类型
-        <span class="relative">
-          <select v-model="typeFilter" class="h-8 appearance-none rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pr-7 pl-2.5 text-xs font-medium text-slate-700 shadow-2xs outline-none transition-[border-color,box-shadow] focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15" aria-label="筛选系统类型">
-            <option value="all">全部类型</option>
-            <option value="应用系统">应用系统</option>
-            <option value="OS纳管">OS纳管</option>
-          </select>
-          <ChevronDown :size="13" class="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-slate-400" />
-        </span>
-      </label>
-      <button v-if="domainFilter !== 'all' || typeFilter !== 'all' || filter !== 'all'" type="button" class="btn btn-ghost h-8 px-2.5 text-xs" @click="resetFilters">重置筛选</button>
+
+      <div v-for="group in filterGroups" :key="group.key" class="flex items-center gap-1.5">
+        <span class="text-xs font-medium text-slate-500">{{ group.label }}</span>
+        <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs" role="group" :aria-label="`筛选${group.label}`">
+          <button
+            v-for="option in group.options"
+            :key="option.value"
+            type="button"
+            class="h-7.5 rounded-[8px] px-2.5 text-xs font-medium transition-colors"
+            :class="group.value === option.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
+            @click="applyFilter(group.key, option.value)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+      </div>
     </template>
 
     <div v-if="loading" class="space-y-2 p-4">
@@ -121,7 +107,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ChevronDown, CircleCheck, Layers, TriangleAlert } from 'lucide-vue-next'
+import { CircleCheck, Layers, RotateCcw, TriangleAlert } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import IconChip from '../ui/IconChip.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
@@ -139,7 +125,9 @@ defineEmits(['open-system', 'upload'])
 const filter = ref('all')
 const domainFilter = ref('all')
 const typeFilter = ref('all')
+// 计数徽章看的是「包括搜索关键词在内的任何一个条件」，重置按钮只管下面这三组分段。
 const hasFilters = computed(() => filter.value !== 'all' || domainFilter.value !== 'all' || typeFilter.value !== 'all' || Boolean(props.query.trim()))
+const canReset = computed(() => filter.value !== 'all' || domainFilter.value !== 'all' || typeFilter.value !== 'all')
 
 function resetFilters() {
   filter.value = 'all'
@@ -147,11 +135,39 @@ function resetFilters() {
   typeFilter.value = 'all'
 }
 
-const filters = [
+// 三组筛选，顺序与表格列一致：业务域 → 类型 → 状态。
+const domainOptions = [
+  { label: '全部', value: 'all' },
+  // 分组已有「业务域」标签，分段里不再重复「 域」后缀，省下的宽度留给三组筛选并排。
+  { label: 'B', value: 'B' },
+  { label: 'M', value: 'M' },
+  { label: 'S', value: 'S' },
+]
+
+const typeOptions = [
+  { label: '全部', value: 'all' },
+  { label: '应用系统', value: '应用系统' },
+  { label: 'OS纳管', value: 'OS纳管' },
+]
+
+const statusOptions = [
   { label: '全部', value: 'all' },
   { label: '通过', value: 'passed' },
   { label: '未通过', value: 'failed' },
 ]
+
+// 三组筛选的结构完全一致，用一份配置渲染，避免三处样式与交互各自漂移。
+const filterGroups = computed(() => [
+  { key: 'domain', label: '业务域', options: domainOptions, value: domainFilter.value },
+  { key: 'type', label: '类型', options: typeOptions, value: typeFilter.value },
+  { key: 'status', label: '状态', options: statusOptions, value: filter.value },
+])
+
+const filterRefs = { domain: domainFilter, type: typeFilter, status: filter }
+
+function applyFilter(key, value) {
+  filterRefs[key].value = value
+}
 
 const filtered = computed(() => {
   const keyword = props.query.trim().toLowerCase()
