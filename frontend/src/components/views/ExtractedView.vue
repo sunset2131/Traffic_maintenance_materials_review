@@ -25,7 +25,7 @@
       </div>
       <p class="mt-3 text-sm font-semibold text-slate-700">暂无标准清单提取数据</p>
       <p class="mx-auto mt-1 max-w-md text-xs text-slate-400">
-        本功能自动提取 B/M/S 应用系统模板中的《接口清单》《系统资产表》（均可另含可选的《容器K8S资产表》），以及 S 域 OS 纳管模板中的《交维设备清单》《主机账号清单》。当前轮次尚未检测到匹配的标准 Excel 文件。
+        本功能自动提取 B/M/S 应用系统模板中的《接口清单》《系统资产表》（均可另含可选的《容器K8S资产表》），以及 S 域 OS 纳管模板中的《交维设备清单》《主机账号清单》。当前查看范围下尚未检测到匹配的标准 Excel 文件。
       </p>
     </div>
 
@@ -46,8 +46,11 @@
                 >
                   {{ summaryStatusText(assetSummary.status) }}
                 </span>
-                <span v-if="assetSummarySourceRound" class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500">
-                  来自第 {{ assetSummarySourceRound }} 轮
+                <span v-if="isMerged" class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500">
+                  各域概述合并
+                </span>
+                <span v-else-if="assetSummaryRoundText" class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500">
+                  {{ assetSummaryRoundText }}
                 </span>
                 <span v-if="assetSummary.input_truncated" class="rounded bg-amber-50 px-2 py-0.5 text-xs text-amber-600 border border-amber-200/60" title="清单内容较长，已按上限截断输入">
                   输入已截断
@@ -56,20 +59,64 @@
             </div>
           </div>
 
-          <div v-if="assetSummary.status === 'failed'" class="flex items-center gap-2">
+          <!-- 合并模式下重试必须逐来源轮次发起，撤掉这里的整体重试入口 -->
+          <div v-if="!isMerged && assetSummary.status === 'failed'" class="flex items-center gap-2">
             <button
               type="button"
               class="btn h-7.5 px-3 text-xs text-rose-700 border border-rose-200 bg-rose-50/80 hover:bg-rose-100"
-              :disabled="retryingSummary"
-              @click="handleRetrySummary"
+              :disabled="retryingRunId !== null"
+              @click="handleRetrySummary()"
             >
-              <RotateCw :size="12" :class="retryingSummary && 'animate-spin'" />
-              {{ retryingSummary ? '排队中…' : '重试生成概述' }}
+              <RotateCw :size="12" :class="retryingRunId !== null && 'animate-spin'" />
+              {{ retryingRunId !== null ? '排队中…' : '重试生成概述' }}
             </button>
           </div>
         </div>
 
-        <div class="pt-3">
+        <!-- 合并模式：按 domain_summaries 分段，每段带域标签、状态与来源轮次 -->
+        <div v-if="isMerged && summarySections.length" class="space-y-3 pt-3">
+          <div
+            v-for="section in summarySections"
+            :key="section.key"
+            class="rounded-[var(--radius-ctl)] border border-slate-100 bg-slate-50/50 p-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded bg-white px-2 py-0.5 text-xs font-semibold text-slate-700 border border-slate-200/70">
+                  {{ reviewDomainLabel(section.reviewDomain) }}
+                </span>
+                <span class="rounded-full px-2 py-0.5 text-xs font-medium border" :class="summaryStatusBadgeClass(section.status)">
+                  {{ summaryStatusText(section.status) }}
+                </span>
+                <span v-if="section.runText" class="text-xs text-slate-400">{{ section.runText }}</span>
+              </div>
+              <button
+                v-if="section.canRetry"
+                type="button"
+                class="btn h-7 px-2.5 text-xs text-rose-700 border border-rose-200 bg-rose-50/80 hover:bg-rose-100"
+                :disabled="retryingRunId !== null"
+                @click="handleRetrySummary(section.retryRunId)"
+              >
+                <RotateCw :size="12" :class="retryingRunId === section.retryRunId && 'animate-spin'" />
+                {{ retryingRunId === section.retryRunId ? '排队中…' : '重试生成概述' }}
+              </button>
+            </div>
+            <p v-if="section.text" class="mt-2 text-sm leading-6 text-slate-700 whitespace-pre-wrap">
+              {{ section.text }}
+            </p>
+            <div v-else-if="section.status === 'pending' || section.status === 'generating'" class="mt-2 flex items-center gap-2 py-1 text-xs text-slate-400">
+              <RotateCw :size="13" class="animate-spin text-blue-500" />
+              <span>该域概述正在生成，稍后自动刷新…</span>
+            </div>
+            <p v-else-if="section.status === 'failed'" class="mt-2 text-xs text-rose-600">
+              {{ section.error || '该域系统概述生成失败' }}{{ section.canRetry ? '，可单独重试该来源轮次。' : '。' }}
+            </p>
+            <p v-else class="mt-2 text-xs text-slate-400">该域暂无概述内容。</p>
+          </div>
+        </div>
+
+        <!-- 单轮模式：沿用原有整段渲染 -->
+        <div v-else class="pt-3">
           <p v-if="assetSummary.text" class="text-sm leading-6 text-slate-700 whitespace-pre-wrap">
             {{ assetSummary.text }}
           </p>
@@ -93,7 +140,14 @@
               <span class="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-600 border border-blue-200/60">
                 共 {{ displaySheets.length }} 个工作表
               </span>
-              <span v-if="currentRunNo" class="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 border border-slate-200/60">
+              <span
+                v-if="isMerged"
+                class="max-w-[28rem] truncate rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 border border-slate-200/60"
+                :title="mergedSourceText"
+              >
+                合并来源：{{ mergedSourceText }}
+              </span>
+              <span v-else-if="currentRunNo" class="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 border border-slate-200/60">
                 第 {{ currentRunNo }} 轮
               </span>
             </div>
@@ -156,10 +210,32 @@
             class="flex flex-wrap items-center gap-1.5"
           >
             <span class="font-semibold text-slate-700">{{ item.label }}</span>
-            <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(item.data.status)">
-              {{ workbookStatusText(item.data.status) }}
-            </span>
-            <span class="max-w-64 truncate text-slate-400" :title="item.data.source_file">{{ item.data.source_file || '未提交' }}</span>
+
+            <!-- 合并模式：来源域各有各的材料文件，状态与文件名都按域成对列出，
+                 只挂一个总文件名会让人以为那份文件属于所有域 -->
+            <template v-if="item.data.sources?.length">
+              <span
+                v-for="source in item.data.sources"
+                :key="source.review_domain"
+                class="flex items-center gap-1.5"
+              >
+                <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(source.status)" :title="source.error?.message || ''">
+                  {{ reviewDomainLabel(source.review_domain) }}·{{ workbookStatusText(source.status) }}
+                </span>
+                <span v-if="source.source_file" class="max-w-56 truncate text-slate-400" :title="source.source_file">
+                  {{ source.source_file }}
+                </span>
+              </span>
+            </template>
+
+            <!-- 单轮模式：只有一个工作簿状态与一个来源文件 -->
+            <template v-else>
+              <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(item.data.status)">
+                {{ workbookStatusText(item.data.status) }}
+              </span>
+              <span class="max-w-64 truncate text-slate-400" :title="item.data.source_file">{{ item.data.source_file || '未提交' }}</span>
+            </template>
+
             <span v-if="item.data.changes?.status === 'changed'" class="rounded bg-amber-50 px-1.5 py-0.5 text-[0.7rem] text-amber-700 border border-amber-200" :title="formatChangesTooltip(item.data.changes)">
               有变更
             </span>
@@ -223,13 +299,34 @@
             >
               密码列已屏蔽
             </span>
-            <span v-if="currentSheet.sourceRound" class="text-slate-400">
-              （继承自第 {{ currentSheet.sourceRound }} 轮）
+            <span v-if="currentSheet.sourceRoundText" class="text-slate-400">
+              {{ currentSheet.sourceRoundText }}
             </span>
           </div>
 
-          <div v-if="searchQuery" class="text-xs sm:text-[0.8125rem] text-slate-500">
-            筛选出 <strong class="text-blue-600 font-semibold">{{ totalRows }}</strong> 条符合条件
+          <!-- 合并模式的来源域筛选放在表名这一行右侧：它筛的就是这张表，不另占一行 -->
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <template v-if="showSourceDomainFilter">
+              <span class="font-medium text-slate-400">来源域</span>
+              <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
+                <button
+                  v-for="opt in sourceDomainOptions"
+                  :key="opt.value"
+                  type="button"
+                  class="h-7 px-2.5 text-xs font-medium transition-colors rounded-[7px]"
+                  :class="sourceDomainFilter === opt.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
+                  @click="sourceDomainFilter = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+              <span v-if="sourceDomainFilter !== 'all'" class="text-slate-400">
+                共 {{ totalRows }} 条来源域记录
+              </span>
+            </template>
+            <span v-if="searchQuery" class="text-xs sm:text-[0.8125rem] text-slate-500">
+              筛选出 <strong class="text-blue-600 font-semibold">{{ totalRows }}</strong> 条符合条件
+            </span>
           </div>
         </div>
 
@@ -240,6 +337,12 @@
               <tr class="sticky top-0 z-20 font-semibold text-slate-700">
                 <th class="sticky left-0 z-30 w-14 border-b border-r border-slate-200/80 bg-slate-100 px-3 py-2.5 text-center font-mono text-xs text-slate-500">
                   #
+                </th>
+                <th
+                  v-if="isMerged"
+                  class="border-b border-r border-slate-200/70 bg-slate-100 px-3.5 py-2.5 align-top min-w-[104px]"
+                >
+                  <div class="font-semibold leading-snug text-slate-800 whitespace-nowrap">来源域</div>
                 </th>
                 <th
                   v-for="(header, hIdx) in currentSheet.headers"
@@ -271,6 +374,18 @@
                   :class="rIdx % 2 === 1 ? 'bg-slate-50' : 'bg-white'"
                 >
                   {{ row.row_number || (rIdx + 1) }}
+                </td>
+                <td
+                  v-if="isMerged"
+                  class="border-b border-r border-slate-100/90 px-3 py-2.5 align-top"
+                >
+                  <span
+                    class="inline-block rounded bg-slate-100/90 px-2 py-0.5 text-xs font-medium text-slate-700 border border-slate-200/70 whitespace-nowrap"
+                    :title="rowSourceTitle(row)"
+                  >
+                    {{ reviewDomainLabel(row.source_review_domain) }}
+                  </span>
+                  <span v-if="row.source_extraction_status === 'stale'" class="mt-1 block text-[0.68rem] text-amber-600">已陈旧</span>
                 </td>
                 <td
                   v-for="(header, cIdx) in currentSheet.headers"
@@ -309,7 +424,7 @@
           <div v-else-if="filteredRows.length === 0" class="py-12 text-center">
             <p class="text-sm sm:text-base font-semibold text-slate-600">未找到匹配记录</p>
             <p class="mt-1 text-xs sm:text-sm text-slate-400">
-              {{ searchQuery ? '请尝试清除或更改搜索关键字' : '当前工作表暂无数据行' }}
+              {{ emptyRowHint }}
             </p>
           </div>
         </div>
@@ -327,24 +442,29 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { AlertCircle, Download, FileSpreadsheet, RotateCw, Search, Sparkles } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
-import { downloadSystemExtractionsXlsx, fetchExtractionMetadata, fetchExtractionRows, fetchAssetSummary, retryAssetSummary } from '../../api'
-import { readBlobError, readError, saveBlob } from '../../lib/format'
+import { downloadSystemExtractionsXlsx, fetchAssetSummary, fetchExtractionMetadata, fetchExtractionRows, retryAssetSummary, scopeParams } from '../../api'
+import { readBlobError, readError, reviewDomainLabel, reviewDomainOf, saveBlob } from '../../lib/format'
 
 const props = defineProps({
   systemId: { type: [Number, String], default: null },
   runId: { type: [Number, String], default: null },
+  // 'all' 为各域最新快照合并，其余为单个材料域；聚合模式由上层把 runId 传成 null。
+  reviewDomain: { type: String, default: 'all' },
   rounds: { type: Array, default: () => [] },
 })
 
 const loading = ref(false)
 const error = ref('')
 const extractions = ref(null)
-const retryingSummary = ref(false)
+// 正在重试的具体来源轮次 id；null 表示当前没有重试在排队。
+const retryingRunId = ref(null)
 const downloadingXlsx = ref(false)
 const downloadError = ref('')
 const selectedCategory = ref('all') // 'all' 或 WORKBOOK_LABELS 中的工作簿类型
 const activeIdx = ref(0)
 const searchQuery = ref('')
+const appliedSearch = ref('')
+const sourceDomainFilter = ref('all')
 const page = ref(0)
 const PAGE_SIZE = 100
 const pageRows = ref([])
@@ -370,7 +490,56 @@ const WORKBOOK_LABELS = {
 
 const workbooks = computed(() => extractions.value?.workbooks || {})
 
-// 只列出后端实际返回的工作簿；不属于当前域、或未提交的工作簿整个键都不存在。
+// 合并结果的判定：顶层 review_domain 为 all 并带回各来源轮次。
+const isMerged = computed(() => extractions.value?.review_domain === 'all' && Array.isArray(extractions.value?.source_runs))
+
+// 提取族接口的范围参数：带 run_id 看历史轮次，否则按 review_domain 取；
+// 两者冲突会 404，所以统一由 scopeParams 互斥构造，组件内不再自行判断。
+// 聚合模式必须显式给 review_domain=all，不能什么都不传（会落到全局最近单轮的兼容分支）。
+const scope = computed(() => scopeParams({
+  reviewDomain: props.reviewDomain,
+  runId: props.runId,
+}))
+
+// 合并模式各域最新轮次：{ review_domain, review_run_id, run_no, domain_run_no }
+const sourceRuns = computed(() => (isMerged.value ? extractions.value.source_runs : []))
+
+const mergedSourceText = computed(() => sourceRuns.value
+  .map((source) => `${reviewDomainLabel(source.review_domain)}第 ${source.domain_run_no ?? source.run_no} 轮`)
+  .join('、'))
+
+// 轮次 id -> 轮次对象：合并模式用顶层 source_runs，单轮模式回落到 rounds 列表。
+const roundMap = computed(() => {
+  const map = {}
+  props.rounds.forEach((round) => {
+    if (round.id) map[round.id] = round
+  })
+  return map
+})
+
+const sourceRunMap = computed(() => {
+  const map = {}
+  sourceRuns.value.forEach((source) => {
+    if (source?.review_run_id) map[source.review_run_id] = source
+  })
+  return map
+})
+
+// 轮次文字：「B 域第 2 轮（域内第 2 轮）」；域无从得知时只给全局轮次。
+function roundText(runId) {
+  if (!runId) return ''
+  const merged = sourceRunMap.value[runId]
+  if (merged) {
+    return `${reviewDomainLabel(merged.review_domain)}第 ${merged.run_no} 轮（域内第 ${merged.domain_run_no ?? merged.run_no} 轮）`
+  }
+  const round = roundMap.value[runId]
+  if (!round) return ''
+  const domain = reviewDomainOf(round.review_domain || round.domain)
+  const domainPart = domain && domain !== 'all' ? reviewDomainLabel(domain) : ''
+  return `${domainPart}第 ${round.run_no} 轮（域内第 ${round.domain_run_no ?? round.run_no} 轮）`
+}
+
+// 只列出后端实际返回的工作簿；不属于当前范围、或未提交的工作簿整个键都不存在。
 const categoryOptions = computed(() => [
   { label: '全部表格', value: 'all' },
   ...Object.entries(WORKBOOK_LABELS)
@@ -379,15 +548,6 @@ const categoryOptions = computed(() => [
 ])
 
 const currentRunNo = computed(() => extractions.value?.run_no || null)
-
-// 轮次查找映射 (id -> run_no)
-const runNoMap = computed(() => {
-  const map = {}
-  props.rounds.forEach((r) => {
-    if (r.id) map[r.id] = r.run_no
-  })
-  return map
-})
 
 const hasAnyWorkbookData = computed(() => {
   const wb = workbooks.value
@@ -407,10 +567,36 @@ const metaWorkbooks = computed(() => Object.entries(WORKBOOK_LABELS)
 
 const assetSummary = computed(() => workbooks.value.assets?.summary || null)
 
-const assetSummarySourceRound = computed(() => {
-  const sId = assetSummary.value?.source_run_id
-  if (!sId) return null
-  return runNoMap.value[sId] || null
+const assetSummaryRoundText = computed(() => {
+  const text = roundText(assetSummary.value?.source_run_id)
+  return text ? `来自 ${text}` : ''
+})
+
+// 合并模式的概述分段：以 domain_summaries 为准（带各域文本与状态），
+// 再从 workbooks.assets.sources 里按域取来源轮次作为重试目标——
+// 合并概述本身不带 run id，对应不上来源时只显示状态，不猜轮次、不给重试按钮。
+const summarySections = computed(() => {
+  const list = isMerged.value && Array.isArray(assetSummary.value?.domain_summaries)
+    ? assetSummary.value.domain_summaries
+    : []
+  const sources = workbooks.value.assets?.sources || []
+  return list.map((item, idx) => {
+    const domain = reviewDomainOf(item.review_domain)
+    const source = sources.find((s) => reviewDomainOf(s.review_domain) === domain)
+    const retryRunId = source?.review_run_id || null
+    const fromRun = sourceRuns.value.find((s) => reviewDomainOf(s.review_domain) === domain)
+    const status = item.status || 'unavailable'
+    return {
+      key: `${domain}-${idx}`,
+      reviewDomain: domain,
+      status,
+      text: item.text || '',
+      error: source?.error?.message || '',
+      runText: fromRun ? `域内第 ${fromRun.domain_run_no ?? fromRun.run_no} 轮` : '',
+      retryRunId,
+      canRetry: Boolean(retryRunId) && status === 'failed',
+    }
+  })
 })
 
 // 将各工作簿的 sheets 组合成台账；填写说明不属于台账内容，统一过滤。
@@ -422,11 +608,13 @@ const allSheets = computed(() => {
     const changedSet = new Set([...(workbook.changes?.changed || []), ...(workbook.changes?.added || [])])
     workbook.sheets.forEach((sheet) => {
       if (sheet.name.includes('填写说明')) return
+      // 合并模式下工作簿的 source_run_id 只是首个可用来源，挂到每个 Sheet 上会误导，故只在单轮模式显示。
+      const sourceRound = !isMerged.value && workbook.source_run_id ? roundText(workbook.source_run_id) : ''
       list.push({
         ...sheet,
         sourceType: kind,
         sourceTitle: label,
-        sourceRound: workbook.source_run_id ? runNoMap.value[workbook.source_run_id] : null,
+        sourceRoundText: sourceRound ? `数据来自 ${sourceRound}` : '',
         isChanged: changedSet.has(sheet.name),
       })
     })
@@ -443,7 +631,7 @@ watch(selectedCategory, () => {
   activeIdx.value = 0
 })
 
-// 换轮次后某些工作簿可能不再返回，回落到全部表格，避免停在空分类。
+// 换轮次或换范围后某些工作簿可能不再返回，回落到全部表格，避免停在空分类。
 watch(categoryOptions, (options) => {
   if (!options.some((option) => option.value === selectedCategory.value)) {
     selectedCategory.value = 'all'
@@ -452,7 +640,45 @@ watch(categoryOptions, (options) => {
 
 const currentSheet = computed(() => displaySheets.value[activeIdx.value] || null)
 
+// 当前工作表所属工作簿的各来源（合并模式）：既用于来源域筛选，也用于陈旧提示。
+const currentSheetSources = computed(() => {
+  const kind = currentSheet.value?.sourceType
+  return kind ? (workbooks.value[kind]?.sources || []) : []
+})
+
+// 「全部」+ 该工作簿实际出现的来源域；顺序固定按 B/M/S/S-OS，未知域排后。
+const sourceDomainOptions = computed(() => {
+  const domains = new Set()
+  currentSheetSources.value.forEach((source) => { if (source.review_domain) domains.add(reviewDomainOf(source.review_domain)) })
+  pageRows.value.forEach((row) => { if (row.source_review_domain) domains.add(reviewDomainOf(row.source_review_domain)) })
+  const known = ['B', 'M', 'S', 'S-OS'].filter((domain) => domains.has(domain))
+  const rest = [...domains].filter((domain) => !['B', 'M', 'S', 'S-OS'].includes(domain))
+  return [{ value: 'all', label: '全部' }, ...[...known, ...rest].map((value) => ({ value, label: reviewDomainLabel(value) }))]
+})
+
+// 来源域筛选只在合并结果里出现（同名 Sheet 由多个来源域合并而来），且要真有多个域才值得出这一排按钮。
+const showSourceDomainFilter = computed(() => isMerged.value
+  && Boolean(currentSheet.value)
+  && sourceDomainOptions.value.length > 2)
+
+// 某个来源解析失败或沿用旧值时后端会把工作簿整体压成 stale；
+// 各域状态已在「数据来源」里逐条列出，行上还有「已陈旧」标记，这里不再重复提示。
+
+// 合并后同一行的来源域由 source_review_domain 标识；来源轮次取行上的 source_run_id。
+function rowSourceTitle(row) {
+  const text = roundText(row.source_run_id)
+  if (text) return `来自 ${text}`
+  const label = reviewDomainLabel(row.source_review_domain)
+  return row.source_run_id ? `${label}（沿用历史轮次数据）` : label
+}
+
 const filteredRows = computed(() => pageRows.value)
+
+const emptyRowHint = computed(() => {
+  if (searchQuery.value) return '请尝试清除或更改搜索关键字'
+  if (sourceDomainFilter.value !== 'all') return '当前工作表没有来自该来源域的记录'
+  return '当前工作表暂无数据行'
+})
 
 async function loadRows() {
   rowsController?.abort()
@@ -461,8 +687,7 @@ async function loadRows() {
   pageRows.value = []
   rowError.value = ''
   const sheet = currentSheet.value
-  const runId = extractions.value?.review_run_id
-  if (!sheet || !runId) {
+  if (!sheet || !props.systemId) {
     totalRows.value = 0
     rowLoading.value = false
     return
@@ -470,8 +695,10 @@ async function loadRows() {
   rowLoading.value = true
   try {
     const result = await fetchExtractionRows(props.systemId, {
-      run_id: runId, workbook_type: sheet.sourceType, sheet_name: sheet.name,
-      offset: page.value * PAGE_SIZE, limit: PAGE_SIZE, q: searchQuery.value.trim(),
+      ...scope.value,
+      workbook_type: sheet.sourceType, sheet_name: sheet.name,
+      offset: page.value * PAGE_SIZE, limit: PAGE_SIZE, q: appliedSearch.value,
+      source_review_domain: sourceDomainFilter.value,
     }, controller.signal)
     if (controller.signal.aborted) return
     pageRows.value = result.rows
@@ -483,14 +710,31 @@ async function loadRows() {
   }
 }
 
-watch(currentSheet, () => { clearTimeout(searchTimer); page.value = 0; loadRows() })
-watch(page, loadRows)
+let watchedSheet = currentSheet.value
+watch([currentSheet, page, sourceDomainFilter, appliedSearch], ([sheet]) => {
+  if (sheet !== watchedSheet) {
+    watchedSheet = sheet
+    if (page.value !== 0) {
+      page.value = 0
+      return
+    }
+    if (sourceDomainFilter.value !== 'all') {
+      sourceDomainFilter.value = 'all'
+      return
+    }
+  }
+  loadRows()
+})
 watch(searchQuery, () => {
   rowsController?.abort()
   rowLoading.value = true
   pageRows.value = []
   clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => { page.value = 0; loadRows() }, 300)
+  searchTimer = setTimeout(() => {
+    const query = searchQuery.value.trim()
+    if (query === appliedSearch.value) loadRows()
+    else appliedSearch.value = query
+  }, 300)
 })
 
 // 将包含换行或括号说明的长表头拆分为主标题与副标题，避免列宽被长说明撑开。
@@ -540,6 +784,7 @@ function cellClass(header, idx) {
   return classes.join(' ')
 }
 
+// 合并后缺列补 null，一律按「空」渲染，不要把 null 字样显示出来。
 function hasCellValue(val) {
   return val !== null && val !== undefined && val !== ''
 }
@@ -566,7 +811,7 @@ function workbookStatusText(status) {
   const map = {
     ready: '本轮解析',
     inherited: '沿用历史',
-    stale: '解析异常(沿用旧值)',
+    stale: '材料已陈旧',
     missing: '未提交',
     failed: '解析失败',
     ambiguous: '路径冲突',
@@ -600,9 +845,12 @@ function summaryStatusBadgeClass(status) {
 }
 
 async function loadData(resetPoll = true) {
-  if (!props.systemId) return
   dataController?.abort()
   clearTimeout(pollTimer)
+  if (!props.systemId) {
+    loading.value = false
+    return
+  }
   const controller = new AbortController()
   dataController = controller
   if (resetPoll) {
@@ -611,8 +859,7 @@ async function loadData(resetPoll = true) {
   }
   error.value = ''
   try {
-    clearTimeout(searchTimer)
-    const res = await fetchExtractionMetadata(props.systemId, props.runId, controller.signal)
+    const res = await fetchExtractionMetadata(props.systemId, scope.value, controller.signal)
     if (controller.signal.aborted) return
     extractions.value = res
     schedulePoll()
@@ -627,13 +874,15 @@ async function loadData(resetPoll = true) {
 
 async function pollSummary() {
   const systemId = props.systemId
-  const runId = extractions.value?.review_run_id
   const controller = dataController
-  if (!runId || !controller || controller.signal.aborted) return
+  if (!systemId || !controller || controller.signal.aborted) return
   try {
-    const result = await fetchAssetSummary(systemId, runId, controller.signal)
+    // 聚合模式同样只取轻量的 assets-summary，参数与 metadata 保持同一范围。
+    const result = await fetchAssetSummary(systemId, scopeParams({ reviewDomain: props.reviewDomain, runId: props.runId }), controller.signal)
     if (controller.signal.aborted || dataController !== controller) return
-    if (extractions.value?.workbooks.assets) extractions.value.workbooks.assets.summary = result.summary
+    if (result?.summary && extractions.value?.workbooks.assets) {
+      extractions.value.workbooks.assets.summary = result.summary
+    }
     rowError.value = ''
   } catch (err) {
     if (!controller.signal.aborted) rowError.value = readError(err, '读取概述状态失败。')
@@ -657,7 +906,7 @@ async function downloadXlsx() {
   downloadingXlsx.value = true
   downloadError.value = ''
   try {
-    const { blob, filename } = await downloadSystemExtractionsXlsx(props.systemId, extractions.value?.review_run_id || props.runId)
+    const { blob, filename } = await downloadSystemExtractionsXlsx(props.systemId, scope.value)
     saveBlob(blob, filename)
   } catch (err) {
     // 下载失败只提示本行，避免整页被错误卡片替换掉。
@@ -667,29 +916,41 @@ async function downloadXlsx() {
   }
 }
 
-async function handleRetrySummary() {
-  const targetRunId = props.runId || extractions.value?.review_run_id
-  if (!props.systemId || !targetRunId || retryingSummary.value) return
-  retryingSummary.value = true
+// 重试按来源轮次逐个发起：合并模式的每个概述分段传自己的 review_run_id，
+// 单轮模式不带参数，回落到当前查看的轮次。
+async function handleRetrySummary(retryRunId = null) {
+  const targetRunId = Number(retryRunId) || props.runId || extractions.value?.review_run_id
+  if (!props.systemId || !targetRunId || retryingRunId.value !== null) return
+  const controller = dataController
+  retryingRunId.value = targetRunId
   try {
     await retryAssetSummary(props.systemId, targetRunId)
-    if (extractions.value?.workbooks.assets) extractions.value.workbooks.assets.summary.status = 'pending'
+    if (controller?.signal.aborted || dataController !== controller) return
+    const source = (workbooks.value.assets?.sources || []).find((s) => Number(s.review_run_id) === Number(targetRunId))
+    const domain = source ? reviewDomainOf(source.review_domain) : null
+    const entry = (assetSummary.value?.domain_summaries || [])
+      .find((item) => reviewDomainOf(item.review_domain) === domain)
+    if (entry) entry.status = 'pending'
+    else if (assetSummary.value) assetSummary.value.status = 'pending'
     pollCount = 0
     await pollSummary()
   } catch (err) {
-    error.value = readError(err, '重试生成概述失败。')
+    if (!controller?.signal.aborted && dataController === controller) error.value = readError(err, '重试生成概述失败。')
   } finally {
-    retryingSummary.value = false
+    retryingRunId.value = null
   }
 }
 
 watch(
-  () => [props.systemId, props.runId],
+  () => [props.systemId, props.runId, props.reviewDomain],
   () => {
     rowsController?.abort()
     extractions.value = null
     activeIdx.value = 0
+    clearTimeout(searchTimer)
     searchQuery.value = ''
+    appliedSearch.value = ''
+    sourceDomainFilter.value = 'all'
     downloadError.value = ''
     loadData()
   },

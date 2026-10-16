@@ -120,6 +120,8 @@ const activeId = ref(null)
 const activeSource = ref('')
 const copiedId = ref(null)
 let version = 0
+let evidenceController = null
+let previewController = null
 
 function copyText(text, id) {
   if (!text) return
@@ -142,23 +144,30 @@ function close() {
 }
 
 watch(
-  () => [props.open, props.item],
+  () => [props.open, props.item, props.runId],
   async ([open]) => {
-    if (!open) return
     const current = ++version
+    evidenceController?.abort()
+    previewController?.abort()
+    clearPreview()
+    previewLoading.value = false
+    loading.value = false
+    if (!open) return
+    const controller = new AbortController()
+    evidenceController = controller
     rows.value = []
     error.value = ''
     previewError.value = ''
-    clearPreview()
     loading.value = true
     await nextTick()
+    if (current !== version || controller.signal.aborted) return
     sheet.value?.focus()
     if (!props.item?.review_item_id) {
       loading.value = false
       return
     }
     try {
-      const result = await fetchItemEvidence(props.runId, props.item.review_item_id)
+      const result = await fetchItemEvidence(props.runId, props.item.review_item_id, controller.signal)
       if (current === version) rows.value = result.evidences || []
     } catch (err) {
       if (current === version) error.value = readError(err, '读取检查项证据失败。')
@@ -170,14 +179,17 @@ watch(
 )
 
 async function loadPreview(row) {
+  previewController?.abort()
+  const controller = new AbortController()
+  previewController = controller
   const current = ++version
+  clearPreview()
   activeId.value = row.id
   activeSource.value = row.source_file_name || ''
   previewError.value = ''
   previewLoading.value = true
-  clearPreview()
   try {
-    const result = await fetchEvidencePreview(props.runId, props.item.review_item_id, row.id)
+    const result = await fetchEvidencePreview(props.runId, props.item.review_item_id, row.id, controller.signal)
     if (current !== version) return
     previewUrl.value = URL.createObjectURL(result.blob)
     matches.value = result.matches || []
@@ -202,5 +214,10 @@ function clearPreview() {
   activeId.value = null
 }
 
-onBeforeUnmount(clearPreview)
+onBeforeUnmount(() => {
+  version += 1
+  evidenceController?.abort()
+  previewController?.abort()
+  clearPreview()
+})
 </script>

@@ -121,22 +121,36 @@
               <template v-if="selectedSystem">
                 <SystemHeader
                   :system="selectedSystem"
-                  :run="selectedRun"
+                  :run="isAggregate ? null : selectedRun"
                   :runs="runs"
+                  :aggregate="isAggregate"
+                  :scope="reviewScope"
+                  :summary="reviewSummary"
                   :busy="reviewSubmitting || forcePassSubmitting"
                   :save-alias="saveAlias"
                   @back="handleNav('systems')"
                   @manual-pass="beginForcePass"
-                  @full-review="openUpload('full')"
-                  @recheck="openUpload('recheck')"
+                  @full-review="openUpload('full', uploadDomainForActions)"
+                  @recheck="openUpload('recheck', uploadDomainForActions)"
+                />
+
+                <ReviewScopeBar
+                  v-if="scopeBarVisible"
+                  :scope="reviewScope"
+                  :options="reviewScopeOptions"
+                  :aggregate="isAggregate"
+                  :round-label="singleRoundLabel"
+                  :loading="reviewSummaryLoading"
+                  @select="changeReviewScope"
+                  @aggregate="showAggregate"
                 />
 
                 <p v-if="systemsError" class="card p-4 text-sm text-[color:var(--color-bad)]">{{ systemsError }}</p>
 
                 <Transition name="fade-up">
                   <div v-if="forcePassConfirming" class="card border-amber-300/80 bg-amber-50/90 p-4">
-                    <p class="text-sm font-semibold text-amber-900">确认将该系统人工确认为通过？</p>
-                    <p class="mt-1 text-sm leading-6 text-amber-800/90">系统状态将变为通过，检查项分数保留上一轮结果，并向已启用通知的负责人发送审核邮件。</p>
+                    <p class="text-sm font-semibold text-amber-900">确认将 {{ reviewDomainLabel(forcePassTarget?.domain) }} 人工确认为通过？</p>
+                    <p class="mt-1 text-sm leading-6 text-amber-800/90">仅该材料域会追加一轮「人工确认通过」，检查项分数保留该域上一轮结果，并向已启用通知的负责人发送审核邮件。</p>
                     <p v-if="forcePassError" class="mt-2 text-sm text-[color:var(--color-bad)]">{{ forcePassError }}</p>
                     <div class="mt-3 flex flex-wrap gap-2">
                       <button type="button" class="btn btn-primary" :disabled="forcePassSubmitting" @click="confirmForcePass">
@@ -148,10 +162,10 @@
                 </Transition>
 
                 <RoundStrip
-                  :rounds="runs"
-                  :active-id="runId"
+                  :rounds="visibleRuns"
+                  :active-id="isAggregate ? null : runId"
                   :loading="runsLoading"
-                  @select="selectRun"
+                  @select="openRound"
                 />
 
                 <div class="card overflow-hidden">
@@ -172,9 +186,11 @@
                         <span v-if="tab.key === 'rectification' && rectificationCount" class="num ml-0.5 rounded-full bg-[color:var(--color-bad-soft)] px-1.5 text-[0.68rem] font-semibold text-[color:var(--color-bad)]">{{ rectificationCount }}</span>
                       </button>
                     </nav>
+                    <!-- 报告导出是按轮次生成的：聚合视图没有可导出的单轮报告，先让用户选一轮 -->
                     <ReportMenu
                       v-if="activeTab === 'report'"
-                      :disabled="!runId"
+                      :disabled="isAggregate || !runId"
+                      :title="isAggregate ? '报告按轮次导出，请在「审核历史」里点选一轮后再下载' : ''"
                       :downloading="downloading"
                       :context-key="runId || ''"
                       @download="downloadReport"
@@ -184,13 +200,36 @@
                   <p v-if="downloadError" class="border-b border-[color:var(--color-hair)] bg-[color:var(--color-bad-soft)] px-4 py-2 text-sm text-[color:var(--color-bad)]">{{ downloadError }}</p>
                   <p v-if="reportError" class="border-b border-[color:var(--color-hair)] bg-[color:var(--color-bad-soft)] px-4 py-2 text-sm text-[color:var(--color-bad)]">{{ reportError }}</p>
 
-                  <div v-if="reportLoading && !report" class="space-y-3 p-5">
+                  <!-- 聚合视图有自己的骨架屏，这里的轮次报告骨架只在单轮模式下用 -->
+                  <div v-if="reportLoading && !report && !isAggregate" class="space-y-3 p-5">
                     <div v-for="n in 4" :key="n" class="loading-pulse h-16 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
                   </div>
                   <Transition v-else name="fade-up" mode="out-in">
-                    <div :key="activeTab" class="p-5" :class="reportLoading && 'opacity-60 transition-opacity'">
+                    <div :key="`${activeTab}-${reviewMode}`" class="p-5" :class="reportLoading && !isAggregate && 'opacity-60 transition-opacity'">
+                      <AggregateReportView
+                        v-if="activeTab === 'report' && isAggregate"
+                        :scope="reviewScope"
+                        :summary="reviewSummary"
+                        :items="reviewItems"
+                        :items-total="reviewItemsTotal"
+                        :items-limit="reviewItemsLimit"
+                        :items-status="reviewItemsStatus"
+                        :items-loading="reviewItemsLoading"
+                        :items-error="reviewItemsError"
+                        :loading="reviewSummaryLoading"
+                        :error="reviewSummaryError"
+                        :page-index="reviewPageIndex"
+                        :page-count="reviewPageCount"
+                        :rounds="runs"
+                        @open-item="openEvidence"
+                        @open-fields="openFields"
+                        @open-run="openRound"
+                        @change-status="changeReviewItemStatus"
+                        @change-page="changeReviewPage"
+                        @refresh="ensureReviewLoaded"
+                      />
                       <ReportView
-                        v-if="activeTab === 'report'"
+                        v-else-if="activeTab === 'report'"
                         :report="report"
                         :run="selectedRun"
                         :run-id="runId"
@@ -202,16 +241,25 @@
                       <ExtractedView
                         v-else-if="activeTab === 'extracted'"
                         :system-id="systemId"
-                        :run-id="runId"
+                        :run-id="isAggregate ? null : runId"
+                        :review-domain="panelReviewDomain"
                         :rounds="runs"
                       />
                       <MonitorCommandsView
                         v-else-if="activeTab === 'monitor'"
                         :system-id="systemId"
-                        :run-id="runId"
+                        :run-id="isAggregate ? null : runId"
+                        :review-domain="panelReviewDomain"
                         :rounds="runs"
                       />
-                      <RectificationView v-else-if="activeTab === 'rectification'" :report="report" />
+                      <!-- 整改项只存在于单轮报告里：聚合视图下先引导用户选一轮，避免看到空列表 -->
+                      <template v-else-if="activeTab === 'rectification'">
+                        <div v-if="isAggregate" class="rounded-[var(--radius-card)] border border-dashed border-slate-300/80 bg-white/60 p-10 text-center">
+                          <p class="text-sm font-semibold text-[color:var(--color-ink)]">聚合视图不汇总整改项</p>
+                          <p class="mx-auto mt-1 max-w-md text-sm text-[color:var(--color-muted)]">整改项按轮次生成。请在「审核历史」里点选一轮，查看该轮的整改清单。</p>
+                        </div>
+                        <RectificationView v-else :report="report" />
+                      </template>
                       <ContactsView
                         v-else-if="activeTab === 'contacts'"
                         :items="contactItems"
@@ -222,6 +270,7 @@
                         v-else-if="activeTab === 'progress'"
                         :system-id="systemId"
                         :system-name="selectedSystem?.display_name || selectedSystem?.system_name || ''"
+                        :review-domain="panelReviewDomain"
                         @open-run="openMilestoneRun"
                       />
                     </div>
@@ -244,7 +293,7 @@
     <UploadChecklistModal
       v-model="uploadChecklistOpen"
       :domain="uploadChecklistDomain"
-      :from-domain="uploadChecklistFromDomain"
+      :add-domain="uploadChecklistAddDomain"
       @confirm="confirmUploadChecklist"
       @open-templates="uploadTemplateOpen = true"
     />
@@ -275,9 +324,10 @@
       @cancel-previous="recoverUploadSession(true)"
     />
 
+    <!-- 聚合视图的检查项来自各域最新轮次，证据要按该项自己所属的轮次查，不能借用当前选中的轮次 -->
     <EvidenceDrawer
       :open="Boolean(evidenceItem)"
-      :run-id="runId"
+      :run-id="evidenceRunId"
       :item="evidenceItem"
       @close="evidenceItem = null"
     />
@@ -325,7 +375,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
   ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser,
@@ -335,7 +385,9 @@ import TopBar from './components/layout/TopBar.vue'
 import OverviewView from './components/overview/OverviewView.vue'
 import SystemsView from './components/systems/SystemsView.vue'
 import SystemHeader from './components/systems/SystemHeader.vue'
+import ReviewScopeBar from './components/systems/ReviewScopeBar.vue'
 import RoundStrip from './components/systems/RoundStrip.vue'
+import AggregateReportView from './components/report/AggregateReportView.vue'
 import ReportView from './components/views/ReportView.vue'
 import MonitorCommandsView from './components/views/MonitorCommandsView.vue'
 import ExtractedView from './components/views/ExtractedView.vue'
@@ -351,13 +403,14 @@ import ReportMenu from './components/report/ReportMenu.vue'
 import EvidenceDrawer from './components/report/EvidenceDrawer.vue'
 import FieldsModal from './components/report/FieldsModal.vue'
 import { useSystems } from './composables/useSystems'
+import { useSystemReview } from './composables/useSystemReview'
 import { useReviewTasks } from './composables/useReviewTasks'
 import {
   downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
   createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload,
-  fetchReviewTask, fetchSystemRuns,
+  fetchReviewTask,
 } from './api'
-import { readBlobError, readError, readErrorInfo, reviewDomainLabel, toneClass } from './lib/format'
+import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDomainLabel, taskDomainText, toneClass } from './lib/format'
 import { rememberUploadSession, readUploadSession, forgetUploadSession } from './lib/uploadSession'
 
 const {
@@ -366,6 +419,17 @@ const {
   selectedSystem, selectedRun, loadSystems, selectSystem, selectRun, loadRuns,
   saveAlias: persistAlias, loadContacts, saveContacts, applySystemsRefresh,
 } = useSystems()
+
+// 详情页聚合视图的数据源（各域最新轮次汇总 + 检查项分页），与 useSystems 的历史单轮快照互不干扰。
+const {
+  scope: reviewScope, summary: reviewSummary,
+  items: reviewItems, itemsTotal: reviewItemsTotal, itemsLimit: reviewItemsLimit,
+  itemsStatus: reviewItemsStatus, itemsLoading: reviewItemsLoading, itemsError: reviewItemsError,
+  summaryLoading: reviewSummaryLoading, summaryError: reviewSummaryError,
+  pageIndex: reviewPageIndex, pageCount: reviewPageCount,
+  setScope: setSystemReviewScope, syncScope: syncSystemReviewScope, setItemStatus: setSystemReviewItemStatus,
+  goToPage: goToSystemReviewPage, reload: reloadSystemReview, clear: clearSystemReview,
+} = useSystemReview()
 
 const {
   activeTasks: activeReviewTasks, recentTasks: recentReviewTasks,
@@ -385,12 +449,15 @@ const tabs = [
 
 const activeNav = ref('overview')
 const activeTab = ref('report')
+// 详情页的两种看法：聚合看各域最新一轮（默认），单轮看轮次条里点中的那一轮。
+const reviewMode = ref('aggregate')
 const query = ref('')
 const navOpen = ref(false)
 const uploadOpen = ref(false)
 const uploadChecklistOpen = ref(false)
 const uploadChecklistDomain = ref('')
-const uploadChecklistFromDomain = ref('')
+// 自检弹窗的两种来因：新系统投递，或给已有系统新增一个材料域。
+const uploadChecklistAddDomain = ref(false)
 const uploadTemplateOpen = ref(false)
 const uploadMode = ref('new')
 const uploadDomain = ref('')
@@ -407,15 +474,19 @@ const uploadFileSize = ref(0)
 const uploadSystem = ref(null)
 // 一次上传会话的运行态；同一时刻只有一次上传，重试复用同一个对象。
 let uploadAttempt = null
-// 提交域切换时先自检：把待提交的内容暂存下来，确认后才真正开始上传。
+// 新增材料域（或新系统）提交前先自检：把待提交的内容暂存下来，确认后才真正开始上传。
 let pendingSwitchUpload = null
 const forcePassConfirming = ref(false)
 const forcePassSubmitting = ref(false)
 const forcePassError = ref('')
+const forcePassTarget = ref(null)
 const downloading = ref({ pdf: false, xlsx: false })
 const downloadError = ref('')
 const contactItems = ref([])
 const contactsLoading = ref(false)
+let contactsRequest = 0
+let contactsController = null
+let contactsLoadedSystemId = null
 const evidenceItem = ref(null)
 const fieldsItem = ref(null)
 const toast = ref(null)
@@ -465,11 +536,130 @@ const rectificationCount = computed(() => {
   return (value.check_results || []).filter((item) => (item.pass ?? item.passed) !== true).length
 })
 
+// 范围选择只列该系统实际存在的材料域（外加「全部域」），避免切到没有轮次的范围。
+// 只有一个材料域时不列「全部域」：那时汇总与单轮结果相同，多给一个选项只会让人以为还有别的域。
+// 一个域都还没有（没有轮次）时返回空：没有范围可谈，页面按单轮那套展示。
+const reviewScopeOptions = computed(() => {
+  const present = selectedSystem.value?.review_domains
+  if (!Array.isArray(present) || !present.length) return []
+  if (present.length === 1) return DOMAIN_SCOPE_OPTIONS.filter((option) => option.value === present[0])
+  return DOMAIN_SCOPE_OPTIONS.filter((option) => option.value === 'all' || present.includes(option.value))
+})
+
+// 只有并存多个材料域时才有「汇总」这回事：汇总按各域最新轮次计算，
+// 单域系统里汇总就是那一轮本身，所以那种系统直接按单轮展示（与多域改造前的用法一致）。
+const canAggregate = computed(() => reviewScopeOptions.value.length > 1)
+// 汇总是「全部域」独有的看法：范围落到具体材料域后和单域系统一样，直接看该域最新一轮。
+const isAggregate = computed(() => canAggregate.value
+  && reviewScope.value === 'all'
+  && reviewMode.value === 'aggregate')
+
+// 审核历史跟随查看范围：范围是具体材料域时只列该域的轮次，与「看该域最新一轮」保持一致。
+const visibleRuns = computed(() => (reviewScope.value === 'all'
+  ? runs.value
+  : runs.value.filter((run) => (run.review_domain || run.domain) === reviewScope.value)))
+
+// 单域系统整条范围栏都不显示：没有范围可切，也没有汇总可回。
+// 多域系统在单轮快照下必须保留这一条，它是回到「全部域汇总」的唯一入口。
+const scopeBarVisible = computed(() => runs.value.length > 0 && canAggregate.value)
+
+// 人工确认通过只针对一个具体材料域（后端不接受 all），所以范围要是具体域才允许操作。
+const scopedDomain = computed(() => isAggregate.value
+  ? (reviewScope.value && reviewScope.value !== 'all' ? reviewScope.value : '')
+  : selectedRun.value?.review_domain || selectedRun.value?.domain || '')
+const singleRoundLabel = computed(() => (selectedRun.value
+  ? `第 ${selectedRun.value.run_no} 轮 · ${reviewDomainLabel(selectedRun.value.review_domain || selectedRun.value.domain)}`
+  : ''))
+// 复审/重审要指定目标域：单轮模式用该轮自身的域，聚合模式用当前查看范围。
+const uploadDomainForActions = computed(() => (isAggregate.value
+  ? scopedDomain.value
+  : selectedRun.value?.review_domain || selectedRun.value?.domain || ''))
+// 提取/监控/进度按轮次或按域取数：单轮模式传 run_id 并锁定该轮所属域，聚合模式按范围选择合并展示。
+const panelReviewDomain = computed(() => (isAggregate.value
+  ? reviewScope.value
+  : selectedRun.value?.review_domain || selectedRun.value?.domain || 'all'))
+
+// 某材料域的历史最新一轮：优先用后端给的域→最新轮次映射，缺失时按全局轮次号取该域最大的一轮。
+function domainLatestRunId(domain) {
+  if (!domain || domain === 'all') return null
+  const mapped = selectedSystem.value?.latest_runs_by_domain?.[domain]
+  if (mapped) return mapped
+  const latest = runs.value
+    .filter((run) => (run.review_domain || run.domain) === domain)
+    .reduce((best, run) => ((run.run_no || 0) > (best?.run_no || 0) ? run : best), null)
+  return latest?.id || null
+}
+
+// 对齐范围取值：只有「全部域」有汇总要拉；具体材料域的范围和单域系统一样看单轮，不请求汇总与检查项。
+function applyScope(value) {
+  if (!systemId.value || !value) return Promise.resolve(null)
+  if (value === 'all' && canAggregate.value) return setSystemReviewScope(systemId.value, value)
+  syncSystemReviewScope(value)
+  return Promise.resolve(null)
+}
+
+function ensureReviewLoaded() {
+  if (!systemId.value) return Promise.resolve(null)
+  const values = reviewScopeOptions.value.map((option) => option.value)
+  // 范围必须在可选集合里：域被移除时多域系统回到「全部域」，单域系统锁定到那一个域（人工确认按域进行）。
+  if (values.length && !values.includes(reviewScope.value)) {
+    return changeReviewScope(values.includes('all') ? 'all' : values[0])
+  }
+  // 只有汇总视图需要 review-summary / review-items；具体域范围的数据来自 useSystems 选中的那一轮。
+  if (!isAggregate.value) return Promise.resolve(null)
+  return reloadSystemReview(systemId.value)
+}
+
+// 换范围：限定到具体材料域时没有汇总页，直接打开该域历史最新一轮（与单域系统用法一致）。
+function changeReviewScope(value) {
+  if (!systemId.value || !value) return Promise.resolve(null)
+  if (value === 'all') {
+    reviewMode.value = 'aggregate'
+    // 取值可能已经是 all（从单轮快照回到汇总），setScope 会因未变化而跳过请求，这里显式刷新一次。
+    if (reviewScope.value === 'all') return ensureReviewLoaded()
+    return applyScope('all')
+  }
+  reviewMode.value = 'single'
+  const latest = domainLatestRunId(value)
+  return Promise.resolve(applyScope(value)).then(() => (latest ? selectRun(latest) : null))
+}
+
+function changeReviewItemStatus(value) {
+  return setSystemReviewItemStatus(systemId.value, value)
+}
+
+function changeReviewPage(index) {
+  return goToSystemReviewPage(systemId.value, index)
+}
+
+// 「回到全部域汇总」：范围也要一并回到 all，否则单域范围下没有汇总可回。
+function showAggregate() {
+  return changeReviewScope('all')
+}
+
+// 深链到某一轮（里程碑、任务列表）时，轮次条按查看范围过滤：目标轮属于别的材料域就把范围一并切过去，
+// 否则那一轮在「审核历史」里看不到。只对齐取值范围，不抢走刚选中的这一轮。
+function alignScopeToRun(id) {
+  if (reviewScope.value === 'all') return Promise.resolve(null)
+  const run = runs.value.find((item) => item.id === id)
+  const domain = run?.review_domain || run?.domain || ''
+  if (!domain || domain === reviewScope.value) return Promise.resolve(null)
+  reviewMode.value = 'single'
+  return applyScope(domain)
+}
+
+// 轮次条点选 / 聚合面板点某域：切到那一轮的单轮快照。
+function openRound(id) {
+  reviewMode.value = 'single'
+  return selectRun(id)
+}
+
 function handleNav(key) {
   navOpen.value = false
   activeNav.value = key
   if (key === 'system') {
     activeTab.value = 'report'
+    ensureReviewLoaded()
     if (systemId.value) loadContactsTab()
   }
 }
@@ -477,7 +667,10 @@ function handleNav(key) {
 function openSystem(system) {
   activeNav.value = 'system'
   activeTab.value = 'report'
-  selectSystem(system.id).then(() => loadContactsTab())
+  reviewMode.value = 'aggregate'
+  selectSystem(system.id).then(() => {
+    if (systemId.value === system.id) loadContactsTab()
+  })
 }
 
 function openTab(key) {
@@ -495,12 +688,18 @@ async function openMilestoneRun(event) {
   if (targetSystemId !== systemId.value || !selectedSystem.value) {
     await selectSystem(targetSystemId)
   }
+  if (systemId.value !== targetSystemId) return
+  // 换系统会重置聚合状态，所以模式放在 selectSystem 之后设置。
+  reviewMode.value = 'single'
   await selectRun(event.review_run_id)
+  await alignScopeToRun(event.review_run_id)
 }
 
 function openEvidence(item) {
   evidenceItem.value = item
 }
+
+const evidenceRunId = computed(() => evidenceItem.value?.run_id || runId.value)
 
 function openFields(item) {
   fieldsItem.value = item
@@ -509,6 +708,7 @@ function openFields(item) {
 async function refreshAll() {
   await Promise.all([loadSystems(), refreshTaskLists()])
   if (systemId.value && activeNav.value === 'system') await loadContactsTab()
+  await ensureReviewLoaded()
   await recoverUploadSession()
 }
 
@@ -517,14 +717,24 @@ async function refreshTaskLists() {
 }
 
 async function loadContactsTab() {
-  if (!systemId.value) return
+  const targetId = systemId.value
+  if (!targetId) return
+  const request = ++contactsRequest
+  contactsController?.abort()
+  const controller = new AbortController()
+  contactsController = controller
+  contactsLoadedSystemId = null
   contactsLoading.value = true
   try {
-    contactItems.value = await loadContacts(systemId.value)
+    const items = await loadContacts(targetId, controller.signal)
+    if (request !== contactsRequest || controller.signal.aborted || systemId.value !== targetId) return
+    contactItems.value = items
+    contactsLoadedSystemId = targetId
   } catch (error) {
+    if (request !== contactsRequest || controller.signal.aborted || systemId.value !== targetId) return
     systemsError.value = readError(error, '负责人加载失败。')
   } finally {
-    contactsLoading.value = false
+    if (request === contactsRequest) contactsLoading.value = false
   }
 }
 
@@ -537,10 +747,21 @@ async function saveAlias(alias) {
 }
 
 async function saveContactsHandler(contacts) {
+  const targetId = systemId.value
+  if (!targetId || contactsLoadedSystemId !== targetId || contactsLoading.value) {
+    throw new Error('负责人尚未加载完成，请刷新后重试。')
+  }
+  const request = ++contactsRequest
+  contactsLoading.value = true
   try {
-    contactItems.value = await saveContacts(systemId.value, contacts)
+    const items = await saveContacts(targetId, contacts)
+    if (request !== contactsRequest || systemId.value !== targetId) return
+    contactItems.value = items
   } catch (error) {
+    if (request !== contactsRequest || systemId.value !== targetId) return
     throw new Error(readError(error, '负责人保存失败。'))
+  } finally {
+    if (request === contactsRequest) contactsLoading.value = false
   }
 }
 
@@ -557,7 +778,7 @@ function openUpload(mode, domain = '', name = '') {
   // 此时还没选审核类别，自检弹窗走通用文案。
   if (mode === 'new') {
     uploadChecklistDomain.value = ''
-    uploadChecklistFromDomain.value = ''
+    uploadChecklistAddDomain.value = false
     uploadChecklistOpen.value = true
     return
   }
@@ -576,13 +797,13 @@ function startUpload(mode) {
   uploadOpen.value = true
 }
 
-// 确认自检：新系统进入投递窗口；域切换则把刚才拦下的提交按原样发出去。
+// 确认自检：新系统进入投递窗口；新增材料域则把刚才拦下的提交按原样发出去。
 function confirmUploadChecklist() {
   const pending = pendingSwitchUpload
   pendingSwitchUpload = null
   uploadChecklistOpen.value = false
   uploadChecklistDomain.value = ''
-  uploadChecklistFromDomain.value = ''
+  uploadChecklistAddDomain.value = false
   if (pending) {
     startUploadRequest(pending)
     return
@@ -590,21 +811,25 @@ function confirmUploadChecklist() {
   startUpload('new')
 }
 
-// 自检弹窗以任何方式关掉（再检查一下 / 遮罩 / Esc）都丢弃待确认的域切换提交，
+// 自检弹窗以任何方式关掉（再检查一下 / 遮罩 / Esc）都丢弃待确认的那次提交，
 // 上传弹窗里的文件、负责人和域都不动，用户可以改完再提交一次。
 watch(uploadChecklistOpen, (open) => {
   if (open) return
   pendingSwitchUpload = null
   uploadChecklistDomain.value = ''
-  uploadChecklistFromDomain.value = ''
+  uploadChecklistAddDomain.value = false
 })
 
 // 上传会话的生命周期状态：这些状态下服务端还没有审核任务，可以被取消。
 const ACTIVE_UPLOAD_STATUSES = ['created', 'uploading', 'validating']
 // 服务端在“还没开始接收/还没入队”阶段拒绝的两种繁忙：可按 Retry-After 自动重试一次。
 const ADMISSION_CODES = new Set(['UPLOAD_BUSY', 'REVIEW_QUEUE_FULL'])
-// 基准过期：创建会话时是复审基准，入队时会话已被冻结的轮次基准；刷新到最新轮次后才能重提。
+// 基准过期：创建会话时是复审基准，入队时会话已被冻结的轮次基准；刷新到该域最新轮次后才能重提。
 const STALE_BASIS_CODES = new Set(['REVIEW_RECHECK_BASIS_STALE', 'REVIEW_BASE_RUN_STALE'])
+// 该材料域已有轮次但没带基准：刷新后按该域最新轮次补上基准（不会误判成新增材料域）。
+const BASIS_REQUIRED_CODES = new Set(['REVIEW_BASE_RUN_REQUIRED'])
+// 基准属于其他材料域：材料与基准不匹配，必须由用户重新选择，不能自动重传。
+const BASIS_DOMAIN_CODES = new Set(['REVIEW_BASE_RUN_DOMAIN_MISMATCH'])
 
 function isAdmissionError(info) {
   return info.status === 429 && ADMISSION_CODES.has(info.code)
@@ -659,18 +884,22 @@ async function waitBeforeRetry(attempt, info) {
   assertNotCancelled(attempt)
 }
 
-// 已有系统的审核基准 = 该系统当前最新轮次；完整审核与复审都必须带上它，服务端会校验是否过期。
-function basisRunId() {
-  return uploadSystem.value?.latest_run_id ?? selectedSystem.value?.latest_run_id ?? selectedRun.value?.id ?? null
+// 审核基准必须是**所选材料域**自己的最新轮次：用全局最近一轮会被服务端判为跨域基准；
+// 该域还没有轮次（新增材料域）时返回 null，提交时就不带 base_run_id。
+function domainBasisRunId(system, domain) {
+  if (!system || !domain) return null
+  return system.latest_runs_by_domain?.[domain] ?? null
 }
 
-// 基准过期说明该系统已经有更新的一轮：刷新系统与轮次并选中最新一轮，
-// 让下一次提交带上正确的 base_run_id（同时更新页面上的轮次条与系统域）。
-async function refreshLatestBasis(id) {
+// 基准过期说明该材料域已经有更新的一轮：刷新系统与轮次，让下一次提交带上该域新的基准
+// （同时更新页面上的轮次条、域集合与聚合汇总）。
+async function refreshLatestBasis(id, domain) {
   if (!id) return null
-  const data = await fetchSystemRuns(id)
-  if (uploadSystem.value?.id === id) uploadSystem.value = data.system
-  return data.system?.latest_run_id ?? null
+  await loadRuns(id)
+  const system = systems.value.find((item) => item.id === id) || null
+  if (uploadSystem.value?.id === id && system) uploadSystem.value = system
+  if (domain) return system?.latest_runs_by_domain?.[domain] ?? null
+  return system?.latest_run_id ?? null
 }
 
 // 内容 PUT 的 429 重发前先确认会话还能写。
@@ -685,24 +914,19 @@ async function canResendContent(uploadId) {
   }
 }
 
-// 提交时的当前域：与弹窗里显示的来源保持一致（弹窗用的是打开时的系统快照）。
-function currentUploadDomain() {
-  const system = uploadSystem.value || selectedSystem.value
-  return system?.review_domain || system?.domain || ''
-}
-
-// 域切换提交前的自检：拦下来先把材料三项确认一遍，确认后再走原来的上传流程。
-function isDomainSwitch({ mode, domain, system }) {
-  const current = system?.review_domain || system?.domain || currentUploadDomain()
-  return mode === 'full' && Boolean(domain) && Boolean(current) && domain !== current
+// 给系统新增一个材料域前的自检：新域没有历史可参照，类别选错是最常见的失败原因，
+// 拦下来先把材料三项确认一遍（更新已有域是重跑已知类别，不需要再确认一次）。
+function isNewDomainUpload({ mode, domain, system }) {
+  if (mode !== 'full' || !domain) return false
+  return !domainBasisRunId(system, domain)
 }
 
 async function handleUpload(payload) {
   if (reviewSubmitting.value || uploadPreparing.value || uploadChecklistOpen.value) return
-  if (isDomainSwitch(payload)) {
+  if (isNewDomainUpload(payload)) {
     pendingSwitchUpload = payload
     uploadChecklistDomain.value = payload.domain
-    uploadChecklistFromDomain.value = payload.system?.review_domain || payload.system?.domain || currentUploadDomain()
+    uploadChecklistAddDomain.value = true
     uploadChecklistOpen.value = true
     return
   }
@@ -713,7 +937,11 @@ async function startUploadRequest({ file, mode, contacts, domain, system, system
   if (reviewSubmitting.value || uploadPreparing.value) return
   const targetSystem = mode === 'new' ? null : system || uploadSystem.value || selectedSystem.value
   const targetSystemId = targetSystem?.id || null
-  const targetBaseRunId = targetSystem?.latest_run_id || null
+  const requestedDomain = String(domain || '')
+  // 基准按所选材料域取：该域已有轮次就带上它自己的最新轮次，新增材料域则不带基准。
+  const domainBase = domainBasisRunId(targetSystem, requestedDomain)
+  // 复审必须有基准：没指定域时回落到系统全局最新一轮，服务端会据此推导材料域。
+  const targetBaseRunId = mode === 'recheck' ? domainBase || targetSystem?.latest_run_id || null : domainBase
   if (targetSystem) uploadSystem.value = targetSystem
   uploadPreparing.value = true
   try {
@@ -731,8 +959,12 @@ async function startUploadRequest({ file, mode, contacts, domain, system, system
     uploadError.value = '请先选择要提交的系统。'
     return
   }
-  if (mode !== 'new' && !targetBaseRunId) {
-    uploadError.value = '该系统还没有可用的审核轮次，请先投递材料完成首次完整审核。'
+  if (mode === 'full' && !requestedDomain) {
+    uploadError.value = '请先选择本次材料对应的审核类别。'
+    return
+  }
+  if (mode === 'recheck' && !targetBaseRunId) {
+    uploadError.value = '该系统还没有可复审的轮次，请先投递材料完成一次完整审核。'
     return
   }
   uploadError.value = ''
@@ -742,10 +974,10 @@ async function startUploadRequest({ file, mode, contacts, domain, system, system
   uploadStatus.value = '正在创建上传会话…'
   uploadFileName.value = file.name
   uploadFileSize.value = file.size
-  const attempt = { controller: new AbortController(), id: '', systemId: targetSystemId, cancelRequested: false, cancelled: false, cancelling: null, retryController: null, running: true, awaitingCancellation: false, queued: false }
+  const attempt = { controller: new AbortController(), id: '', systemId: targetSystemId, domain: requestedDomain, cancelRequested: false, cancelled: false, cancelling: null, retryController: null, running: true, awaitingCancellation: false, queued: false }
   uploadAttempt = attempt
   try {
-    await runUpload(attempt, { file, mode, contacts, domain, systemName, systemId: targetSystemId, baseRunId: targetBaseRunId })
+    await runUpload(attempt, { file, mode, contacts, domain: requestedDomain, systemName, systemId: targetSystemId, baseRunId: targetBaseRunId })
   } catch (error) {
     if (isCancelledError(error)) return
     // 取消期间内容请求必然报错，先等取消结果，只有确认取消成功才不显示上传失败。
@@ -775,12 +1007,13 @@ async function startUploadRequest({ file, mode, contacts, domain, system, system
 // 否则前一次请求的 finally 会把新一次的状态提前清掉。
 async function runUpload(attempt, { file, mode, contacts, domain, systemName, systemId: targetSystemId, baseRunId: initialBaseRunId }) {
   const taskType = mode === 'recheck' ? 'recheck' : mode === 'full' ? 'existing_full' : 'new_full'
-  // 复审不接受域参数：跨域必须走完整审核，服务端会按系统当前域复审。
-  const requestedDomain = mode === 'recheck' ? '' : String(domain || '')
-  const payload = { task_type: taskType, system_id: targetSystemId, file_name: file.name, file_size: file.size }
+  const requestedDomain = String(domain || '')
+  // 新系统不登记系统身份：不带 system_id，改由 system_name 决定是新建还是归入同名系统。
+  const payload = { task_type: taskType, file_name: file.name, file_size: file.size }
+  if (targetSystemId) payload.system_id = targetSystemId
   if (requestedDomain) payload.domain = requestedDomain
   if (mode === 'new') payload.system_name = systemName
-  // 已有系统的完整审核与复审都要冻结当前最新轮次作为基准；新系统没有基准。
+  // 已有系统的完整审核与复审都要冻结所选材料域的最新轮次作为基准；新增材料域与新系统没有基准。
   let baseRunId = mode === 'new' ? null : initialBaseRunId
   let basisRebuilds = mode === 'new' ? 0 : 1
   let retriesLeft = 1
@@ -789,19 +1022,31 @@ async function runUpload(attempt, { file, mode, contacts, domain, systemName, sy
   while (!session) {
     assertNotCancelled(attempt)
     try {
-      session = await createReviewUpload({
-        ...payload,
-        base_run_id: baseRunId,
-        contacts: mode === 'new' ? (contacts || []) : [],
-      })
+      const body = { ...payload, contacts: mode === 'new' ? (contacts || []) : [] }
+      // 新增材料域时必须省略 base_run_id（而不是传 null），服务端据此判断这是新域。
+      if (baseRunId) body.base_run_id = baseRunId
+      session = await createReviewUpload(body)
     } catch (error) {
       const info = readErrorInfo(error)
       if (STALE_BASIS_CODES.has(info.code) && basisRebuilds > 0) {
         basisRebuilds -= 1
-        uploadStatus.value = '审核基准已更新，正在用最新轮次重试…'
-        baseRunId = await refreshLatestBasis(targetSystemId)
+        uploadStatus.value = '该材料域已有更新的一轮，正在用最新轮次重试…'
+        baseRunId = await refreshLatestBasis(targetSystemId, requestedDomain)
         if (!baseRunId) throw error
         continue
+      }
+      // 该域其实已有轮次却没带基准：刷新后按该域最新轮次重试一次。
+      if (BASIS_REQUIRED_CODES.has(info.code) && basisRebuilds > 0) {
+        basisRebuilds -= 1
+        uploadStatus.value = '该材料域已有历史轮次，正在按最新轮次重试…'
+        baseRunId = await refreshLatestBasis(targetSystemId, requestedDomain)
+        if (!baseRunId) throw error
+        continue
+      }
+      // 基准属于其他材料域：只刷新本地状态并交给用户重选，不自动重传整包。
+      if (BASIS_DOMAIN_CODES.has(info.code)) {
+        await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
+        throw error
       }
       if (retriesLeft > 0 && isAdmissionError(info)) {
         retriesLeft -= 1
@@ -860,11 +1105,11 @@ async function putUploadContent(attempt, file) {
     } catch (error) {
       if (isCancelledError(error)) throw error
       const info = readErrorInfo(error)
-      if (STALE_BASIS_CODES.has(info.code)) {
-        // 入队前才发现基准过期：服务端已把这个会话置为失败并清掉临时文件，
+      if (STALE_BASIS_CODES.has(info.code) || BASIS_REQUIRED_CODES.has(info.code) || BASIS_DOMAIN_CODES.has(info.code)) {
+        // 入队前才发现基准有问题：服务端已把这个会话置为失败并清掉临时文件，
         // 只能刷新轮次、由用户确认后重新提交，不自动重传整包。
         try {
-          await refreshLatestBasis(attempt.systemId)
+          await refreshLatestBasis(attempt.systemId, attempt.domain)
         } catch (_error) {
           // 刷新失败不影响展示服务端给的失败原因。
         }
@@ -1037,8 +1282,11 @@ async function viewTaskReport(task) {
   if (!task?.system_id || !task?.review_run_id) return
   activeNav.value = 'system'
   activeTab.value = 'report'
-  await selectSystem(task.system_id)
+  if (task.system_id !== systemId.value) await selectSystem(task.system_id)
+  // 从任务列表进来是要看这一轮的结论，所以直接落到单轮快照（换系统会重置成聚合，故放在后面设置）。
+  reviewMode.value = 'single'
   await selectRun(task.review_run_id)
+  await alignScopeToRun(task.review_run_id)
 }
 
 async function resubmitTask(task) {
@@ -1203,18 +1451,19 @@ async function resumeSavedUpload(saved) {
 async function handleTaskTerminal(task) {
   try {
     await applySystemsRefresh(task.system_id)
+    // 新轮次会改变该域的整体统计，详情页正看着这个系统时同步刷新聚合视图。
+    if (task.system_id && task.system_id === systemId.value) await ensureReviewLoaded()
   } catch (error) {
     console.warn('refresh after task failed', error)
   }
 
-  // 域切换以报告成功保存为准：任务失败只是保留切换意图，系统当前域仍是原来的。
-  const switched = Boolean((task.review_domain_changed || task.domain_changed) && (task.requested_review_domain || task.requested_domain) && (task.previous_review_domain || task.previous_domain))
+  // 材料域只增不换：任务上的域是本次提交的目标域，「新增 X 域 / 更新 X 域」说明这次意图。
+  const domainNote = taskDomainText(task)
 
   if (task.status === 'succeeded') {
-    const switchNote = switched ? `，审核类别已切换为 ${reviewDomainLabel(task.requested_review_domain || task.requested_domain)}` : ''
     showToast({
       title: '材料审核已完成',
-      message: `${task.source_file_name} 审核完成${task.average_score ? `（得分 ${task.average_score} 分）` : ''}${switchNote}`,
+      message: `${task.source_file_name} 审核完成${task.average_score ? `（得分 ${task.average_score} 分）` : ''}${domainNote ? `，${domainNote}` : ''}`,
       tone: 'ok',
       icon: CircleCheck,
       action: task.system_id && task.review_run_id ? {
@@ -1226,10 +1475,9 @@ async function handleTaskTerminal(task) {
       } : null,
     })
   } else if (task.status === 'failed') {
-    const switchNote = switched ? `（本次未切换审核类别，仍为 ${reviewDomainLabel(task.previous_review_domain || task.previous_domain)}）` : ''
     showToast({
       title: '材料审核未通过/失败',
-      message: `${task.source_file_name}：${task.error_message || '任务执行失败'}${switchNote}`,
+      message: `${task.source_file_name}：${task.error_message || '任务执行失败'}${domainNote ? `（${domainNote}未生效，历史轮次不受影响）` : ''}`,
       tone: 'bad',
       icon: CircleX,
       action: {
@@ -1244,6 +1492,10 @@ async function handleTaskTerminal(task) {
 }
 
 function beginForcePass() {
+  const domain = scopedDomain.value
+  const baseRunId = domainLatestRunId(domain)
+  if (!domain || !baseRunId || (!isAggregate.value && runId.value !== baseRunId)) return
+  forcePassTarget.value = { systemId: systemId.value, domain, baseRunId, name: selectedSystem.value?.display_name || selectedSystem.value?.system_name || '该系统' }
   forcePassError.value = ''
   forcePassConfirming.value = true
 }
@@ -1251,20 +1503,31 @@ function beginForcePass() {
 function cancelForcePass() {
   if (forcePassSubmitting.value) return
   forcePassConfirming.value = false
+  forcePassTarget.value = null
   forcePassError.value = ''
 }
 
 async function confirmForcePass() {
-  if (!systemId.value || forcePassSubmitting.value) return
+  const target = forcePassTarget.value
+  if (!target || forcePassSubmitting.value) return
+  if (systemId.value !== target.systemId || scopedDomain.value !== target.domain
+    || domainLatestRunId(target.domain) !== target.baseRunId
+    || (!isAggregate.value && runId.value !== target.baseRunId)) {
+    forcePassError.value = '当前系统、材料域或轮次已变化，请重新确认。'
+    return
+  }
   forcePassSubmitting.value = true
   forcePassError.value = ''
   try {
-    await forcePassSystem(systemId.value)
+    const result = await forcePassSystem(target.systemId, target.domain)
     forcePassConfirming.value = false
     await refreshAll()
+    if (systemId.value === target.systemId && scopedDomain.value === target.domain && result.run?.id) {
+      await selectRun(result.run.id)
+    }
     showToast({
       title: '人工确认已生效',
-      message: `${selectedSystem.value?.display_name || selectedSystem.value?.system_name || '该系统'} 已人工确认为通过`,
+      message: `${target.name} 的 ${reviewDomainLabel(target.domain)} 已人工确认为通过`,
       tone: 'ok',
       icon: ShieldCheck,
     })
@@ -1298,11 +1561,41 @@ async function downloadReport(format) {
   }
 }
 
-// 选中系统变化时回到报告页；详情页保持数据同步。
+// 域集合变化（换系统、新增材料域、域被移除）后把范围收拢到仍可选的值：
+// 单域系统锁定到那一个域；从单域变成多域或系统新增了域，都回到「全部域」看汇总，否则刚登记的域在统计里看不到。
+watch(reviewScopeOptions, (options, previous) => {
+  if (!options.length || !systemId.value) return
+  const values = options.map((option) => option.value)
+  const before = previous?.length || 0
+  if (!values.includes(reviewScope.value)) {
+    changeReviewScope(values.includes('all') ? 'all' : values[0])
+    return
+  }
+  // before 为 0 是首屏首次算出可选域，汇总由 systemId 的监听负责，这里不重复请求。
+  if (before > 0 && options.length > before && reviewScope.value === 'all') changeReviewScope('all')
+})
+
+// 选中系统变化时回到报告页与聚合视图；聚合数据按新系统重新拉取。
+watch(systemId, () => {
+  contactsRequest += 1
+  contactsController?.abort()
+  contactItems.value = []
+  contactsLoadedSystemId = null
+  contactsLoading.value = false
+}, { flush: 'sync' })
+
+watch([systemId, runId, reviewScope], () => {
+  forcePassConfirming.value = false
+  forcePassTarget.value = null
+})
+
 watch(systemId, (value) => {
   if (!value) return
   evidenceItem.value = null
   forcePassConfirming.value = false
+  reviewMode.value = 'aggregate'
+  clearSystemReview()
+  ensureReviewLoaded()
   if (activeNav.value === 'system') {
     activeTab.value = 'report'
     loadContactsTab()
@@ -1315,5 +1608,10 @@ onMounted(async () => {
   // 首屏数据就绪后再处理上次没走完的上传：注册任务会刷新活动任务列表，
   // 与首刷并行会互相覆盖。
   await recoverUploadSession()
+})
+
+onBeforeUnmount(() => {
+  contactsRequest += 1
+  contactsController?.abort()
 })
 </script>

@@ -64,16 +64,39 @@ export function cancelReviewUpload(uploadId) {
   return api.delete(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000 }).then((response) => response.data)
 }
 
-export function forcePassSystem(systemId) {
-  return api.post(`/systems/${systemId}/force-pass`).then((response) => response.data)
+// 提取、监控这一族接口的范围参数：带 run_id 表示看该历史轮次，此时不再传单域，
+// 否则用 review_domain 决定范围（all 表示各域最新快照合并）。
+// 两者同时给且域与轮次不符会 404，所以这里互斥地构造，调用方不必自己判断。
+export function scopeParams({ reviewDomain, runId } = {}) {
+  const params = {}
+  if (runId) params.run_id = runId
+  else if (reviewDomain) params.review_domain = reviewDomain
+  return params
 }
 
-export function fetchSystems() {
-  return api.get('/systems').then((response) => response.data)
+// 人工确认通过只针对一个具体材料域，不接受 all；每次只给该域追加一轮。
+export function forcePassSystem(systemId, reviewDomain) {
+  return api.post(`/systems/${systemId}/force-pass`, null, {
+    params: { review_domain: reviewDomain },
+  }).then((response) => response.data)
 }
 
-export function fetchSystemRuns(systemId, signal) {
-  return api.get(`/systems/${systemId}/runs`, { signal }).then((response) => response.data)
+export function fetchSystems(signal) {
+  return api.get('/systems', { signal }).then((response) => response.data)
+}
+
+// params 支持 review_domain（all 或单域），省略等价于 all；响应另带 latest_by_domain。
+export function fetchSystemRuns(systemId, params = {}, signal) {
+  return api.get(`/systems/${systemId}/runs`, { params, signal }).then((response) => response.data)
+}
+
+// 各域最新轮次的汇总与检查项分页；两者默认都是 review_domain=all。
+export function fetchSystemReviewSummary(systemId, params = {}, signal) {
+  return api.get(`/systems/${systemId}/review-summary`, { params, signal }).then((response) => response.data)
+}
+
+export function fetchSystemReviewItems(systemId, params = {}, signal) {
+  return api.get(`/systems/${systemId}/review-items`, { params, signal }).then((response) => response.data)
 }
 
 export function fetchReviewTask(taskId) {
@@ -96,8 +119,8 @@ export function saveSystemAlias(systemId, alias) {
   return api.put(`/systems/${systemId}/alias`, { alias }).then((response) => response.data)
 }
 
-export function fetchSystemContacts(systemId) {
-  return api.get(`/systems/${systemId}/contacts`).then((response) => response.data)
+export function fetchSystemContacts(systemId, signal) {
+  return api.get(`/systems/${systemId}/contacts`, { signal }).then((response) => response.data)
 }
 
 export function saveSystemContacts(systemId, contacts) {
@@ -110,12 +133,13 @@ export function fetchReviewRun(runId, signal) {
   return api.get(`/review-runs/${runId}`, { signal }).then((response) => response.data)
 }
 
-export function fetchItemEvidence(runId, itemId) {
-  return api.get(`/review-runs/${runId}/items/${itemId}/evidence`).then((response) => response.data)
+export function fetchItemEvidence(runId, itemId, signal) {
+  return api.get(`/review-runs/${runId}/items/${itemId}/evidence`, { signal }).then((response) => response.data)
 }
 
-export function fetchEvidencePreview(runId, itemId, evidenceId) {
+export function fetchEvidencePreview(runId, itemId, evidenceId, signal) {
   return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/preview.pdf`, {
+    signal,
     responseType: 'blob',
     timeout: 300000,
   }).then((response) => ({
@@ -129,12 +153,8 @@ export function fetchEvidencePreview(runId, itemId, evidenceId) {
   }))
 }
 
-export function fetchReviewRunRaw(runId) {
-  return api.get(`/review-runs/${runId}/raw`).then((response) => response.data)
-}
-
 // 交维进度里程碑：全局时间线、系统时间线与说明重试。
-// params 支持 limit、offset 以及 processing_status / status / summary_status 三类过滤。
+// params 支持 limit、offset、review_domain 以及 processing_status / status / summary_status 三类过滤。
 export function fetchMilestones(params = {}, signal) {
   return api.get('/milestones', { params, signal }).then((response) => response.data)
 }
@@ -182,36 +202,27 @@ export function deleteAddressBookContact(contactId) {
   return api.delete(`/address-book/contacts/${contactId}`).then((response) => response.data)
 }
 
-// 标准清单信息提取
-export function fetchSystemExtractions(systemId, runId = null) {
-  const params = {}
-  if (runId) params.run_id = runId
-  return api.get(`/systems/${systemId}/extractions`, { params }).then((response) => response.data)
-}
-
-export function fetchExtractionMetadata(systemId, runId, signal) {
-  return api.get(`/systems/${systemId}/extractions/metadata`, { params: { run_id: runId || undefined }, signal }).then((response) => response.data)
+// 标准清单信息提取。不带 run_id 也不带域会落到「全局最近单轮」的兼容分支，
+// 新详情页必须显式给出范围（all 或单域），见 scopeParams。
+export function fetchExtractionMetadata(systemId, params = {}, signal) {
+  return api.get(`/systems/${systemId}/extractions/metadata`, { params, signal }).then((response) => response.data)
 }
 
 export function fetchExtractionRows(systemId, params, signal) {
   return api.get(`/systems/${systemId}/extractions/rows`, { params, signal }).then((response) => response.data)
 }
 
-export function fetchAssetSummary(systemId, runId, signal) {
-  return api.get(`/systems/${systemId}/extractions/assets-summary`, { params: { run_id: runId }, signal }).then((response) => response.data)
+export function fetchAssetSummary(systemId, params = {}, signal) {
+  return api.get(`/systems/${systemId}/extractions/assets-summary`, { params, signal }).then((response) => response.data)
 }
 
 // 监控命令参考：按审核轮次已提取的标准清单生成双 Shell 命令参考。
-export function fetchSystemMonitorCommands(systemId, runId = null) {
-  const params = {}
-  if (runId) params.run_id = runId
-  return api.get(`/systems/${systemId}/monitor-commands`, { params }).then((response) => response.data)
+export function fetchSystemMonitorCommands(systemId, params = {}, signal) {
+  return api.get(`/systems/${systemId}/monitor-commands`, { params, signal }).then((response) => response.data)
 }
 
 // 监控命令参考 Excel：供人工阅读复核，不是监控平台导入文件。
-export function downloadMonitorCommandsXlsx(systemId, runId = null) {
-  const params = {}
-  if (runId) params.run_id = runId
+export function downloadMonitorCommandsXlsx(systemId, params = {}) {
   return api.get(`/systems/${systemId}/monitor-commands.xlsx`, {
     params,
     responseType: 'blob',
@@ -226,9 +237,7 @@ export function downloadMonitorCommandsXlsx(systemId, runId = null) {
 }
 
 // 材料提取信息 Excel：概览加各来源工作簿/Sheet，保留原字段与原值。
-export function downloadSystemExtractionsXlsx(systemId, runId = null) {
-  const params = {}
-  if (runId) params.run_id = runId
+export function downloadSystemExtractionsXlsx(systemId, params = {}) {
   return api.get(`/systems/${systemId}/extractions.xlsx`, {
     params,
     responseType: 'blob',

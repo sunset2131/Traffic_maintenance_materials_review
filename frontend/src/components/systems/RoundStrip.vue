@@ -2,7 +2,9 @@
   <div class="card p-4">
     <div class="mb-3 flex items-center justify-between gap-2">
       <h2 class="label">审核历史</h2>
-      <span class="text-xs text-[color:var(--color-muted)]">{{ ordered.length }} 轮</span>
+      <span class="text-xs text-[color:var(--color-muted)]">
+        {{ ordered.length }} 轮<template v-if="domainCount > 1"> · {{ domainCount }} 个材料域</template>
+      </span>
     </div>
 
     <div v-if="!ordered.length" class="text-sm text-[color:var(--color-muted)]">暂无审核历史。</div>
@@ -23,12 +25,13 @@
           <StatusBadge :status="round.status" />
         </span>
         <span class="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
-          <span class="truncate">{{ reviewTypeText(round.review_type) }} · {{ domainTypeCompact(round) }}</span>
+          <span class="truncate">{{ reviewTypeText(round.review_type) }} · {{ materialDomainLabel(round) }}</span>
+          <!-- 材料域只增不换，没有「切换」这回事；多域并存后显示该域自己的轮次编号 -->
           <span
-            v-if="(round.review_domain_changed || round.domain_changed) && (round.previous_review_domain || round.previous_domain)"
-            class="shrink-0 rounded border border-amber-200/60 bg-amber-50 px-1 text-[0.62rem] font-medium text-amber-700"
-            :title="`本轮为审核类别切换：${reviewDomainLabel(round.previous_review_domain || round.previous_domain)} → ${reviewDomainLabel(round.review_domain || round.domain)}`"
-          >切换</span>
+            v-if="round.domain_run_no && round.domain_run_no !== round.run_no"
+            class="shrink-0 rounded border border-slate-200/70 bg-slate-50 px-1 text-[0.62rem] font-medium text-slate-500"
+            :title="`${reviewDomainLabel(round.review_domain || round.domain)}的第 ${round.domain_run_no} 轮`"
+          >域内第 {{ round.domain_run_no }} 轮</span>
         </span>
         <span class="mt-1 flex items-baseline gap-1">
           <span class="num text-base font-semibold text-slate-900">{{ formatScore(round.average_score) }}</span>
@@ -43,7 +46,7 @@
 <script setup>
 import { computed } from 'vue'
 import StatusBadge from '../ui/StatusBadge.vue'
-import { domainTypeCompact, formatDate, formatScore, reviewDomainLabel, reviewTypeText } from '../../lib/format'
+import { formatDate, formatScore, materialDomainLabel, reviewDomainLabel, reviewTypeText } from '../../lib/format'
 
 const props = defineProps({
   rounds: { type: Array, default: () => [] },
@@ -54,4 +57,9 @@ const props = defineProps({
 defineEmits(['select'])
 
 const ordered = computed(() => [...props.rounds].sort((a, b) => (b.run_no || 0) - (a.run_no || 0)))
+
+// 历史里出现过几个材料域：多域并存时轮次条上给一个提示。
+const domainCount = computed(() => new Set(
+  props.rounds.map((round) => round.review_domain || round.domain).filter(Boolean),
+).size)
 </script>

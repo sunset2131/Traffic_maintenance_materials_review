@@ -17,30 +17,24 @@
           <p class="mt-0.5 text-xs text-[color:var(--color-muted)]">按最近审核时间倒序排列</p>
         </div>
       </template>
-    <template #actions>
-      <!-- 重置放在筛选控件最左侧；无筛选可清时置灰而非隐藏，避免整行控件随点击左右跳动。 -->
-      <button type="button" class="btn h-8 px-2.5 text-xs" :disabled="!canReset" @click="resetFilters">
-        <RotateCcw :size="13" />
-        重置筛选
-      </button>
-      <span class="mx-0.5 hidden h-5 w-px bg-slate-200/80 sm:block" aria-hidden="true" />
-
-      <div v-for="group in filterGroups" :key="group.key" class="flex items-center gap-1.5">
-        <span class="text-xs font-medium text-slate-500">{{ group.label }}</span>
-        <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs" role="group" :aria-label="`筛选${group.label}`">
+      <template #actions>
+        <button type="button" class="btn h-8 shrink-0 px-2.5 text-xs" :disabled="!canReset" aria-label="重置筛选" title="重置筛选" @click="resetFilters">
+          <RotateCcw :size="13" />
+        </button>
+        <div v-for="group in filterGroups" :key="group.key" class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs" role="group" :aria-label="`筛选${group.label}`">
           <button
             v-for="option in group.options"
             :key="option.value"
             type="button"
             class="h-7.5 rounded-[8px] px-2.5 text-xs font-medium transition-colors"
             :class="group.value === option.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
+            :aria-pressed="group.value === option.value"
             @click="applyFilter(group.key, option.value)"
           >
             {{ option.label }}
           </button>
         </div>
-      </div>
-    </template>
+      </template>
 
     <div v-if="loading" class="space-y-2 p-4">
       <div v-for="n in 6" :key="n" class="loading-pulse h-14 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
@@ -60,8 +54,8 @@
             <th class="px-4 py-3 font-semibold">业务域</th>
             <th class="px-4 py-3 font-semibold">类型</th>
             <th class="px-4 py-3 font-semibold">审核轮次</th>
-            <th class="px-4 py-3 font-semibold">最新状态</th>
-            <th class="px-4 py-3 font-semibold">最新均分</th>
+            <th class="px-4 py-3 font-semibold">整体状态</th>
+            <th class="px-4 py-3 font-semibold">整体均分</th>
             <th class="px-4 py-3 font-semibold">最近审核时间</th>
             <th class="w-24 px-4 py-3" />
           </tr>
@@ -75,24 +69,36 @@
           >
             <td class="px-5 py-2 align-middle">
               <div class="flex h-10 items-center gap-3">
-                <IconChip :icon="system.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="system.latest_status === 'passed' ? 'ok' : 'bad'" size="sm" />
+                <IconChip :icon="overallStatus(system) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(system) === 'passed' ? 'ok' : 'bad'" size="sm" />
                 <div class="flex h-10 min-w-0 flex-col justify-center">
                   <p class="truncate text-sm font-semibold leading-5 text-slate-900">{{ system.display_name || system.system_name }}</p>
                 </div>
               </div>
             </td>
             <td class="px-4 py-3">
-              <span class="badge border border-slate-200/60 bg-slate-100/80 text-slate-600">{{ system.domain ? `${system.domain} 域` : '—' }}</span>
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="domain in displayedBusinessDomains(system)"
+                  :key="domain"
+                  class="badge border border-slate-200/70 bg-slate-100/80 text-slate-600"
+                >{{ domain }} 域</span>
+                <span v-if="!displayedBusinessDomains(system).length" class="text-slate-400">—</span>
+              </div>
             </td>
             <td class="px-4 py-3">
-              <span
-                class="badge border"
-                :class="systemTypeLabel(system) === 'OS纳管' ? 'border-purple-200/60 bg-purple-50/80 text-purple-700' : 'border-blue-200/60 bg-blue-50/80 text-blue-700'"
-              >{{ systemTypeLabel(system) }}</span>
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="type in displayedSystemTypes(system)"
+                  :key="type"
+                  class="badge border"
+                  :class="type === 'OS纳管' ? 'border-purple-200/60 bg-purple-50/80 text-purple-700' : 'border-blue-200/60 bg-blue-50/80 text-blue-700'"
+                >{{ type }}</span>
+                <span v-if="!displayedSystemTypes(system).length" class="text-slate-400">—</span>
+              </div>
             </td>
-            <td class="num px-4 py-3 text-slate-600">{{ system.run_count || 0 }} 轮</td>
-            <td class="px-4 py-3"><StatusBadge :status="system.latest_status" fixed /></td>
-            <td class="num px-4 py-3 font-bold text-slate-900">{{ formatScore(system.latest_score) }} <span class="text-xs font-normal text-slate-400">分</span></td>
+            <td class="num px-4 py-3 text-slate-600">{{ system.run_count || 0 }} 轮<span v-if="domainCount(system) > 1" class="text-xs text-slate-400"> · {{ domainCount(system) }} 域</span></td>
+            <td class="px-4 py-3"><StatusBadge :status="overallStatus(system)" fixed /></td>
+            <td class="num px-4 py-3 font-bold text-slate-900">{{ formatScore(overallScore(system)) }} <span class="text-xs font-normal text-slate-400">分</span></td>
             <td class="px-4 py-3 text-xs text-slate-500">{{ formatDate(system.latest_review_at) }}</td>
             <td class="px-4 py-3 text-right">
               <button type="button" class="btn h-8 px-3 text-xs" @click.stop="$emit('open-system', system)">查看报告</button>
@@ -112,7 +118,10 @@ import AppCard from '../ui/AppCard.vue'
 import IconChip from '../ui/IconChip.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
-import { formatDate, formatScore, systemTypeLabel } from '../../lib/format'
+import {
+  ensureArray, formatDate, formatScore, hasBusinessDomain, hasSystemType,
+  overallScore, overallStatus, systemTypeLabel,
+} from '../../lib/format'
 
 const props = defineProps({
   systems: { type: Array, default: () => [] },
@@ -169,15 +178,43 @@ function applyFilter(key, value) {
   filterRefs[key].value = value
 }
 
+// 轮次列的域数来自 review_domains 集合；后端未给集合字段时不显示，不按单值字段硬算。
+function domainCount(system) {
+  return ensureArray(system.review_domains).length
+}
+
+function displayedBusinessDomains(system) {
+  const domains = ensureArray(system.business_domains)
+  if (domains.length) return [...new Set(domains.map((domain) => String(domain).trim().toUpperCase()).filter(Boolean))]
+  if (system.domain_label) {
+    return [...new Set(String(system.domain_label).split('/').map((domain) => domain.trim().toUpperCase()).filter(Boolean))]
+  }
+  const domain = String(system.domain || '').trim().toUpperCase()
+  return domain && domain !== 'ALL' ? [domain === 'BM' ? 'B' : domain] : []
+}
+
+function displayedSystemTypes(system) {
+  const types = ensureArray(system.system_types)
+  if (types.length) return [...new Set(types.map((type) => String(type).trim()).filter(Boolean))]
+  if (system.system_type_label) {
+    return [...new Set(String(system.system_type_label).split('/').map((type) => type.trim()).filter(Boolean))]
+  }
+  return system.system_type ? [system.system_type] : []
+}
+
 const filtered = computed(() => {
   const keyword = props.query.trim().toLowerCase()
   return props.systems.filter((system) => {
-    if (domainFilter.value !== 'all' && system.domain !== domainFilter.value) return false
-    if (typeFilter.value !== 'all' && systemTypeLabel(system) !== typeFilter.value) return false
-    if (filter.value === 'passed' && system.latest_status !== 'passed') return false
-    if (filter.value === 'failed' && system.latest_status !== 'failed') return false
+    // 多域系统的域/类型都是集合，筛选按成员判断，不能拿展示文字比较。
+    if (domainFilter.value !== 'all' && !hasBusinessDomain(system, domainFilter.value)) return false
+    if (typeFilter.value !== 'all' && !hasSystemType(system, typeFilter.value)) return false
+    if (filter.value === 'passed' && overallStatus(system) !== 'passed') return false
+    if (filter.value === 'failed' && overallStatus(system) !== 'failed') return false
     if (!keyword) return true
-    const haystack = [system.display_name, system.system_name, system.domain, system.review_domain, system.system_type].filter(Boolean).join(' ').toLowerCase()
+    const haystack = [
+      system.display_name, system.system_name, system.domain_label,
+      ...ensureArray(system.review_domains), system.review_domain,
+    ].filter(Boolean).join(' ').toLowerCase()
     return haystack.includes(keyword)
   })
 })

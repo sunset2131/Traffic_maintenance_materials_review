@@ -42,32 +42,32 @@
 import { computed } from 'vue'
 import { Download } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
-import { reviewDomainLabel } from '../../lib/format'
+import { domainCategoryLabel } from '../../lib/format'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   domain: { type: String, default: '' },
-  // 系统当前审核类别：与 domain 同时给出且不同即为「类别切换提交前确认」，文案会说明切换后果。
-  fromDomain: { type: String, default: '' },
+  // 本次是给已有系统新增一个材料域：文案要说明新域与已有域的各自后果（域只增不换）。
+  addDomain: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['update:modelValue', 'confirm', 'open-templates'])
 
-const isSwitch = computed(() => Boolean(props.domain && props.fromDomain && props.domain !== props.fromDomain))
+const isAddDomain = computed(() => props.addDomain && Boolean(props.domain))
 
-const title = computed(() => (isSwitch.value ? '切换审核类别前确认材料' : '投递前确认材料'))
+const title = computed(() => (isAddDomain.value ? '新增材料域前确认材料' : '投递前确认材料'))
 
 const subtitle = computed(() => {
-  if (isSwitch.value) {
-    return `即将从 ${reviewDomainLabel(props.fromDomain)} 切换为 ${reviewDomainLabel(props.domain)}：本次需上传对应类别的完整材料并执行完整审核，报告保存后系统当前类别才改变。`
+  if (isAddDomain.value) {
+    return `即将为该系统新增 ${domainCategoryLabel(props.domain)} 材料域：本次需上传该类别完整材料并执行完整审核，报告保存后该材料域才有审核历史，原有材料域不受影响。`
   }
-  if (props.domain) return `以下三项与 ${reviewDomainLabel(props.domain)} 类别材料模板保持一致，审核才能正确识别材料目录和标准清单。`
+  if (props.domain) return `以下三项与 ${domainCategoryLabel(props.domain)} 类别材料模板保持一致，审核才能正确识别材料目录和标准清单。`
   return '以下三项与所选审核类别的材料模板保持一致，审核才能正确识别材料目录和标准清单。'
 })
 
-const confirmLabel = computed(() => (isSwitch.value ? `确认并上传 ${reviewDomainLabel(props.domain)} 类别完整材料` : '确认无误，去上传'))
+const confirmLabel = computed(() => (isAddDomain.value ? `确认并上传 ${domainCategoryLabel(props.domain)} 完整材料` : '确认无误，去上传'))
 
-const note = computed(() => (isSwitch.value
+const note = computed(() => (isAddDomain.value
   ? '三项都确认无误后开始上传。上传过程中可以随时取消，材料整理好之后重新投递即可。'
   : '三项都确认无误后再选择 ZIP 投递。上传过程中可以随时取消，材料整理好之后重新投递即可。'))
 

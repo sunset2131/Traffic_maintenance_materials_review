@@ -57,7 +57,7 @@
               </span>
               <span class="min-w-0">
                 <span class="block truncate text-xs font-semibold text-slate-800">归入「{{ candidate.display_name || candidate.system_name }}」</span>
-                <span class="mt-0.5 block truncate text-xs text-slate-500">{{ domainTypeText(candidate) }} · 最新第 {{ candidate.latest_run_no || 0 }} 轮</span>
+                <span class="mt-0.5 block truncate text-xs text-slate-500">{{ candidateSubtitle(candidate) }}</span>
               </span>
             </button>
           </div>
@@ -67,15 +67,11 @@
         </div>
       </section>
 
-      <!-- 审核类别决定检查项、目录匹配与清单路径，必须与材料一致；已有系统选择其他类别即为类别切换。 -->
-      <section v-if="mode !== 'recheck'" class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <!-- 审核类别决定检查项、目录匹配与清单路径，必须与材料一致；已有系统按「该域是否已有轮次」区分新增与更新。 -->
+      <section class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 class="label">材料审核类别</h3>
-          <span v-if="targetSystem" class="text-xs" :class="isSwitching ? 'font-medium text-amber-700' : 'text-[color:var(--color-muted)]'">
-            {{ isSwitching
-              ? `将由 ${reviewDomainLabel(currentDomain)} 切换为 ${reviewDomainLabel(domain)}`
-              : `当前 ${reviewDomainLabel(currentDomain)}，选择其他类别即为切换` }}
-          </span>
+          <h3 class="label">{{ mode === 'recheck' ? '复审材料域' : '材料审核类别' }}</h3>
+          <span v-if="targetSystem" class="text-xs text-[color:var(--color-muted)]">已登记材料域：{{ registeredDomains }}</span>
           <span v-else class="text-xs text-[color:var(--color-muted)]">必选，决定审核规则与清单路径</span>
         </div>
         <div class="mt-2.5 grid gap-1.5 sm:grid-cols-2 xl:grid-cols-4">
@@ -83,24 +79,24 @@
             v-for="option in domainOptions"
             :key="option.value"
             type="button"
-            class="relative flex flex-col rounded-[var(--radius-ctl)] border px-3 py-2.5 pr-7 text-left transition-[border-color,background-color,box-shadow]"
+            class="relative flex flex-col items-start rounded-[var(--radius-ctl)] border px-3 py-2.5 pr-7 text-left transition-[border-color,background-color,box-shadow]"
             :class="domain === option.value
               ? 'border-blue-400 bg-blue-50/60 shadow-[0_0_0_1px_rgba(59,130,246,0.35)]'
               : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'"
-            :disabled="loading"
+            :disabled="loading || !domainSelectable(option.value)"
             @click="domain = option.value"
           >
             <span class="text-xs font-semibold" :class="domain === option.value ? 'text-blue-800' : 'text-slate-700'">{{ option.label }}</span>
             <span class="mt-1 text-[0.68rem] leading-4" :class="domain === option.value ? 'text-blue-600/90' : 'text-slate-400'">{{ option.affiliation }}</span>
+            <!-- 该域有没有轮次决定了这次是新增还是更新，也决定复审能不能选它 -->
+            <span v-if="domainAction(option.value)" class="mt-1.5 inline-flex w-fit items-center rounded-full border px-1.5 py-0.5 text-[0.62rem] font-semibold" :class="domainActionClass(option.value)">
+              {{ domainAction(option.value) }}
+            </span>
             <CircleCheck v-if="domain === option.value" :size="14" class="absolute top-2.5 right-2.5 shrink-0 text-blue-600" />
           </button>
         </div>
         <p class="mt-2.5 text-xs leading-5 text-slate-500">{{ domainHint }}</p>
       </section>
-
-      <p v-else class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white px-4 py-3 text-xs leading-5 text-slate-500 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        复审沿用系统当前类别 <span class="font-semibold text-slate-700">{{ reviewDomainLabel(currentDomain) }}</span>，只会复审上一轮未通过项；切换审核类别需要上传对应的完整材料并执行重新完整审核。
-      </p>
 
       <!-- 材料文件 -->
       <section class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
@@ -181,7 +177,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, CircleCheck, LoaderCircle, TriangleAlert, UploadCloud } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
 import ContactsView from '../views/ContactsView.vue'
-import { DOMAIN_OPTIONS, domainTypeText, formatBytes as formatSize, readError, reviewDomainLabel, reviewDomainOf } from '../../lib/format'
+import { DOMAIN_OPTIONS, domainLabel, formatBytes as formatSize, readError, domainCategoryLabel, reviewDomainOf } from '../../lib/format'
 import { fetchSystemNameConflicts } from '../../api'
 
 const props = defineProps({
@@ -231,27 +227,74 @@ const title = computed(() => ({
 const subtitle = computed(() => {
   if (props.mode === 'new') return '填写系统名称并选择审核类别；同名时可归入已有系统成为新一轮，或修改名称后新建。'
   const name = props.system?.display_name || props.system?.system_name || '当前系统'
-  if (props.mode === 'recheck') return `${name}：只复审上一轮未通过项，已通过项沿用上一轮结果。`
-  return `${name}：重跑一次完整审核，结果另存为新轮次。`
+  if (props.mode === 'recheck') return `${name}：只复审所选材料域上一轮未通过项，已通过项沿用该域上一轮结果。`
+  return `${name}：重跑所选材料域的一次完整审核，结果另存为该域的新轮次。`
 })
 
-// 已有系统选了自己当前之外的类别：必须上传新类别完整材料，报告保存后系统当前类别才会变。
-const currentDomain = computed(() => reviewDomainOf(targetSystem.value?.review_domain || targetSystem.value?.domain))
-const isSwitching = computed(() => props.mode !== 'recheck' && Boolean(domain.value) && Boolean(currentDomain.value) && domain.value !== currentDomain.value)
+// 选中同名系统后，本次实际就是「已有系统的完整审核」。
+const effectiveMode = computed(() => (selectedCandidate.value ? 'full' : props.mode))
+
+// 该系统已登记的材料域（域只增不换），用来对照上面选中的类别。
+const registeredDomains = computed(() => {
+  const domains = targetSystem.value?.review_domains
+  return Array.isArray(domains) && domains.length ? domains.map(domainCategoryLabel).join('、') : '暂无'
+})
+
+// 该材料域是否已有轮次：由后端给的域→最新轮次映射判断，也是提交时取基准的依据。
+function domainHasRuns(value) {
+  return Boolean(targetSystem.value?.latest_runs_by_domain?.[value])
+}
+
+// 同名候选行的副标题：域与类型用集合字段展示，多域时补上材料域个数。
+function candidateSubtitle(candidate) {
+  const count = Array.isArray(candidate.review_domains) ? candidate.review_domains.length : 0
+  const domains = count > 1 ? ` · ${count} 个材料域` : ''
+  return `${domainLabel(candidate)}${domains} · 最新第 ${candidate.latest_run_no || 0} 轮`
+}
+
+// 复审必须有基准，所以没有轮次的域不能选。
+function domainSelectable(value) {
+  return effectiveMode.value !== 'recheck' || domainHasRuns(value)
+}
+
+function domainAction(value) {
+  if (!targetSystem.value) return ''
+  if (effectiveMode.value === 'recheck') return domainHasRuns(value) ? '可复审' : '无轮次，不可复审'
+  return domainHasRuns(value) ? '更新已有域' : '新增材料域'
+}
+
+function domainActionClass(value) {
+  if (!domainSelectable(value)) return 'border-slate-200 bg-slate-50 text-slate-400'
+  return domainHasRuns(value)
+    ? 'border-slate-200 bg-slate-50 text-slate-500'
+    : 'border-sky-200/70 bg-sky-50 text-sky-700'
+}
 
 const submitLabel = computed(() => {
-  if (isSwitching.value) return `切换为 ${reviewDomainLabel(domain.value)} 并完整审核`
-  if (selectedCandidate.value) return '作为该系统的新一轮完整审核'
-  return {
-    new: '开始完整审核', full: '重新完整审核', recheck: '开始复审',
-  }[props.mode] || '提交'
+  const mode = effectiveMode.value
+  if (mode === 'recheck') {
+    return domain.value ? `开始复审 ${domainCategoryLabel(domain.value)}` : '开始复审'
+  }
+  if (mode === 'full' && domain.value) {
+    return domainHasRuns(domain.value)
+      ? `更新 ${domainCategoryLabel(domain.value)}（重新完整审核）`
+      : `新增 ${domainCategoryLabel(domain.value)} 材料`
+  }
+  return { new: '开始完整审核', full: '重新完整审核', recheck: '开始复审' }[mode] || '提交'
 })
 
 const domainHint = computed(() => {
   const option = domainOptions.find((item) => item.value === domain.value)
   if (!option) return '请选择材料对应的审核域；选错会被判定为材料类型不匹配，不会生成新的审核轮次。'
-  if (isSwitching.value) {
-    return `本次为类别切换（${reviewDomainLabel(currentDomain.value)} → ${reviewDomainLabel(domain.value)}）：需上传对应类别的完整材料。系统名称、ID、负责人与历史保留；报告保存后更新当前类别。${option.hint}`
+  if (effectiveMode.value === 'recheck') {
+    return domainHasRuns(domain.value)
+      ? `只复审 ${domainCategoryLabel(domain.value)} 上一轮未通过项，已通过项沿用该域上一轮结果；其他材料域的历史不受影响。`
+      : `该系统还没有 ${domainCategoryLabel(domain.value)} 的审核轮次，无法复审；请先上传该类别完整材料执行一次完整审核。`
+  }
+  if (targetSystem.value && domain.value) {
+    return domainHasRuns(domain.value)
+      ? `本次为 ${domainCategoryLabel(domain.value)} 的更新：需上传该材料域的完整材料，报告保存后追加为该域新的轮次，其他材料域的历史不受影响。${option.hint}`
+      : `本次为新增材料域：${domainCategoryLabel(domain.value)} 目前没有审核历史，需上传该类别完整材料；报告保存后该系统同时拥有多个材料域。${option.hint}`
   }
   return option.hint
 })
@@ -276,8 +319,13 @@ watch(
       candidates.value = []
       selectedCandidate.value = null
       nameError.value = ''
-      // 新投递没有可继承的域，必须显式选择；已有系统默认沿用当前域。
-      domain.value = reviewDomainOf(props.initialDomain || (props.mode !== 'new' ? props.system?.review_domain || props.system?.domain : ''))
+      // 新投递没有可继承的域，必须显式选择；已有系统默认沿用最近提交过的那个域。
+      const preferred = reviewDomainOf(props.initialDomain || (props.mode !== 'new' ? props.system?.review_domain || props.system?.domain : ''))
+      domain.value = preferred
+      // 复审只能选有轮次的域：默认域没有轮次时换成系统里任意一个有轮次的域。
+      if (props.mode === 'recheck' && !domainHasRuns(preferred)) {
+        domain.value = domainOptions.find((option) => domainHasRuns(option.value))?.value || ''
+      }
       if (unchangedName && props.mode === 'new' && systemName.value.trim()) checkName()
     }
   },
@@ -390,8 +438,12 @@ async function submit() {
       return
     }
   }
-  if (props.mode !== 'recheck' && !domain.value) {
+  if (!domain.value) {
     localError.value = '请选择材料对应的审核类别。'
+    return
+  }
+  if (effectiveMode.value === 'recheck' && !domainHasRuns(domain.value)) {
+    localError.value = `该系统还没有 ${domainCategoryLabel(domain.value)} 的审核轮次，无法复审，请先执行一次完整审核。`
     return
   }
   let contactPayload = []
@@ -403,14 +455,14 @@ async function submit() {
     }
     contactPayload = result?.contacts || []
   }
-  // 复审不接受域参数：服务端按系统当前域复审，跨域必须走完整审核。
   emit('submit-file', {
     file: file.value,
-    mode: selectedCandidate.value ? 'full' : props.mode,
+    mode: effectiveMode.value,
     system: targetSystem.value,
     systemName: props.mode === 'new' && !selectedCandidate.value ? systemName.value.trim() : '',
     contacts: contactPayload,
-    domain: props.mode === 'recheck' ? '' : domain.value,
+    // 复审也带上域：提交时会用该域的最新轮次做基准，两者必然一致。
+    domain: domain.value,
   })
 }
 

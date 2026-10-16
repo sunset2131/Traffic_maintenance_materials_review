@@ -9,10 +9,14 @@ import {
 } from '../api'
 import { readError } from '../lib/format'
 
+// 轮次条是历史导航，始终展示全系统所有域的历史（显式传 all，不走「全局最近单轮」的兼容分支）。
+const RUNS_PARAMS = { review_domain: 'all' }
+
 // 系统 / 轮次 / 报告 / 负责人 的唯一数据源。
 export function useSystems() {
   const systems = ref([])
   const runs = ref([])
+  const latestByDomain = ref({})
   const report = ref(null)
   const systemId = ref(null)
   const runId = ref(null)
@@ -26,6 +30,8 @@ export function useSystems() {
 
   let reportRequest = 0
   let runsRequest = 0
+  let systemsRequest = 0
+  let systemsController = null
   let reportController = null
   let runsController = null
 
@@ -33,24 +39,31 @@ export function useSystems() {
   const selectedRun = computed(() => runs.value.find((item) => item.id === runId.value) || null)
 
   async function loadSystems({ selectLatest = false } = {}) {
+    const request = ++systemsRequest
+    systemsController?.abort()
+    const controller = new AbortController()
+    systemsController = controller
     systemsLoading.value = true
     systemsError.value = ''
     try {
-      const data = await fetchSystems()
+      const data = await fetchSystems(controller.signal)
+      if (request !== systemsRequest || controller.signal.aborted) return
       systems.value = data.items || []
       const stillExists = systems.value.some((item) => item.id === systemId.value)
       if (selectLatest || !systemId.value || !stillExists) {
+        clearSelection()
         systemId.value = systems.value[0]?.id || null
       }
       if (systemId.value) {
-        await loadRuns(systemId.value, true)
+        await loadRuns(systemId.value)
       } else {
         clearSelection()
       }
     } catch (error) {
+      if (request !== systemsRequest || controller.signal.aborted) return
       systemsError.value = readError(error, '系统列表加载失败。')
     } finally {
-      systemsLoading.value = false
+      if (request === systemsRequest) systemsLoading.value = false
     }
   }
 
@@ -58,10 +71,10 @@ export function useSystems() {
     if (systemId.value === id) return
     clearSelection()
     systemId.value = id
-    await loadRuns(id, true)
+    await loadRuns(id)
   }
 
-  async function loadRuns(id, selectFirst = false) {
+  async function loadRuns(id) {
     const request = ++runsRequest
     runsController?.abort()
     const controller = new AbortController()
@@ -69,12 +82,15 @@ export function useSystems() {
     runsLoading.value = true
     systemsError.value = ''
     try {
-      const data = await fetchSystemRuns(id, controller.signal)
+      const data = await fetchSystemRuns(id, RUNS_PARAMS, controller.signal)
       if (request !== runsRequest || systemId.value !== id) return
       const index = systems.value.findIndex((item) => item.id === id)
       if (index >= 0 && data.system) systems.value[index] = { ...systems.value[index], ...data.system }
       runs.value = data.runs || []
-      runId.value = selectFirst ? runs.value[0]?.id || null : runId.value
+      latestByDomain.value = data.latest_by_domain || {}
+      if (!runs.value.some((run) => run.id === runId.value)) {
+        runId.value = runs.value[0]?.id || null
+      }
       if (runId.value) {
         await loadReport(runId.value)
       } else {
@@ -91,7 +107,7 @@ export function useSystems() {
   async function selectRun(id) {
     if (runId.value === id) return
     runId.value = id
-    await loadReport(id, { keepPrevious: true })
+    await loadReport(id)
   }
 
   // 同一系统内切换轮次：保留上一份报告直到新数据到达，避免闪成骨架屏。
@@ -110,6 +126,7 @@ export function useSystems() {
       return data
     } catch (error) {
       if (request !== reportRequest) return null
+      report.value = null
       reportError.value = readError(error, '报告详情加载失败。')
       return null
     } finally {
@@ -124,8 +141,8 @@ export function useSystems() {
     return updated
   }
 
-  async function loadContacts(id) {
-    const data = await fetchSystemContacts(id)
+  async function loadContacts(id, signal) {
+    const data = await fetchSystemContacts(id, signal)
     return data.items || []
   }
 
@@ -136,30 +153,44 @@ export function useSystems() {
 
   // 审核任务完成后静默对齐系统列表与历史。
   async function applySystemsRefresh(affectedSystemId = null) {
-    const data = await fetchSystems()
+    const request = ++systemsRequest
+    systemsController?.abort()
+    const controller = new AbortController()
+    systemsController = controller
+    let data
+    try {
+      data = await fetchSystems(controller.signal)
+    } catch (error) {
+      if (request !== systemsRequest || controller.signal.aborted) return
+      throw error
+    } finally {
+      if (request === systemsRequest) systemsLoading.value = false
+    }
+    if (request !== systemsRequest || controller.signal.aborted) return
     systems.value = data.items || []
     const selectedId = systemId.value
     if (!selectedId || affectedSystemId !== selectedId) return
-    const request = ++runsRequest
+    const runsSequence = ++runsRequest
     runsController?.abort()
-    const controller = new AbortController()
-    runsController = controller
+    const historyController = new AbortController()
+    runsController = historyController
     runsLoading.value = true
     try {
-      const history = await fetchSystemRuns(selectedId, controller.signal)
-      if (request !== runsRequest || systemId.value !== selectedId) return
+      const history = await fetchSystemRuns(selectedId, RUNS_PARAMS, historyController.signal)
+      if (runsSequence !== runsRequest || systemId.value !== selectedId) return
       const index = systems.value.findIndex((item) => item.id === selectedId)
       if (index >= 0 && history.system) systems.value[index] = { ...systems.value[index], ...history.system }
       runs.value = history.runs || []
+      latestByDomain.value = history.latest_by_domain || {}
       if (!runId.value || !runs.value.some((run) => run.id === runId.value)) {
         runId.value = runs.value[0]?.id || null
         if (runId.value) await loadReport(runId.value)
         else report.value = null
       }
     } catch (error) {
-      if (request === runsRequest && !controller.signal.aborted) throw error
+      if (runsSequence === runsRequest && !historyController.signal.aborted) throw error
     } finally {
-      if (request === runsRequest) runsLoading.value = false
+      if (runsSequence === runsRequest) runsLoading.value = false
     }
   }
 
@@ -171,14 +202,19 @@ export function useSystems() {
     runsLoading.value = false
     reportLoading.value = false
     runs.value = []
+    latestByDomain.value = {}
     runId.value = null
     report.value = null
   }
 
-  onBeforeUnmount(clearSelection)
+  onBeforeUnmount(() => {
+    systemsRequest += 1
+    systemsController?.abort()
+    clearSelection()
+  })
 
   return {
-    systems, runs, report, systemId, runId,
+    systems, runs, latestByDomain, report, systemId, runId,
     systemsLoading, runsLoading, reportLoading,
     systemsError, reportError, selectedSystem, selectedRun,
     loadSystems, selectSystem, selectRun, loadRuns, loadReport,

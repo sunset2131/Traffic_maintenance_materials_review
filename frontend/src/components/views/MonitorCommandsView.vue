@@ -31,6 +31,18 @@
                 第 {{ payload.run_no }} 轮
               </span>
             </div>
+
+            <!-- 合并模式：列出参与合并的来源轮次，让每行命令都能对回所属域与域内轮次 -->
+            <div v-if="mergedSourceRuns.length" class="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <span class="text-xs text-slate-400">来源轮次</span>
+              <span
+                v-for="run in mergedSourceRuns"
+                :key="`${run.review_domain}-${run.review_run_id}`"
+                class="rounded border border-slate-200/70 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-600"
+              >
+                {{ reviewDomainLabel(run.review_domain) }}第 {{ run.domain_run_no }} 轮
+              </span>
+            </div>
           </div>
         </template>
 
@@ -86,7 +98,7 @@
           <p v-if="!workbookStates.length" class="text-slate-400">该轮没有可用于生成监控命令的清单快照。</p>
         </div>
 
-        <!-- 六类监控项过滤与检索 -->
+        <!-- 六类监控项过滤与检索：来源域筛选排在搜索框左边，都是对下方列表的筛 -->
         <div
           v-if="totalItems"
           class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-white px-5 py-3"
@@ -112,14 +124,33 @@
             </button>
           </div>
 
-          <div class="relative w-52 sm:w-64">
-            <Search :size="15" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              v-model="searchQuery"
-              type="search"
-              placeholder="搜索监控项、目标或来源..."
-              class="h-8.5 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pl-9 pr-2.5 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
-            >
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <!-- 只有合并多个域的快照时才需要来源域筛选，单一历史轮次不显示 -->
+            <template v-if="showDomainFilter">
+              <span class="text-xs font-medium text-slate-400">来源域</span>
+              <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
+                <button
+                  v-for="opt in domainFilters"
+                  :key="opt.value"
+                  type="button"
+                  class="h-7.5 rounded-[8px] px-3 text-xs font-medium transition-[background-color,color]"
+                  :class="activeDomain === opt.value ? 'bg-blue-600 font-semibold text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
+                  @click="activeDomain = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </template>
+
+            <div class="relative w-52 sm:w-64">
+              <Search :size="15" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                v-model="searchQuery"
+                type="search"
+                placeholder="搜索监控项、目标或来源..."
+                class="h-8.5 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pl-9 pr-2.5 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
+              >
+            </div>
           </div>
         </div>
 
@@ -152,6 +183,14 @@
                 <span class="mt-px shrink-0 font-mono text-xs text-slate-300">{{ String(idx + 1).padStart(2, '0') }}</span>
                 <h3 class="min-w-0 text-sm font-semibold leading-snug text-slate-900 sm:text-[0.9375rem]">{{ item.title }}</h3>
               </div>
+
+              <!-- 合并模式下按来源域标注：同一系统可并存多个域，条目来源需要能对回去 -->
+              <span
+                v-if="hasMergedSources && item.sourceDomain"
+                class="shrink-0 rounded-full border border-slate-200/70 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-500"
+              >
+                {{ reviewDomainLabel(item.sourceDomain) }}
+              </span>
 
               <!-- 唯一的主状态标识：待填项用暖色突出，需要人工处理的排在视觉前方 -->
               <span
@@ -318,16 +357,18 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { AlertCircle, Check, Copy, Download, Info, RefreshCw, Search, SquareTerminal, TriangleAlert } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
-import { downloadMonitorCommandsXlsx, fetchSystemMonitorCommands } from '../../api'
-import { readBlobError, readError, saveBlob } from '../../lib/format'
+import { downloadMonitorCommandsXlsx, fetchSystemMonitorCommands, scopeParams } from '../../api'
+import { readBlobError, readError, reviewDomainLabel, reviewDomainOf, saveBlob } from '../../lib/format'
 
 const props = defineProps({
   systemId: { type: [Number, String], default: null },
   runId: { type: [Number, String], default: null },
   rounds: { type: Array, default: () => [] },
+  // 聚合模式（全部域）由父组件传 'all' 且 runId 为 null；单轮模式传具体 runId。
+  reviewDomain: { type: String, default: 'all' },
 })
 
 const loading = ref(false)
@@ -337,8 +378,11 @@ const downloading = ref(false)
 const payload = ref(null)
 const shell = ref('bash')
 const activeCategory = ref('all')
+const activeDomain = ref('all')
 const searchQuery = ref('')
 const copiedId = ref(null)
+let loadRequest = 0
+let loadController = null
 
 const shellOptions = [
   { label: 'Bash', value: 'bash' },
@@ -412,6 +456,17 @@ const runNoMap = computed(() => {
   return map
 })
 
+// 这一族接口的范围参数必须互斥构造：有 run_id 就只看该历史轮次，否则显式给 review_domain。
+// runId 为 null 也要带上 review_domain=all，避免落到「全局最近单轮」的兼容分支。
+const requestParams = computed(() => scopeParams({
+  reviewDomain: props.reviewDomain || 'all',
+  runId: props.runId,
+}))
+
+// 合并结果才有来源轮次与逐行来源域（review_domain=all 且带 source_runs）。
+const hasMergedSources = computed(() => payload.value?.review_domain === 'all' && Array.isArray(payload.value?.source_runs))
+const mergedSourceRuns = computed(() => (hasMergedSources.value ? payload.value.source_runs.filter((run) => run?.review_domain) : []))
+
 // 后端只返回本轮实际涉及的来源工作簿状态。
 // OS 账号清单会出现在工作簿状态里，但后端明确不从账号表生成命令，需要标注避免误解。
 const workbookStates = computed(() => Object.entries(payload.value?.workbook_states || {})
@@ -432,6 +487,8 @@ const categorizedItems = computed(() => {
         ...item,
         categoryKey: cat.key,
         categoryName: cat.name,
+        // 合并模式下每行归属于某个来源域；单轮模式没有来源域之分。
+        sourceDomain: reviewDomainOf(item.source_review_domain || item.review_domain || item.source?.review_domain),
         searchText: [
           item.title,
           cat.name,
@@ -455,10 +512,25 @@ const categoryTabs = computed(() => [
     .filter((cat) => cat.count > 0),
 ])
 
+// 来源域筛选：只在合并模式且确实出现多个域时展示。
+const domainFilters = computed(() => {
+  const domains = [...new Set(categorizedItems.value.map((item) => item.sourceDomain).filter(Boolean))]
+  if (domains.length < 2) return []
+  return [
+    { value: 'all', label: '全部' },
+    ...domains.map((value) => ({ value, label: reviewDomainLabel(value) })),
+  ]
+})
+
+const showDomainFilter = computed(() => hasMergedSources.value && domainFilters.value.length > 1)
+
 const filteredItems = computed(() => {
   let list = categorizedItems.value
   if (activeCategory.value !== 'all') {
     list = list.filter((item) => item.categoryKey === activeCategory.value)
+  }
+  if (activeDomain.value !== 'all') {
+    list = list.filter((item) => item.sourceDomain === activeDomain.value)
   }
   const q = searchQuery.value.trim().toLowerCase()
   if (q) list = list.filter((item) => item.searchText.includes(q))
@@ -471,7 +543,7 @@ const visibleCount = ref(PAGE_SIZE)
 const visibleItems = computed(() => filteredItems.value.slice(0, visibleCount.value))
 const hiddenCount = computed(() => Math.max(filteredItems.value.length - visibleCount.value, 0))
 
-watch([activeCategory, searchQuery], () => {
+watch([activeCategory, activeDomain, searchQuery], () => {
   visibleCount.value = PAGE_SIZE
 })
 
@@ -600,7 +672,7 @@ async function downloadXlsx() {
   downloading.value = true
   downloadError.value = ''
   try {
-    const { blob, filename } = await downloadMonitorCommandsXlsx(props.systemId, props.runId)
+    const { blob, filename } = await downloadMonitorCommandsXlsx(props.systemId, requestParams.value)
     saveBlob(blob, filename)
   } catch (err) {
     downloadError.value = await readBlobError(err, '监控表下载失败。')
@@ -624,22 +696,35 @@ async function copyCommand(item) {
 }
 
 async function loadData() {
-  if (!props.systemId) return
+  loadController?.abort()
+  // 切系统 / 切域 / 切轮次都可能并发在途，用请求序号丢弃过期响应。
+  const request = ++loadRequest
+  const controller = new AbortController()
+  loadController = controller
+  if (!props.systemId) {
+    payload.value = null
+    loading.value = false
+    return
+  }
   loading.value = true
   error.value = ''
   try {
-    payload.value = await fetchSystemMonitorCommands(props.systemId, props.runId)
+    const data = await fetchSystemMonitorCommands(props.systemId, requestParams.value, controller.signal)
+    if (request !== loadRequest || controller.signal.aborted) return
+    payload.value = data
   } catch (err) {
+    if (request !== loadRequest || controller.signal.aborted) return
     error.value = readError(err, '生成监控命令参考失败。')
   } finally {
-    loading.value = false
+    if (request === loadRequest) loading.value = false
   }
 }
 
 watch(
-  () => [props.systemId, props.runId],
+  () => [props.systemId, props.runId, props.reviewDomain],
   () => {
     activeCategory.value = 'all'
+    activeDomain.value = 'all'
     searchQuery.value = ''
     copiedId.value = null
     visibleCount.value = PAGE_SIZE
@@ -648,4 +733,9 @@ watch(
   },
   { immediate: true },
 )
+
+onBeforeUnmount(() => {
+  loadRequest += 1
+  loadController?.abort()
+})
 </script>

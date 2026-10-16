@@ -6,39 +6,49 @@
       <div v-for="n in 3" :key="n" class="loading-pulse h-16 rounded-[var(--radius-ctl)]" />
     </div>
 
-    <!-- 当前最新进度概览卡片（单系统模式） -->
-    <AppCard v-else-if="current && !isGlobal" title="当前最新进度" :subtitle="current.system?.name || systemName || ''">
-      <div class="flex flex-wrap items-center gap-2">
-        <StatusBadge v-if="current.processing_status && current.processing_status !== 'succeeded'" :value="current.processing_status" />
-        <StatusBadge v-if="current.review_status" :value="current.review_status" />
-        <span v-if="current.summary_status && current.summary_status !== 'ready'" class="badge" :class="toneClass(summaryMeta(current.summary_status).tone)">{{ summaryMeta(current.summary_status).text }}</span>
-        <span v-if="current.run_no" class="badge bg-slate-100 text-slate-600 border border-slate-200/60">第 {{ current.run_no }} 轮</span>
-        <span class="text-xs text-slate-400">{{ formatFullDate(current.event_at) }}</span>
+    <!-- 各域最新进度概览（单系统模式）：一个系统可并存多个材料域，逐域各一张卡片 -->
+    <template v-else-if="!isGlobal && currentCards.length">
+      <div class="grid gap-4 lg:grid-cols-2">
+        <AppCard v-for="card in currentCards" :key="card.key" :title="card.title" :subtitle="systemName || card.event.system?.name || ''">
+          <div class="flex flex-wrap items-center gap-2">
+            <StatusBadge v-if="card.event.processing_status && card.event.processing_status !== 'succeeded'" :value="card.event.processing_status" />
+            <StatusBadge v-if="card.event.review_status" :value="card.event.review_status" />
+            <span v-if="card.event.summary_status && card.event.summary_status !== 'ready'" class="badge" :class="toneClass(summaryMeta(card.event.summary_status).tone)">{{ summaryMeta(card.event.summary_status).text }}</span>
+            <span v-if="card.event.run_no" class="badge bg-slate-100 text-slate-600 border border-slate-200/60">第 {{ card.event.run_no }} 轮</span>
+            <span class="text-xs text-slate-400">{{ formatFullDate(card.event.event_at) }}</span>
+          </div>
+
+          <div v-if="card.event.failed_items?.length" class="mt-4">
+            <h4 class="text-xs font-semibold text-slate-500">未通过项（{{ card.event.failed_items.length }}）</h4>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <span v-for="item in card.event.failed_items" :key="item.item_name" class="rounded-full border border-rose-200 bg-rose-50/80 px-2.5 py-1 text-xs font-medium text-rose-700">{{ item.item_name }}</span>
+            </div>
+          </div>
+          <div v-if="card.event.passed_items?.length" class="mt-3">
+            <h4 class="text-xs font-semibold text-slate-500">已通过项（{{ card.event.passed_items.length }}）</h4>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <span v-for="item in card.event.passed_items" :key="item.item_name" class="rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-xs font-medium text-emerald-700">{{ item.item_name }}</span>
+            </div>
+          </div>
+
+          <div class="mt-4 flex flex-wrap items-center gap-2">
+            <button v-if="card.event.review_run_id" type="button" class="btn h-8 px-3 text-xs" @click="$emit('open-run', card.event)">
+              查看报告
+            </button>
+            <button v-if="card.event.summary_status === 'failed'" type="button" class="btn h-8 px-3 text-xs" :disabled="retrying === card.event.review_run_id" @click="retry(card.event)">
+              <RotateCw :size="13" :class="retrying === card.event.review_run_id && 'animate-spin'" /> {{ retrying === card.event.review_run_id ? '重试中…' : '重试生成说明' }}
+            </button>
+          </div>
+        </AppCard>
       </div>
 
-      <p v-if="current.summary_text" class="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{{ current.summary_text }}</p>
-      <p v-else-if="current.error" class="mt-3 text-sm leading-6 text-rose-600">{{ current.error.message }}</p>
-      <p v-else-if="current.summary_status && current.summary_status !== 'ready'" class="mt-3 text-sm leading-6 text-slate-400">进度说明生成中，稍后自动刷新。</p>
-
-      <div v-if="current.failed_items?.length" class="mt-4">
-        <h4 class="text-xs font-semibold text-slate-500">未通过项（{{ current.failed_items.length }}）</h4>
-        <div class="mt-2 flex flex-wrap gap-2">
-          <span v-for="item in current.failed_items" :key="item.item_name" class="rounded-full border border-rose-200 bg-rose-50/80 px-2.5 py-1 text-xs font-medium text-rose-700">{{ item.item_name }}</span>
+      <!-- 进度说明由后端按域分段返回（每段以【域】起始），逐段渲染并保留段内换行 -->
+      <AppCard v-if="summarySegments.length" title="进度说明" :subtitle="systemName || ''">
+        <div class="space-y-2">
+          <p v-for="(segment, index) in summarySegments" :key="index" class="whitespace-pre-line text-sm leading-6 text-slate-700">{{ segment }}</p>
         </div>
-      </div>
-      <div v-if="current.passed_items?.length" class="mt-3">
-        <h4 class="text-xs font-semibold text-slate-500">已通过项（{{ current.passed_items.length }}）</h4>
-        <div class="mt-2 flex flex-wrap gap-2">
-          <span v-for="item in current.passed_items" :key="item.item_name" class="rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-xs font-medium text-emerald-700">{{ item.item_name }}</span>
-        </div>
-      </div>
-
-      <div v-if="current.summary_status === 'failed'" class="mt-4">
-        <button type="button" class="btn h-8 px-3 text-xs" :disabled="retrying === current.review_run_id" @click="retry(current)">
-          <RotateCw :size="13" :class="retrying === current.review_run_id && 'animate-spin'" /> {{ retrying === current.review_run_id ? '重试中…' : '重试生成说明' }}
-        </button>
-      </div>
-    </AppCard>
+      </AppCard>
+    </template>
 
     <!-- 交维进度时间线 -->
     <AppCard v-if="items.length || isGlobal" body-class="p-6">
@@ -109,8 +119,10 @@
               </div>
             </div>
 
-            <!-- 进度说明直接输出（字体大小与检查项说明一致） -->
-            <p v-if="event.summary_text" class="mt-2.5 whitespace-pre-wrap text-sm leading-6 text-slate-600">{{ event.summary_text }}</p>
+            <!-- 进度说明直接输出（后端按四段返回，逐段渲染并保留段内换行） -->
+            <div v-if="splitSummary(event.summary_text).length" class="mt-2.5 space-y-1.5">
+              <p v-for="(segment, index) in splitSummary(event.summary_text)" :key="index" class="whitespace-pre-line text-sm leading-6 text-slate-600">{{ segment }}</p>
+            </div>
             <p v-else-if="event.error" class="mt-2 text-sm leading-6 text-rose-600">{{ event.error.message }}</p>
 
             <!-- 未通过项标签 -->
@@ -126,7 +138,7 @@
       </ol>
     </AppCard>
 
-    <div v-if="!loading && !isGlobal && !current && !items.length" class="rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 p-12 text-center">
+    <div v-if="!loading && !isGlobal && !currentCards.length && !items.length" class="rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 p-12 text-center">
       <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
         <Milestone :size="24" />
       </div>
@@ -142,18 +154,22 @@ import { CircleCheck, CircleX, Clock3, FileText, LoaderCircle, Milestone, Rotate
 import AppCard from '../ui/AppCard.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import { fetchMilestones, fetchSystemMilestones, retryMilestoneSummary } from '../../api'
-import { formatFullDate, readError, summaryMeta, toneClass } from '../../lib/format'
+import { formatFullDate, readError, reviewDomainLabel, summaryMeta, toneClass } from '../../lib/format'
 
 const props = defineProps({
   systemId: { type: Number, default: null },
   systemName: { type: String, default: '' },
   isGlobal: { type: Boolean, default: false },
+  // 系统级视图的查看范围：all 表示各域最新事件，单域只看该域。
+  reviewDomain: { type: String, default: 'all' },
 })
 
 const emit = defineEmits(['open-run'])
 
 const items = ref([])
 const current = ref(null)
+const currentByDomain = ref(null)
+const summaryText = ref('')
 const loading = ref(false)
 const error = ref('')
 const retrying = ref(null)
@@ -170,9 +186,46 @@ let loadController = null
 let pollCount = 0
 const MAX_POLLS = 24
 
+// 系统级视图的当前进度：优先各域最新事件（current_by_domain），旧响应回落到单个 current。
+const currentCards = computed(() => {
+  const byDomain = currentByDomain.value
+  if (byDomain && Object.keys(byDomain).length) {
+    return Object.entries(byDomain).map(([domain, event]) => ({
+      key: `domain:${domain}`,
+      domain,
+      title: reviewDomainLabel(domain),
+      event,
+    }))
+  }
+  if (current.value) {
+    return [{ key: 'current', domain: null, title: '当前最新进度', event: current.value }]
+  }
+  return []
+})
+
+// 后端 summary_text 为分段文本（多域时每段以【域】起始）；按空行切段，逐段渲染并保留段内换行。
+function splitSummary(text) {
+  return String(text || '')
+    .split(/\n\s*\n/)
+    .map((segment) => segment.trim())
+    .filter(Boolean)
+}
+
+// 以响应级分段说明为主；旧响应没有该字段时，用各域事件自身的说明合成同样的分段文本。
+const summarySegments = computed(() => {
+  if (summaryText.value) return splitSummary(summaryText.value)
+  return currentCards.value
+    .map((card) => {
+      const text = card.event?.summary_text || card.event?.error?.message
+      if (!text) return null
+      return card.domain ? `【${card.domain}】\n${text}` : text
+    })
+    .filter(Boolean)
+})
+
 const hasPendingSummary = computed(() =>
   items.value.some((event) => event.summary_status === 'pending' || event.summary_status === 'generating')
-  || current.value?.summary_status === 'pending' || current.value?.summary_status === 'generating',
+  || currentCards.value.some((card) => card.event?.summary_status === 'pending' || card.event?.summary_status === 'generating'),
 )
 
 function changeFilter(val) {
@@ -190,18 +243,26 @@ async function load(resetPoll = true) {
   error.value = ''
   try {
     if (props.isGlobal || !props.systemId) {
-      const params = { limit: 50 }
+      const params = { limit: 50, review_domain: props.reviewDomain || 'all' }
       if (selectedStatus.value === 'passed') params.status = 'passed'
       if (selectedStatus.value === 'failed') params.status = 'failed'
       const data = await fetchMilestones(params, controller.signal)
       if (controller.signal.aborted) return
       items.value = data.items || []
       current.value = null
+      currentByDomain.value = null
+      summaryText.value = ''
     } else {
-      const data = await fetchSystemMilestones(props.systemId, { limit: 50 }, controller.signal)
+      const data = await fetchSystemMilestones(
+        props.systemId,
+        { limit: 50, review_domain: props.reviewDomain || 'all' },
+        controller.signal,
+      )
       if (controller.signal.aborted) return
       items.value = data.items || []
       current.value = data.current || null
+      currentByDomain.value = data.current_by_domain || null
+      summaryText.value = data.summary_text || ''
     }
     schedulePoll()
   } catch (err) {
@@ -251,7 +312,7 @@ function eventIcon(event) {
 }
 
 watch(
-  () => [props.systemId, props.isGlobal],
+  () => [props.systemId, props.isGlobal, props.reviewDomain],
   () => { load() },
   { immediate: true },
 )

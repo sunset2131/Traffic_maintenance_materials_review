@@ -13,35 +13,97 @@ export const DOMAIN_OPTIONS = [
   { value: 'S-OS', label: 'S 域 · OS纳管', affiliation: 'OS 纳管 · OS 模板', hint: '材料含 1.交维设备清单/1.1 交维设备清单.xlsx 或 11.后台账号/11.1 主机账号清单.xlsx。' },
 ]
 
+// 详情页的查看范围：all 表示各域最新快照合并，其余为单个材料域。
+export const DOMAIN_SCOPE_OPTIONS = [
+  { value: 'all', label: '全部域' },
+  ...['B', 'M', 'S', 'S-OS'].map((value) => ({ value, label: reviewDomainLabel(value) })),
+]
+
 export function reviewDomainOf(value) {
   const normalized = String(value || '').trim().toUpperCase()
+  if (normalized === 'ALL') return 'all'
   return ({ BM: 'B', OS: 'S-OS' })[normalized] || normalized
 }
 
-// 审核类别全称：S-OS 与 S 的业务域相同，只有带上类型才能区分。
+// 审核域的文字：B/M/S 用业务域即可，S-OS 统一叫「OS纳管」（与查看范围、来源域标注同一套说法）。
+// all 是查看范围而非类别。
 export function reviewDomainLabel(value) {
   const domain = reviewDomainOf(value)
-  return ({ B: 'B 域', M: 'M 域', S: 'S 域', 'S-OS': 'S 域 · OS纳管' })[domain] || (domain ? `${domain} 域` : '—')
+  if (!domain) return '—'
+  if (domain === 'all') return '全部域'
+  return ({ B: 'B 域', M: 'M 域', S: 'S 域', 'S-OS': 'OS纳管' })[domain] || `${domain} 域`
 }
 
-// 与后端字面量保持一致（应用系统 / OS纳管），筛选比较直接用它。
-export function systemTypeLabel(system) {
-  if (system?.system_type) return system.system_type
-  return reviewDomainOf(system?.review_domain || system?.domain) === 'S-OS' ? 'OS纳管' : '应用系统'
+// 投递材料时要在四张类别卡片里对照材料目录选一张，这里用卡片自己的全称
+// （「S 域 · OS纳管」），比 reviewDomainLabel 多一个业务域前缀。
+export function domainCategoryLabel(value) {
+  const domain = reviewDomainOf(value)
+  return DOMAIN_OPTIONS.find((option) => option.value === domain)?.label || reviewDomainLabel(domain)
 }
 
-// 系统 / 轮次的归属展示：业务域 + 纳管类型。
-export function domainTypeText(system) {
-  const domain = reviewDomainOf(system?.domain || system?.requested_domain)
-  return `${domain ? `${domain} 域` : '—'} · ${systemTypeLabel(system)}`
+function systemTypeName(reviewDomain) {
+  return reviewDomain === 'S-OS' ? 'OS纳管' : '应用系统'
 }
 
-// 紧凑位置（轮次卡片、任务行）只强调例外类型，避免每行重复默认的「应用系统」。
-export function domainTypeCompact(system) {
-  const domain = reviewDomainOf(system?.domain || system?.requested_domain)
-  const label = domain ? `${domain} 域` : '—'
-  const type = systemTypeLabel(system)
-  return type === '应用系统' ? label : `${label} · ${type}`
+// 同一系统可并存多个材料域。展示优先用后端拼好的 domain_label / system_type_label，
+// 其次按集合字段拼，最后回落到单值字段（历史轮次、任务等只有单域的对象）。
+function businessDomainsOf(target) {
+  const list = ensureArray(target?.business_domains).map(reviewDomainOf).filter(Boolean)
+  if (list.length) return [...new Set(list)].sort()
+  const single = reviewDomainOf(target?.domain || target?.requested_domain)
+  return single && single !== 'all' ? [single] : []
+}
+
+function systemTypesOf(target) {
+  const list = ensureArray(target?.system_types).filter(Boolean)
+  if (list.length) return [...new Set(list)].sort()
+  if (target?.system_type) return [target.system_type]
+  const review = reviewDomainOf(target?.review_domain || target?.domain || target?.requested_domain)
+  return review && review !== 'all' ? [systemTypeName(review)] : []
+}
+
+// 「B 域」「B/S 域」这样的业务域文字。
+export function domainLabel(target) {
+  if (target?.domain_label) return `${target.domain_label} 域`
+  const domains = businessDomainsOf(target)
+  return domains.length ? `${domains.join('/')} 域` : '—'
+}
+
+// 「应用系统」「应用系统/OS纳管」这样的类型文字。
+export function systemTypeLabel(target) {
+  if (target?.system_type_label) return target.system_type_label
+  const types = systemTypesOf(target)
+  return types.length ? types.join('/') : '—'
+}
+
+// 筛选判断用集合成员，不要拿展示文字比较（多域系统的类型可能是「应用系统/OS纳管」）。
+export function hasBusinessDomain(system, domain) {
+  return businessDomainsOf(system).includes(reviewDomainOf(domain))
+}
+
+export function hasSystemType(system, type) {
+  return systemTypesOf(system).includes(type)
+}
+
+// 单个轮次 / 检查项 / 报告这类「只属于一个材料域」的对象：给出该域的完整类别名。
+// S 域与 S 域·OS纳管业务域相同，只有带上类型才分得清；B/M/S 则不含多余的类型后缀。
+export function materialDomainLabel(target) {
+  const domain = target?.review_domain || target?.domain
+  return domain ? reviewDomainLabel(domain) : '—'
+}
+
+// 整体成绩与状态：后端按各域最新轮次汇总后回填 overall_*；未回填时退回最近单轮字段。
+// 均分与覆盖率按各轮检查项数加权，整体状态要求每个域都通过。
+export function overallStatus(system) {
+  return system?.overall_status ?? system?.latest_status ?? null
+}
+
+export function overallScore(system) {
+  return system?.overall_score ?? system?.latest_score ?? null
+}
+
+export function overallCoverage(system) {
+  return system?.overall_coverage_rate ?? null
 }
 
 const STATUSES = {
@@ -140,16 +202,16 @@ export function taskTargetText(task) {
   return task?.system_display_name || task?.system_name || task?.requested_system_name || '已登记系统审核'
 }
 
-// 任务上冻结的目标类别只是提交时的意图：只有报告保存成功，系统当前类别才会改变。
-// 切换时给出「来源 → 目标」，否则只给目标类别。
+// 任务上的域是提交时的目标材料域。新语义下域只增不换，所以用「新增 / 更新」表达意图，
+// 不再显示「由 A 切换为 B」——那个说法在多域并存后已经不成立。
 export function taskDomainText(task) {
   const requested = task?.requested_review_domain || task?.requested_domain
-  const previous = task?.previous_review_domain || task?.previous_domain
   if (!requested) return ''
-  if (task.review_domain_changed && previous) {
-    return `${reviewDomainLabel(previous)} → ${reviewDomainLabel(requested)}`
-  }
-  return reviewDomainLabel(requested)
+  const label = reviewDomainLabel(requested)
+  const action = task?.material_domain_action
+  if (action === 'add_domain') return `新增 ${label}`
+  if (action === 'update_domain') return `更新 ${label}`
+  return label
 }
 
 export function statusMeta(status) {

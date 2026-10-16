@@ -12,7 +12,7 @@
       />
       <StatCard
         title="已通过"
-        caption="最新审核通过"
+        caption="整体审核通过"
         :value="stats.passed"
         unit="个"
         :icon="CircleCheck"
@@ -23,7 +23,7 @@
       />
       <StatCard
         title="待整改"
-        caption="最新审核未通过"
+        caption="整体审核未通过"
         :value="stats.failed"
         unit="个"
         :icon="TriangleAlert"
@@ -34,7 +34,7 @@
       />
       <StatCard
         title="平均分"
-        caption="各系统最新均分"
+        caption="各系统整体均分"
         :value="stats.avgScore"
         :icon="Gauge"
         tone="violet"
@@ -70,12 +70,12 @@
           </div>
           <div v-else class="flex flex-col gap-4">
             <div class="flex items-center gap-4 rounded-xl border border-slate-100 bg-white/70 p-3 shadow-2xs">
-              <IconChip :icon="latestSystem.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="latestSystem.latest_status === 'passed' ? 'ok' : 'bad'" size="lg" />
+              <IconChip :icon="overallStatus(latestSystem) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(latestSystem) === 'passed' ? 'ok' : 'bad'" size="lg" />
               <div class="min-w-0">
-                <p class="text-base font-bold" :class="latestSystem.latest_status === 'passed' ? 'text-emerald-600' : 'text-rose-500'">
-                  {{ latestSystem.latest_status === 'passed' ? '最新审核已通过' : '最新审核未通过' }}
+                <p class="text-base font-bold" :class="overallStatus(latestSystem) === 'passed' ? 'text-emerald-600' : 'text-rose-500'">
+                  {{ overallStatus(latestSystem) === 'passed' ? '整体审核已通过' : '整体审核未通过' }}
                 </p>
-                <p class="text-xs text-slate-500 mt-0.5">{{ domainTypeText(latestSystem) }} · 均分 {{ formatScore(latestSystem.latest_score) }} 分 · 累计 {{ latestSystem.run_count || 1 }} 轮</p>
+                <p class="text-xs text-slate-500 mt-0.5">{{ domainLabel(latestSystem) }} · 均分 {{ formatScore(overallScore(latestSystem)) }} 分 · 累计 {{ latestSystem.run_count || 1 }} 轮</p>
               </div>
             </div>
             <button
@@ -101,20 +101,20 @@
         <ul v-else class="divide-hair">
           <li v-for="system in recentSystems" :key="system.id">
             <button type="button" class="row row-hover w-full text-left" @click="$emit('open-system', system)">
-              <IconChip :icon="system.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="system.latest_status === 'passed' ? 'ok' : 'bad'" size="sm" />
+              <IconChip :icon="overallStatus(system) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(system) === 'passed' ? 'ok' : 'bad'" size="sm" />
               <span class="min-w-0 flex-1">
                 <span class="flex items-center gap-2">
                   <span class="truncate text-sm font-semibold text-[color:var(--color-ink)]">{{ system.display_name || system.system_name }}</span>
-                  <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ domainTypeCompact(system) }}</span>
+                  <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ domainLabel(system) }}</span>
                 </span>
                 <span class="mt-0.5 block truncate text-xs text-[color:var(--color-muted)]">
                   已审核 {{ system.run_count || 0 }} 轮 · 最近一轮 {{ formatDate(system.latest_review_at) }}
                 </span>
               </span>
               <span class="flex shrink-0 flex-col items-end gap-1">
-                <StatusBadge :status="system.latest_status" />
+                <StatusBadge :status="overallStatus(system)" />
                 <span class="whitespace-nowrap text-[0.68rem] text-[color:var(--color-muted)]">
-                  最近一轮均分 <span class="num font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(system.latest_score) }}</span>
+                  整体均分 <span class="num font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(overallScore(system)) }}</span>
                 </span>
               </span>
             </button>
@@ -135,7 +135,7 @@ import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
 import SkeletonList from '../ui/SkeletonList.vue'
 import TaskMiniList from '../tasks/TaskMiniList.vue'
-import { domainTypeCompact, domainTypeText, formatDate, formatPercent, formatScore } from '../../lib/format'
+import { domainLabel, formatDate, formatPercent, formatScore, overallScore, overallStatus } from '../../lib/format'
 
 const props = defineProps({
   systems: { type: Array, default: () => [] },
@@ -153,14 +153,15 @@ const latestSystem = computed(() => props.systems[0] || null)
 const recentSystems = computed(() => props.systems)
 
 const stats = computed(() => {
+  // 每个系统一条：状态与均分都用整体口径（overall_* 回落到最新单轮），不按系统上的旧字段重复计域。
   const systems = props.systems
-  const passed = systems.filter((item) => item.latest_status === 'passed').length
-  const failed = systems.filter((item) => item.latest_status === 'failed').length
+  const passed = systems.filter((item) => overallStatus(item) === 'passed').length
+  const failed = systems.filter((item) => overallStatus(item) === 'failed').length
   const scored = systems
-    .filter((item) => Number.isFinite(Number(item.latest_score)))
+    .filter((item) => Number.isFinite(Number(overallScore(item))))
     .slice(0, 8)
     .reverse()
-  const avg = scored.length ? scored.reduce((sum, item) => sum + Number(item.latest_score), 0) / scored.length : null
+  const avg = scored.length ? scored.reduce((sum, item) => sum + Number(overallScore(item)), 0) / scored.length : null
   return {
     systems: systems.length,
     passed,

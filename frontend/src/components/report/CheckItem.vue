@@ -173,13 +173,13 @@ function hideReason() {
 
 const reviewStatus = computed(() => {
   if (props.item.review_status) return props.item.review_status
-  return passed.value ? 'passed' : 'failed'
+  return (props.item.pass ?? props.item.passed) === true ? 'passed' : 'failed'
 })
 
 // 结论主状态只保留通过/未通过；预警项本质仍是通过，预警信息由评级胶囊与提示条承载。
 const conclusionStatus = computed(() => {
   if (props.item.review_status === 'failed') return 'failed'
-  if (props.item.review_status === 'passed') return 'passed'
+  if (['passed', 'warning'].includes(props.item.review_status)) return 'passed'
   return (props.item.pass ?? props.item.passed) === true ? 'passed' : 'failed'
 })
 

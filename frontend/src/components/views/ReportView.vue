@@ -4,9 +4,8 @@
       <div class="card card-hover p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">系统 / 域</p>
         <p class="mt-1.5 truncate text-base font-bold text-slate-900">{{ systemTitle }}</p>
-        <p class="mt-0.5 text-xs text-slate-500">
-          {{ domainTypeText(run || report || system) }}<template v-if="(run?.review_domain_changed || run?.domain_changed) && (run?.previous_review_domain || run?.previous_domain)"> · 类别由 {{ reviewDomainLabel(run.previous_review_domain || run.previous_domain) }} 切换</template>
-        </p>
+        <!-- 材料域只增不换：这里只标该轮自己的域与类型，没有「切换」这回事 -->
+        <p class="mt-0.5 text-xs text-slate-500">{{ materialDomainLabel(run || report || system) }}</p>
       </div>
       <div class="card card-hover p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">检查项结论</p>
@@ -76,7 +75,7 @@
       </AppCard>
 
       <div class="flex flex-col gap-4">
-        <AppCard v-if="trend.length >= 2" title="轮次均分" subtitle="近几轮趋势">
+        <AppCard v-if="trend.length >= 2" title="轮次均分" :subtitle="trendSubtitle">
           <div class="h-16">
             <Sparkline :points="trend" color="var(--color-primary)" :min="0" :max="100" />
           </div>
@@ -111,7 +110,7 @@ import { ChevronDown } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import Sparkline from '../ui/Sparkline.vue'
 import CheckItem from '../report/CheckItem.vue'
-import { domainTypeText, formatDate, formatPercent, formatScore, reviewDomainLabel } from '../../lib/format'
+import { formatDate, formatPercent, formatScore, materialDomainLabel, reviewDomainLabel } from '../../lib/format'
 
 const props = defineProps({
   report: { type: Object, default: null },
@@ -130,7 +129,7 @@ const systemTitle = computed(() => props.system?.display_name
   || '—')
 
 // 历史轮次按当时的类别展示（run/report 自带当时的 domain 与 system_type），
-// 不跟随系统当前类别；切换只体现在带 domain_changed 的那一轮。
+// 不跟随系统当前材料域；多域并存后每轮只代表自己那一域。
 const filters = [
   { label: '全部', value: 'all' },
   { label: '通过', value: 'pass' },
@@ -166,17 +165,25 @@ const coverage = computed(() => {
   return { entries, total, found, percent: total ? Math.round((found / total) * 100) : 0 }
 })
 
-const trend = computed(() =>
-  [...props.rounds]
-    .filter((run) => Number.isFinite(Number(run.average_score)))
-    .sort((a, b) => a.run_no - b.run_no)
-    .map((run) => ({
-      label: `第 ${run.run_no} 轮`,
-      date: formatDate(run.created_at),
-      value: Number(run.average_score),
-      display: `分数 ${formatScore(run.average_score)}`,
-    })),
-)
+const trendSubtitle = computed(() => {
+  const domain = props.run?.review_domain || props.run?.domain
+  return domain ? `${reviewDomainLabel(domain)} 各轮均分` : '近几轮趋势'
+})
+
+// 均分趋势只看同一材料域的轮次：多域并存后 run_no 是全局编号，混在一起会画成一条假的趋势线。
+const trend = computed(() => {
+  const domain = props.run?.review_domain || props.run?.domain || ''
+  return [...props.rounds]
+    .filter((candidate) => !domain || (candidate.review_domain || candidate.domain) === domain)
+    .filter((candidate) => Number.isFinite(Number(candidate.average_score)))
+    .sort((a, b) => (a.domain_run_no || a.run_no) - (b.domain_run_no || b.run_no))
+    .map((candidate) => ({
+      label: `第 ${candidate.domain_run_no ?? candidate.run_no} 轮`,
+      date: formatDate(candidate.created_at),
+      value: Number(candidate.average_score),
+      display: `分数 ${formatScore(candidate.average_score)}`,
+    }))
+})
 
 function toScore(value) {
   const score = Number(value)

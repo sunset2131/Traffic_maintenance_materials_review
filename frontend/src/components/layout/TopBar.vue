@@ -53,12 +53,12 @@
             <ul v-if="matches.length" class="max-h-80 divide-y divide-slate-100/80 overflow-y-auto">
               <li v-for="system in matches" :key="system.id">
                 <button type="button" class="row row-hover w-full text-left" @click="pick(system)">
-                  <IconChip :icon="system.latest_status === 'passed' ? CircleCheck : TriangleAlert" :tone="system.latest_status === 'passed' ? 'ok' : 'bad'" size="sm" />
+                  <IconChip :icon="overallStatus(system) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(system) === 'passed' ? 'ok' : 'bad'" size="sm" />
                   <span class="min-w-0 flex-1">
                     <span class="block truncate text-sm font-semibold text-slate-800">{{ system.display_name || system.system_name }}</span>
-                    <span class="mt-0.5 block text-xs text-slate-500">{{ domainTypeCompact(system) }} · {{ system.run_count || 0 }} 轮审核</span>
+                    <span class="mt-0.5 block text-xs text-slate-500">{{ domainLabel(system) }} · {{ system.run_count || 0 }} 轮审核</span>
                   </span>
-                  <span class="num shrink-0 text-sm font-semibold text-slate-700">{{ formatScore(system.latest_score) }}分</span>
+                  <span class="num shrink-0 text-sm font-semibold text-slate-700">{{ formatScore(overallScore(system)) }}分</span>
                 </button>
               </li>
             </ul>
@@ -138,7 +138,7 @@ import {
 } from 'lucide-vue-next'
 import IconChip from '../ui/IconChip.vue'
 import { useMaterialTemplates } from '../../composables/useMaterialTemplates'
-import { domainTypeCompact, formatScore } from '../../lib/format'
+import { domainLabel, ensureArray, formatScore, overallScore, overallStatus } from '../../lib/format'
 
 const props = defineProps({
   active: { type: String, default: 'overview' },
@@ -170,7 +170,11 @@ const matches = computed(() => {
   if (!keyword) return []
   return props.systems
     .filter((system) => {
-      const haystack = [system.display_name, system.system_name, system.domain].filter(Boolean).join(' ').toLowerCase()
+      // 多域系统的域是集合，搜索词匹配集合里的任一域或后端拼好的 domain_label。
+      const haystack = [
+        system.display_name, system.system_name, system.domain_label,
+        system.domain, ...ensureArray(system.review_domains),
+      ].filter(Boolean).join(' ').toLowerCase()
       return haystack.includes(keyword)
     })
     .slice(0, 8)
