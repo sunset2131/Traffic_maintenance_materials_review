@@ -116,22 +116,22 @@ class ReviewUploadTest(unittest.TestCase):
             system_id, run_id = system.id, run.id
 
         response = self.client.post("/api/review-uploads", json={
-            "task_type": "existing_full", "system_id": system_id, "base_run_id": run_id,
+            "task_type": "existing_full", "system_id": system_id,
             "domain": " s ", "file_name": "switch.zip", "file_size": 20,
         })
         self.assertEqual(response.status_code, 201)
         upload = response.json()["upload"]
         self.assertEqual(upload["requested_domain"], "S")
-        self.assertEqual(upload["previous_domain"], "B")
-        self.assertEqual(upload["previous_review_domain"], "B")
-        self.assertTrue(upload["domain_changed"])
-        self.assertEqual(upload["base_run_id"], run_id)
+        self.assertIsNone(upload["previous_domain"])
+        self.assertIsNone(upload["previous_review_domain"])
+        self.assertFalse(upload["domain_changed"])
+        self.assertIsNone(upload["base_run_id"])
         with self.Session() as db:
             db.get(ReviewUpload, upload["id"]).status = "validating"
             db.commit()
             task = upload_service.queue_review_task(db, upload["id"], "review-tasks/switch.zip", 20)
             self.assertEqual(task.requested_domain, "S")
-            self.assertEqual(task.previous_domain, "B")
+            self.assertIsNone(task.previous_domain)
 
     def test_explicit_name_is_reserved_until_cancelled_and_frozen_on_task(self):
         payload = {**self._session_payload(20), "system_name": " 新 系统 ", "domain": "M"}
@@ -170,7 +170,7 @@ class ReviewUploadTest(unittest.TestCase):
             self.assertEqual(rejected.json()["detail"]["context"]["candidates"][0]["id"], system.id)
         with self.Session() as db:
             run_id = db.get(System, system.id).latest_run_id
-        accepted = self.client.post("/api/review-uploads", json={"task_type": "existing_full", "system_id": system.id, "base_run_id": run_id, "domain": "S-OS", "file_name": "full.zip", "file_size": 20})
+        accepted = self.client.post("/api/review-uploads", json={"task_type": "existing_full", "system_id": system.id, "domain": "S-OS", "file_name": "full.zip", "file_size": 20})
         self.assertEqual(accepted.status_code, 201, accepted.text)
 
     def test_queue_rechecks_name_conflict_after_session_creation(self):
@@ -204,7 +204,7 @@ class ReviewUploadTest(unittest.TestCase):
             run_id = db.get(System, system.id).latest_run_id
         rejected = self.client.post("/api/review-uploads", json={"task_type": "recheck", "system_id": system.id, "base_run_id": run_id, "domain": "S", "file_name": "recheck.zip", "file_size": 20})
         self.assertEqual(rejected.status_code, 409)
-        self.assertEqual(rejected.json()["detail"]["code"], "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL")
+        self.assertEqual(rejected.json()["detail"]["code"], "REVIEW_BASE_RUN_DOMAIN_MISMATCH")
 
     def test_explicit_existing_full_requires_baseline_and_valid_domain(self):
         with self.Session() as db:
@@ -219,8 +219,8 @@ class ReviewUploadTest(unittest.TestCase):
         invalid_domain = self.client.post("/api/review-uploads", json={
             "task_type": "new_full", "domain": "bad", "file_name": "first.zip", "file_size": 20,
         })
-        self.assertEqual(missing_base.status_code, 400)
-        self.assertEqual(missing_base.json()["detail"]["code"], "REVIEW_BASE_RUN_REQUIRED")
+        self.assertEqual(missing_base.status_code, 201)
+        self.assertIsNone(missing_base.json()["upload"]["base_run_id"])
         self.assertEqual(invalid_domain.status_code, 400)
 
     def test_expired_upload_is_failed_and_same_system_can_submit_again(self):
@@ -597,6 +597,7 @@ class ReviewUploadTest(unittest.TestCase):
                 status="failed",
                 result_message="测试",
                 domain=system.domain,
+                review_domain=system.review_domain,
                 system_name=system.system_name,
                 merged_report_json="{}",
                 raw_report_json="{}",

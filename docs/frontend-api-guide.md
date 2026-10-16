@@ -1,6 +1,10 @@
 # 前端接口调用指南
 
-更新时间：2026-10-15
+更新时间：2026-10-16
+
+同一系统多域功能请优先按 [多域系统材料对接指南](multi-domain-api-guide.md) 实现：包括新增域材料、同域基准、全部域摘要/检查项、提取合并、监控、进度与下载。前端已接入多域查看，并补充请求取消与过期响应处理。
+
+提取行分页新增 `source_review_domain=all|B|M|S|S-OS`，必须由服务器先筛选再分页；切换来源域或搜索条件重置 offset。汇总检查项返回 `run_id`、`id` 和等值的 `review_item_id`，证据请求使用该项来源轮次。复审及人工确认入口按 `latest_runs_by_domain[review_domain]` 判断最新轮次，刷新列表时保留当前正在查看的历史轮次。
 
 本文给前端页面直接对接使用。完整字段定义、错误码和历史兼容说明见 [后端接口清单](backend-api-inventory.md)。下面 JSON/下载示例使用 TypeScript `fetch`，上传进度示例沿用项目已有 Axios，不需要新增依赖。
 
@@ -114,6 +118,12 @@ type System = {
   domain: "B" | "M" | "S" | string;
   review_domain: "B" | "M" | "S" | "S-OS" | string;
   system_type: "应用系统" | "OS纳管";
+  review_domains: string[];
+  business_domains: string[];
+  system_types: string[];
+  latest_runs_by_domain: Record<string, number>;
+  overall_status: "passed" | "failed" | null;
+  overall_score: number | null;
   latest_run_id: number | null;
   latest_status: "passed" | "failed" | null;
   latest_score: number | null;
@@ -125,7 +135,7 @@ const systems = await apiJson<{ items: System[] }>("/systems");
 
 系统名称展示优先使用 `display_name`。它可能是用户修改后的别名；不要使用审核报告里的历史 `system_name` 覆盖系统列表名称。
 
-`domain` 是业务域，S-OS 的业务域为 S、类型为 OS纳管。选择器和切换判断使用 `review_domain`；B/M 材料相同，类别由用户指定。列表可用 `?domain=S` 同时查询 S 应用系统与 OS，或 `?review_domain=S-OS` 只取 OS纳管；`system_type=应用系统|OS纳管` 可与前两者组合。
+`domain` 是业务域，S-OS 的业务域为 S、类型为 OS纳管。系统可同时属于多个域，胶囊使用集合字段；选择器使用 `review_domain`。B/M 材料相同，域由上传指定。列表筛选查询任一所属域，整体成绩与状态读 `overall_*`；原 `latest_*` 只代表最近单轮。
 
 ## 3. 投递新材料、完整审核与复审
 
@@ -133,21 +143,22 @@ const systems = await apiJson<{ items: System[] }>("/systems");
 
 新前端使用四步流程：POST 创建上传会话、PUT 上传原始 ZIP 二进制、等待 `202` 中的审核任务、轮询任务状态。上传接口不是 `multipart/form-data`，请求体就是文件内容；服务端按约 1 MiB 分块写盘，不会把整个 ZIP 读入内存。请求出错或响应丢失时先 GET 上传会话：若已存在 `review_task_id`，GET 审核任务并恢复轮询；确认失败后再重新创建会话，不重复写入已结束的会话。
 
-`new_full` 提交 `system_name`、`domain`（B/M/S/S-OS）、`contacts` 数组并令 `system_id/base_run_id` 为空；`existing_full` 提交 `system_id`、`domain` 和当前最新轮次 `base_run_id`，不提交名称/负责人；`recheck` 必须提交 `system_id` 和最新 `base_run_id`，不能切换审核类别。基准创建、入队、执行及保存时均检查。类别切换需要完整新材料，报告保存后系统当前类别才改变。任务的 `requested_review_domain/previous_review_domain/review_domain_changed` 表示审核类别意图，`requested_domain/previous_domain/domain_changed` 表示业务域变化。S→S-OS 的后者为 false，类别 changed 为 true。材料冲突在任务执行阶段返回 `REVIEW_DOMAIN_MISMATCH` 或 `REVIEW_DOMAIN_AMBIGUOUS`。
+`new_full` 提交名称、域、负责人；`existing_full` 提交系统 ID 与域，新增域不传基准，更新已有域必须传该域最新 `base_run_id`。`recheck` 传系统 ID、该域最新基准与域，只复审该域。全部域历史保留，不再切换或删除原域。任务 `material_domain_action` 表示 new_system/add_domain/update_domain，域切换的 changed 字段不用于新界面。任务、轮次新增 `domain_run_no`，全局 `run_no` 继续递增。
 
 ### 上传前名称与同名选择
 
 1. 在上传前输入系统名称（1～200 字），选择审核类别。可在输入停止 350 ms 后调用 `GET /api/systems/name-conflicts?system_name=...`，取消旧请求或丢弃过期响应。
-2. `items` 为空则按 `new_full`；若同名，展示候选 `display_name`（已改名时显示别名）、`system_name`、`domain/system_type/review_domain`、`latest_run_no`。用户选择某项后转成 `existing_full`，用该项 `id/latest_run_id`，负责人沿用该系统；不要默认选第一项或静默归并。
+2. `items` 为空则按 `new_full`；若同名展示候选 `display_name`、所属域和类型。选择后转成 `existing_full`，用候选 `id` 和 `latest_runs_by_domain[所选域]`（不存在则省略基准），负责人沿用该系统。
 3. 用户要新建时修改名称并重新查询；禁止同名独立创建。ZIP 目录识别名不再覆盖显式名称，两个不同登记名可以使用相同 ZIP。
 4. 创建/入队仍可能返回 `409 REVIEW_SYSTEM_NAME_CONFLICT`，候选在 `detail.context.candidates`，需重新让用户选择或改名；`409 REVIEW_SYSTEM_NAME_BUSY` 表示已有同名上传/任务占用，可等待、取消原上传或改名。预查不预留名称。
-5. 上传进行中冻结 `system_id/base_run_id/system_name/domain`，切换页面不能改变目标。恢复时保留 `requested_system_name` 和 `requested_review_domain`；已有系统轮次过期后重新查询该系统最新轮次。
+5. 上传进行中冻结 `system_id/base_run_id/system_name/domain`，切换页面不能改变目标。恢复时保留 `requested_system_name` 和 `requested_review_domain`；基准过期后重新查询所选材料域的最新轮次。
 
 ```ts
 const { items } = await apiJson<{ items: (System & { latest_run_no: number })[] }>(
   `/systems/name-conflicts?system_name=${encodeURIComponent(name.trim())}`,
 );
-// UI 明确选择候选后：existing_full + candidate.id + candidate.latest_run_id。
+// UI 明确选择候选后：existing_full + candidate.id + domain。
+// 更新已有域时 base_run_id = candidate.latest_runs_by_domain[domain]；新增域省略。
 // 无候选：new_full + system_name + domain + contacts。
 ```
 
@@ -194,7 +205,7 @@ async function createReviewUpload(
       file_size: file.size,
       contacts: taskType === "new_full" ? contacts : [],
       system_name: taskType === "new_full" ? systemName : undefined,
-      domain: taskType === "recheck" ? undefined : reviewDomain,
+      domain: reviewDomain,
     }),
   });
 }
@@ -645,22 +656,22 @@ await apiJson(`/systems/${systemId}/alias`, {
   body: JSON.stringify({ alias: "新的展示名称" }),
 });
 
-// 人工确认通过；无请求体
-await apiJson(`/systems/${systemId}/force-pass`, { method: "POST" });
+// 人工确认所选材料域通过；无请求体，不支持 all
+await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, { method: "POST" });
 ```
 
-人工确认通过会创建新的审核轮次并异步生成进度说明。成功后刷新系统列表、审核历史和交维进度，不要只更新当前卡片状态。
+人工确认通过只为所选域创建新的审核轮次并异步生成进度说明，其他域结论不变。不传域仅兼容最近单轮，新页面应显式指定域。成功后刷新系统列表、审核历史、整体汇总和交维进度，不要只更新当前卡片状态。
 
 ## 11. 前端页面到接口的对应关系
 
 | 页面或组件 | 首次加载 | 用户操作 | 操作后刷新 |
 |---|---|---|---|
 | 系统登记簿 | `GET /api/systems` | 修改名称：`PUT /api/systems/{id}/alias` | 系统列表、当前系统名称 |
-| 投递纳管材料 | `GET /api/address-book/contacts?enabled=true`、`GET /api/material-templates`；复审读取系统最新轮次 ID | `POST /api/review-uploads`（JSON 含任务类型，复审含最新 `base_run_id`）→ `PUT /api/review-uploads/{uploadId}/content`（原始 ZIP）；查询/取消：`GET/DELETE /api/review-uploads/{uploadId}` | 等待内容 PUT 的 `202` 后读取任务详情；终态后刷新系统列表、进度 |
+| 投递纳管材料 | `GET /api/address-book/contacts?enabled=true`、`GET /api/material-templates`；从系统 `latest_runs_by_domain` 读取所选域基准 | `POST /api/review-uploads`（JSON 含任务类型及域；已有域更新/复审含该域最新 `base_run_id`，新增域不传基准）→ `PUT /api/review-uploads/{uploadId}/content`（原始 ZIP）；查询/取消：`GET/DELETE /api/review-uploads/{uploadId}` | 等待内容 PUT 的 `202` 后读取任务详情；终态后刷新系统列表、进度 |
 | 审核任务 | `GET /api/review-tasks?active=true` | `GET /api/review-tasks/{taskId}` | 任务终态后跳转系统详情 |
-| 系统详情/审核报告 | `GET /api/systems/{id}/runs`、`GET /api/review-runs/{runId}` | 证据、报告 PDF/XLSX、人工确认通过 | 系统列表、审核历史、进度 |
-| 信息提取 | `GET /api/systems/{id}/extractions?run_id={runId}` | 资产摘要重试、提取 XLSX 下载 | 当前台账；摘要重试后轮询摘要状态 |
-| 监控命令参考 | `GET /api/systems/{id}/monitor-commands?run_id={runId}` | 下载监控 XLSX | 无需重新审核 |
+| 系统详情/审核报告 | `GET /api/systems/{id}/review-summary?review_domain=all`、`review-items?review_domain=all`、`runs?review_domain=all`；历史单轮使用 `GET /api/review-runs/{runId}` | 按域/状态筛选检查项，证据、报告 PDF/XLSX、按域人工确认通过 | 系统列表、整体汇总、审核历史、进度 |
+| 信息提取 | `GET /api/systems/{id}/extractions/metadata?review_domain=all`，再按需查询分页行和资产概述；历史单轮传 `run_id` | 按域筛选、资产摘要重试、提取 XLSX 下载 | 当前台账；摘要重试后轮询摘要状态 |
+| 监控命令参考 | `GET /api/systems/{id}/monitor-commands?review_domain=all`；历史单轮传 `run_id` | 按域筛选、下载监控 XLSX | 无需重新审核 |
 | 交维进度 | `GET /api/milestones` 或 `GET /api/systems/{id}/milestones` | 摘要失败时 `POST /api/review-runs/{runId}/milestone-summary/retry` | 轮询直到摘要终态 |
 | 负责人 | `GET /api/address-book/contacts`、`GET /api/systems/{id}/contacts` | 新增/编辑负责人、替换系统负责人 | 当前负责人列表 |
 

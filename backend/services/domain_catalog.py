@@ -3,6 +3,7 @@ from __future__ import annotations
 
 
 REVIEW_DOMAINS = {"B", "M", "S", "S-OS"}
+ALL_REVIEW_DOMAINS = "all"
 
 
 class ReviewDomainError(ValueError):
@@ -87,3 +88,25 @@ def normalize_type_filter(value: str | None) -> str | None:
     if normalized not in {"应用系统", "OS纳管"}:
         raise ReviewDomainError("类型筛选必须为“应用系统”或“OS纳管”。")
     return normalized
+
+
+def normalize_review_domain_filter(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = str(value).strip().upper()
+    if normalized == ALL_REVIEW_DOMAINS.upper():
+        return ALL_REVIEW_DOMAINS
+    return normalize_review_domain(normalized)
+
+
+def system_domain_fields(domains: list[str] | set[str] | tuple[str, ...]) -> dict:
+    normalized = sorted({canonical_review_domain(domain) for domain in domains if domain})
+    business_domains = sorted({business_domain(domain) for domain in normalized})
+    types = sorted({system_type(domain) for domain in normalized})
+    return {
+        "review_domains": normalized,
+        "business_domains": business_domains,
+        "system_types": types,
+        "domain_label": "/".join(business_domains) if business_domains else None,
+        "system_type_label": "/".join(types) if types else None,
+    }

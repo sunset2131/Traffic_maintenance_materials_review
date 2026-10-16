@@ -69,18 +69,17 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
             db.commit()
             return runner.TaskInput(task.id, task_type, system_id, base_run_id, "fixture.zip", 3, Path("fixture.zip"), {"contacts": [{"name": "Owner", "email": "owner@example.com", "enabled": True}]})
 
-    def test_existing_full_switch_keeps_identity_and_persists_selected_domain(self):
+    def test_existing_full_adds_domain_and_keeps_identity(self):
         system_id, base_run_id = self._seed()
-        task = self._task("existing_full", system_id, base_run_id)
+        task = self._task("existing_full", system_id)
         task = runner.TaskInput(
             task.id, task.task_type, task.system_id, task.base_run_id,
             task.source_file_name, task.source_file_size, task.source_path, task.request_payload,
-            requested_domain="S", previous_domain="BM",
+            requested_domain="S",
         )
         with self.Session() as db:
             persisted_task = db.get(ReviewTask, task.id)
             persisted_task.requested_domain = "S"
-            persisted_task.previous_domain = "BM"
             db.commit()
         result = self._result()
         result["report"]["domain"] = "BM"
@@ -172,7 +171,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
 
     def test_large_preparation_runs_before_write_lock_and_all_rows_commit(self):
         system_id, _base_id = self._seed()
-        task = self._task("existing_full", system_id)
+        task = self._task("existing_full", system_id, _base_id)
         locked = []
         operations = []
 
@@ -246,7 +245,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
         for task_type in ("existing_full", "recheck"):
             with self.subTest(task_type=task_type):
                 system_id, base_id = self._seed()
-                task = self._task(task_type, system_id, base_id if task_type == "recheck" else None)
+                task = self._task(task_type, system_id, base_id)
                 result = self._result()
                 if task_type == "recheck":
                     result.update(raw_report=self.report, merged_report=self.report, target_item_names=["second"])
@@ -258,7 +257,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
 
                 with self._after_preparation(advance), self.assertRaises(runner.ReviewTaskRunError) as raised:
                     runner._persist_result(self.Session, task, result)
-                self.assertEqual(raised.exception.code, "RECHECK_BASE_RUN_STALE" if task_type == "recheck" else "REVIEW_PERSIST_FAILED")
+                self.assertEqual(raised.exception.code, "RECHECK_BASE_RUN_STALE" if task_type == "recheck" else "REVIEW_BASE_RUN_STALE")
                 with self.Session() as db:
                     self.assertEqual(db.get(ReviewTask, task.id).status, "running")
 

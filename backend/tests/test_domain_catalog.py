@@ -92,7 +92,7 @@ class ExplicitIdentityPersistenceTest(unittest.TestCase):
             db.commit()
         base_id = first
         for expected_no, category in enumerate(("M", "S", "S-OS"), 2):
-            base_id, run_no, returned_id = self.persist(None, category, system_id, base_id)
+            base_id, run_no, returned_id = self.persist(None, category, system_id, None)
             self.assertEqual((run_no, returned_id), (expected_no, system_id))
         with self.Session() as db:
             system = db.get(System, system_id)
@@ -102,9 +102,9 @@ class ExplicitIdentityPersistenceTest(unittest.TestCase):
             latest = get_review_run_detail(db, base_id)
             self.assertEqual((latest["run"]["domain"], latest["run"]["review_domain"], latest["run"]["system_type"]), ("S", "S-OS", "OS纳管"))
             self.assertFalse(latest["run"]["domain_changed"])
-            self.assertTrue(latest["run"]["review_domain_changed"])
+            self.assertFalse(latest["run"]["review_domain_changed"])
             self.assertEqual(len(list_systems(db, domain="S")["items"]), 1)
-            self.assertEqual(len(list_systems(db, review_domain="S")["items"]), 0)
+            self.assertEqual(len(list_systems(db, review_domain="S")["items"]), 1)
             for invalid in ("", "invalid"):
                 with self.assertRaises(ValueError):
                     list_systems(db, review_domain=invalid)

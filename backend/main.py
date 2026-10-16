@@ -50,6 +50,8 @@ from services.review_store import (
     get_review_run_detail,
     get_review_run_raw,
     get_system_runs,
+    get_system_review_summary,
+    list_system_review_items,
     list_systems,
     update_system_alias,
 )
@@ -60,7 +62,7 @@ from services.source_evidence import (
     office_converter_available,
 )
 from services.system_service import SystemAliasValidationError
-from services.domain_catalog import category_fields, stored_review_domain
+from services.domain_catalog import ReviewDomainError, category_fields, stored_review_domain
 from services.review_task_manager import ReviewTaskManager
 from services.milestone_summary_manager import MilestoneSummaryManager
 from services.workbook_summary_manager import WorkbookSummaryManager
@@ -272,21 +274,23 @@ def update_system_display_alias(system_id: int, payload: dict):
 
 
 @app.post("/api/systems/{system_id}/force-pass")
-async def force_pass_system_review(system_id: int, request: Request):
-    return await run_heavy(_force_pass_system_response, system_id)
+async def force_pass_system_review(system_id: int, request: Request, review_domain: str | None = Query(default=None)):
+    return await run_heavy(_force_pass_system_response, system_id, review_domain)
 
 
-def _force_pass_system_response(system_id: int):
-    return JSONResponse(_force_pass_system_review(system_id), headers={"Cache-Control": "no-store"})
+def _force_pass_system_response(system_id: int, review_domain: str | None = None):
+    return JSONResponse(_force_pass_system_review(system_id, review_domain), headers={"Cache-Control": "no-store"})
 
 
-def _force_pass_system_review(system_id: int):
+def _force_pass_system_review(system_id: int, review_domain: str | None = None):
     """Mark the latest failed review as passed and notify enabled contacts."""
     try:
         with SessionLocal() as db:
-            result = force_pass_system(db, system_id)
+            result = force_pass_system(db, system_id, review_domain)
     except ForcePassError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
+    except ReviewDomainError:
+        raise
     except Exception as e:
         logger.exception("人工确认通过失败: system_id=%s", system_id)
         raise HTTPException(status_code=500, detail=f"人工确认通过失败: {str(e)}")
@@ -326,14 +330,53 @@ def update_system_contacts(system_id: int, payload: dict):
     return {"items": items}
 
 
+@app.exception_handler(ReviewDomainError)
+async def invalid_review_domain(_request: Request, exc: ReviewDomainError):
+    return JSONResponse(status_code=400, content={"detail": {"code": "REVIEW_DOMAIN_INVALID", "message": str(exc)}})
+
+
 @app.get("/api/systems/{system_id}/runs")
-def get_system_run_history(system_id: int):
+def get_system_run_history(system_id: int, review_domain: str | None = Query(default=None)):
     """获取某个系统的审核/复审历史。"""
-    with SessionLocal() as db:
-        result = get_system_runs(db, system_id)
+    try:
+        with SessionLocal() as db:
+            result = get_system_runs(db, system_id, review_domain)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if result is None:
         raise HTTPException(status_code=404, detail="系统不存在")
     return result
+
+
+@app.get("/api/systems/{system_id}/review-summary")
+async def get_system_review_summary_endpoint(
+    system_id: int,
+    review_domain: str | None = Query(default="all"),
+):
+    def load_summary():
+        with SessionLocal() as db:
+            result = get_system_review_summary(db, system_id, review_domain)
+        if result is None:
+            raise HTTPException(status_code=404, detail="系统不存在")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    return await run_heavy(load_summary)
+
+
+@app.get("/api/systems/{system_id}/review-items")
+async def get_system_review_items(
+    system_id: int,
+    review_domain: str | None = Query(default="all"),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=200),
+    status: str | None = Query(default=None, pattern="^(passed|warning|failed)$"),
+):
+    def load_items():
+        with SessionLocal() as db:
+            result = list_system_review_items(db, system_id, review_domain, offset=offset, limit=limit, status=status)
+        if result is None:
+            raise HTTPException(status_code=404, detail="系统不存在")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    return await run_heavy(load_items, wait_timeout=1)
 
 
 @app.get("/api/review-runs/{run_id}")
@@ -363,15 +406,16 @@ async def get_milestone_timeline(
     processing_status: str | None = Query(None, pattern="^(queued|running|succeeded|failed)$"),
     status: str | None = Query(None, pattern="^(passed|failed)$"),
     summary_status: str | None = Query(None, pattern="^(pending|generating|ready|failed)$"),
+    review_domain: str | None = None,
 ):
-    return await run_heavy(_milestone_response, None, limit, offset, processing_status, status, summary_status, wait_timeout=1)
+    return await run_heavy(_milestone_response, None, limit, offset, processing_status, status, summary_status, review_domain, wait_timeout=1)
 
 
-def _milestone_response(system_id, limit, offset, processing_status, status, summary_status):
+def _milestone_response(system_id, limit, offset, processing_status, status, summary_status, review_domain=None):
     with SessionLocal() as db:
         result = list_milestones(db, system_id=system_id, limit=limit, offset=offset,
                                  processing_status=processing_status, review_status=status,
-                                 summary_status=summary_status)
+                                 summary_status=summary_status, review_domain=review_domain)
     if result is None:
         raise HTTPException(status_code=404, detail="系统不存在")
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
@@ -385,8 +429,9 @@ async def get_system_milestone_timeline(
     processing_status: str | None = Query(None, pattern="^(queued|running|succeeded|failed)$"),
     status: str | None = Query(None, pattern="^(passed|failed)$"),
     summary_status: str | None = Query(None, pattern="^(pending|generating|ready|failed)$"),
+    review_domain: str | None = None,
 ):
-    return await run_heavy(_milestone_response, system_id, limit, offset, processing_status, status, summary_status, wait_timeout=1)
+    return await run_heavy(_milestone_response, system_id, limit, offset, processing_status, status, summary_status, review_domain, wait_timeout=1)
 
 
 @app.post("/api/review-runs/{run_id}/milestone-summary/retry", status_code=202)

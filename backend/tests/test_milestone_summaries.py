@@ -320,6 +320,7 @@ class MilestoneSummaryTest(unittest.TestCase):
                     processing_status=None,
                     status="failed",
                     summary_status="pending",
+                    review_domain=None,
                 )
             )
         result = json.loads(result.body)

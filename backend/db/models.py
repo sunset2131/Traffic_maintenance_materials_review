@@ -28,6 +28,9 @@ class System(Base):
     normalized_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     domain: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     review_domain: Mapped[str | None] = mapped_column(String(8), nullable=True, index=True)
+    review_domains_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    latest_runs_by_domain_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    review_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     latest_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latest_status: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     latest_score: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -65,11 +68,16 @@ def _normalize_alias(target, value, _oldvalue, _initiator):
 
 class ReviewRun(Base):
     __tablename__ = "review_runs"
-    __table_args__ = (Index("ix_review_runs_system_created_id", "system_id", "created_at", "id"),)
+    __table_args__ = (
+        Index("ix_review_runs_system_created_id", "system_id", "created_at", "id"),
+        Index("ix_review_runs_system_domain_created", "system_id", "review_domain", "created_at", "id"),
+        Index("ix_review_runs_system_domain_run", "system_id", "review_domain", "run_no", "id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     system_id: Mapped[int] = mapped_column(ForeignKey("systems.id"), nullable=False, index=True)
     run_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    domain_run_no: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     review_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     source_file_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
     source_file_size: Mapped[int | None] = mapped_column(Integer, nullable=True)

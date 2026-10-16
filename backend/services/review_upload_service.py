@@ -23,6 +23,7 @@ from services.upload_expiry import expire_uploads
 from services.domain_catalog import ReviewDomainError, business_domain, normalize_review_domain, stored_review_domain
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
 from services.system_service import normalize_system_name
+from services.review_domain_state import run_domain_condition
 
 logger = logging.getLogger(__name__)
 ACTIVE_UPLOAD_STATUSES = {"created", "uploading", "validating"}
@@ -76,25 +77,49 @@ def create_upload(
             system_name = validate_system_name(system_name)
     except SystemIdentityError as exc:
         raise ReviewUploadError(exc.status_code, exc.code, str(exc), exc.context) from exc
-    if selected_review is not None and task_type == "existing_full" and base_run_id is None:
-        raise ReviewUploadError(400, "REVIEW_BASE_RUN_REQUIRED", "已有系统完整审核需提供当前最新轮次编号。")
-    if task_type == "recheck" and selected_review is not None:
-        with_domain = db.get(System, system_id)
-        if with_domain is not None and selected_review != (with_domain.review_domain or normalize_review_domain(with_domain.domain)):
-            raise ReviewUploadError(409, "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL", "切换审核类别需上传完整材料并执行重新完整审核。")
     expire_uploads(db)
     db.execute(text("BEGIN IMMEDIATE"))
     try:
-        _validate_upload_identity(db, task_type, system_id, base_run_id)
+        _validate_upload_identity(db, task_type, system_id, base_run_id, review_domain=selected_review)
         if system_name is not None:
             ensure_new_name(db, system_name)
         system = db.get(System, system_id) if system_id is not None else None
         if task_type == "existing_full" and base_run_id is not None:
-            if system is None or system.latest_run_id != base_run_id:
-                raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "系统最新轮次已变化，请刷新后重新提交。", {"base_run_id": base_run_id, "latest_run_id": system.latest_run_id if system else None})
+            base_run = db.get(ReviewRun, base_run_id)
+            base_category = stored_review_domain(base_run.review_domain, base_run.domain) if base_run else None
+            if system is None or base_run is None or base_run.system_id != system.id:
+                raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "审核基准轮次不存在或不属于该系统。", {"base_run_id": base_run_id})
+            if selected_review is not None and base_category != selected_review:
+                raise ReviewUploadError(409, "REVIEW_BASE_RUN_DOMAIN_MISMATCH", "审核基准轮次不属于本次选择的材料域。", {"base_run_id": base_run_id, "review_domain": selected_review})
+            if selected_review is None and system.latest_run_id != base_run_id:
+                raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "系统最新轮次已变化，请刷新后重新提交。", {"base_run_id": base_run_id, "latest_run_id": system.latest_run_id})
+            latest_domain_run = db.execute(
+                select(ReviewRun.id)
+                .where(ReviewRun.system_id == system.id, run_domain_condition(base_category))
+                .order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if latest_domain_run != base_run_id:
+                raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "该材料域已有更新轮次，请刷新后重新提交。", {"base_run_id": base_run_id, "latest_run_id": latest_domain_run})
         if task_type == "existing_full" and base_run_id is None and system is not None:
-            base_run_id = system.latest_run_id
-        previous_review = (system.review_domain or normalize_review_domain(system.domain)) if system is not None else None
+            if selected_review is None:
+                base_run_id = system.latest_run_id
+            else:
+                base_run_id = db.execute(
+                    select(ReviewRun.id)
+                    .where(ReviewRun.system_id == system.id, run_domain_condition(selected_review))
+                    .order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+                if base_run_id is not None:
+                    raise ReviewUploadError(400, "REVIEW_BASE_RUN_REQUIRED", "更新已有材料域必须提供该域最新轮次 base_run_id。")
+        previous_review = None
+        if system is not None and base_run_id is not None:
+            base_run = db.get(ReviewRun, base_run_id)
+            if base_run is not None:
+                previous_review = stored_review_domain(base_run.review_domain, base_run.domain)
+        if selected_review and previous_review != selected_review:
+            previous_review = None
         previous_domain = business_domain(previous_review) if previous_review else None
         if selected_review is None and task_type != "new_full":
             selected_review = previous_review
@@ -376,28 +401,41 @@ def _validate_upload_identity(
     base_run_id: int | None,
     *,
     exclude_upload_id: str | None = None,
+    review_domain: str | None = None,
 ) -> None:
     _validate_task_identity(task_type, system_id, base_run_id)
     _ensure_system_exists(db, task_type, system_id)
+    upload = db.get(ReviewUpload, exclude_upload_id) if exclude_upload_id else None
+    selected = upload.requested_review_domain if upload else review_domain
     if task_type == "recheck":
         base_run = db.get(ReviewRun, base_run_id)
         system = db.get(System, system_id)
-        if base_run is None or base_run.system_id != system_id or system is None or system.latest_run_id != base_run_id:
+        category = selected or (stored_review_domain(base_run.review_domain, base_run.domain) if base_run else None)
+        if base_run and selected and stored_review_domain(base_run.review_domain, base_run.domain) != selected:
+            raise ReviewUploadError(409, "REVIEW_BASE_RUN_DOMAIN_MISMATCH", "复审基准不属于所选材料域；新增域材料请提交完整审核。")
+        latest_id = db.scalar(select(ReviewRun.id).where(ReviewRun.system_id == system_id, run_domain_condition(category)).order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc()).limit(1)) if category else None
+        if base_run is None or base_run.system_id != system_id or system is None or latest_id != base_run_id:
             raise ReviewUploadError(
                 409,
                 "REVIEW_RECHECK_BASIS_STALE",
-                "复审基准已不是该系统最新审核记录，请刷新后重新提交。",
+                "复审基准已不是该材料域最新审核记录，请刷新后重新提交。",
                 {"base_run_id": base_run_id, "system_id": system_id},
             )
     elif task_type == "existing_full" and base_run_id is not None:
         system = db.get(System, system_id)
-        if system is None or system.latest_run_id != base_run_id:
-            raise ReviewUploadError(
-                409,
-                "REVIEW_BASE_RUN_STALE",
-                "系统最新轮次已变化，请刷新后重新提交。",
-                {"base_run_id": base_run_id, "latest_run_id": system.latest_run_id if system else None},
-            )
+        base_run = db.get(ReviewRun, base_run_id)
+        if system is None or base_run is None or base_run.system_id != system_id:
+            raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "审核基准轮次不存在或不属于该系统。", {"base_run_id": base_run_id})
+        if selected and stored_review_domain(base_run.review_domain, base_run.domain) != selected:
+            raise ReviewUploadError(409, "REVIEW_BASE_RUN_DOMAIN_MISMATCH", "审核基准轮次不属于本次选择的材料域。", {"base_run_id": base_run_id, "review_domain": selected})
+        category = selected or stored_review_domain(base_run.review_domain, base_run.domain)
+        latest_id = db.scalar(select(ReviewRun.id).where(ReviewRun.system_id == system_id, run_domain_condition(category)).order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc()).limit(1))
+        if latest_id != base_run_id:
+            raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "该材料域已有更新轮次，请刷新后重新提交。", {"base_run_id": base_run_id, "latest_run_id": latest_id})
+    elif task_type == "existing_full" and upload is not None and selected:
+        latest_id = db.scalar(select(ReviewRun.id).where(ReviewRun.system_id == system_id, run_domain_condition(selected)).limit(1))
+        if latest_id is not None:
+            raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "该材料域已存在审核轮次，请刷新后重新提交。")
     _ensure_no_system_activity(db, system_id, exclude_upload_id=exclude_upload_id)
     queued = db.scalar(select(func.count(ReviewTask.id)).where(ReviewTask.status == "queued")) or 0
     if int(queued) >= REVIEW_MAX_QUEUED_TASKS:

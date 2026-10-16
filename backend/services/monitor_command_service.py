@@ -100,8 +100,11 @@ def generate_monitor_commands(extractions: dict) -> dict:
                 context = {"workbook": kind, "source_run_id": workbook.get("source_run_id"),
                            "extraction_status": workbook["status"], "sheet": sheet.get("name"),
                            "sheet_index": sheet_index, "row_number": row.get("row_number")}
+                context["review_domain"] = row.get("source_review_domain") or extractions.get("review_domain")
+                context["source_run_id"] = row.get("source_run_id") or workbook.get("source_run_id")
+                context["extraction_status"] = row.get("source_extraction_status") or workbook["status"]
                 handler(categories, context, sheet, values)
-    return {key: extractions[key] for key in ("system_id", "review_run_id", "run_no", "domain", "review_domain", "system_type") if key in extractions} | {
+    return {key: extractions[key] for key in ("system_id", "review_run_id", "run_no", "domain", "review_domain", "system_type", "review_domains", "business_domains", "system_types", "source_runs") if key in extractions} | {
         "generator_version": GENERATOR_VERSION, "workbook_states": states,
         "categories": list(categories.values()),
     }
@@ -268,7 +271,7 @@ def _add(categories, category, context, label, check, target, fields, missing,
     warnings = list(warnings or [])
     if context["extraction_status"] == "stale":
         warnings.append({"code": "STALE_SOURCE", "message": "新材料解析不可用，本项来自保留的历史快照。"})
-    item_id = ":".join(str(part) for part in (category, context["workbook"], context["sheet_index"],
+    item_id = ":".join(str(part) for part in (context.get("review_domain"), context.get("source_run_id"), category, context["workbook"], context["sheet_index"],
                                              context["row_number"], check, *(field.column for field in fields)))
     output = _output(check)
     status_check = output["type"] == "status"
@@ -282,6 +285,7 @@ def _add(categories, category, context, label, check, target, fields, missing,
         impact = BUSINESS_IMPACTS[check]
     categories[category]["items"].append({
         "item_id": item_id, "title": label + " " + CHECK_NAMES[check], "check_type": check,
+        "review_domain": context.get("review_domain"),
         "ip_list": [ip] if ip else [], "monitor_service_name": label + " " + CHECK_NAMES[check],
         "alarm_level": 5 if status_check else 4, "check_interval_seconds": 120 if status_check else 300,
         "expected_business_impact": impact,

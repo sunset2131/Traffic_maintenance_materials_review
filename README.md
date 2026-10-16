@@ -239,9 +239,9 @@ SMTP_USE_SSL=true
 
 上传前填写名称并选择 B/M/S/S-OS；`GET /api/systems/name-conflicts?system_name=...` 返回同名候选，展示修改后的名称。选择已有系统则作为该 `system_id` 的新一轮完整审核；要新建必须修改名称到无冲突。名称不再被 ZIP 目录识别名覆盖，后端也会复核名称占用以防并发重复创建。
 
-调用 `POST /api/review-uploads`，新系统提交 `task_type=new_full`、`system_name`、`domain`（审核类别）、文件名/大小及 `contacts`；已有系统提交 `existing_full`、`system_id`、`domain` 和最新 `base_run_id`；复审提交 `recheck`、`system_id` 和最新 `base_run_id`。类别切换必须完整审核，报告保存后更新类别，名称、ID、负责人和历史保留。收到 `201` 后 PUT 原始 ZIP 到 `/api/review-uploads/{id}/content`，`Content-Type: application/zip`；收到入队 `202` 再轮询 `/api/review-tasks/{task_id}`。上传 100% 不代表校验/审核完成；域结构校验在后台解压后、解析与 AI 前执行。不支持断点续传。
+调用 `POST /api/review-uploads`，新系统提交 `task_type=new_full`、`system_name`、`domain`、文件名/大小及 `contacts`；已有系统使用 `existing_full`、`system_id`、`domain`，新增域不传基准，更新已有域传该域最新 `base_run_id`；复审使用 `recheck` 与该域基准。系统可并存 B/M/S/S-OS，名称、ID、负责人及其他域材料不变。收到 `201` 后 PUT 原始 ZIP 到 `/api/review-uploads/{id}/content`；收到入队 `202` 再轮询任务。上传 100% 不代表审核完成；域结构在解析/AI 前校验，不支持断点续传。
 
-响应 `domain` 为业务域 B/M/S，`review_domain` 为 B/M/S/S-OS，`system_type` 为应用系统或 OS纳管。历史按当轮类别返回，提取继承/比较按连续类别区间隔离。S→S-OS 时 `domain_changed=false`、`review_domain_changed=true`，上传回显和类别切换须使用后者。旧输入 BM/OS 兼容映射 B/S-OS；历史库启动自动补列迁移，保留报告、轮次和稳定 `system_key`。升级前停服备份数据库，前后端同步覆盖，无新增依赖。
+响应 `domain` 为业务域，`review_domain` 为材料域，`system_type` 为类型；系统使用 `review_domains/business_domains/system_types/latest_runs_by_domain` 表示多域，`overall_*` 表示整体状态和成绩。增加域内轮次 `domain_run_no`，原 `run_no` 全局递增。提取继承/比较按域隔离，`review_domain=all` 合并每域最新台账、监控和分段进度。旧输入 BM/OS 映射 B/S-OS。启动补列与索引、回填域集合及摘要，保留历史报告和已分配域内编号，无新增依赖。升级前停服备份生产库，不覆盖为开发库。前后端均已接入多域材料操作，调用方式见 [多域材料接口指南](docs/multi-domain-api-guide.md)。
 
 取消时先发送 `DELETE /api/review-uploads/{upload_id}`，服务器确认 `cancelled` 后再中止上传控制器。可取消 `created`、`uploading`、`validating`，以及错误码为 `UPLOAD_CLIENT_DISCONNECTED` 的 `failed` 会话；重复取消幂等。创建会话的 POST 尚未返回时，记录取消意图，等待会话 ID 后直接 DELETE，不开始 PUT。已入队返回 `409`，应 GET 上传会话，再用 `review_task_id` GET 审核任务并恢复轮询，不能显示为取消成功。任务已保存后审核管理器不可用或唤醒失败，PUT 仍返回 `202` 和 `warning`，继续查询任务，不要求重新上传。
 

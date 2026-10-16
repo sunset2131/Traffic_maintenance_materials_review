@@ -2,9 +2,10 @@
 Database initialization helpers.
 """
 import logging
+import json
 import re
 
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, select, text
 
 from config import DATA_DIR, DATABASE_PATH
 
@@ -31,6 +32,7 @@ def init_db() -> None:
     _migrate_system_alias()
     _migrate_system_identity_names()
     _migrate_continuous_handover_email()
+    _migrate_system_review_summaries()
     # create_all skips every index when a prior interrupted migration already
     # created the table. Create declared indexes independently for recovery.
     for table in Base.metadata.sorted_tables:
@@ -67,6 +69,16 @@ def _migrate_review_domains() -> None:
             columns = {column["name"] for column in inspect(connection).get_columns(table)}
             if "review_domain" not in columns:
                 connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "review_domain" VARCHAR(8)')
+        run_columns = {column["name"] for column in inspect(connection).get_columns("review_runs")}
+        if "domain_run_no" not in run_columns:
+            connection.exec_driver_sql('ALTER TABLE "review_runs" ADD COLUMN "domain_run_no" INTEGER')
+        system_columns = {column["name"] for column in inspect(connection).get_columns("systems")}
+        if "review_domains_json" not in system_columns:
+            connection.exec_driver_sql('ALTER TABLE "systems" ADD COLUMN "review_domains_json" TEXT')
+        if "latest_runs_by_domain_json" not in system_columns:
+            connection.exec_driver_sql('ALTER TABLE "systems" ADD COLUMN "latest_runs_by_domain_json" TEXT')
+        if "review_summary_json" not in system_columns:
+            connection.exec_driver_sql('ALTER TABLE "systems" ADD COLUMN "review_summary_json" TEXT')
         for table in ("review_uploads", "review_tasks"):
             columns = {column["name"] for column in inspect(connection).get_columns(table)}
             for name in ("requested_domain", "previous_domain", "requested_review_domain", "previous_review_domain"):
@@ -96,6 +108,45 @@ def _migrate_review_domains() -> None:
                     f'UPDATE "{table}" SET requested_domain = ?, previous_domain = ?, requested_review_domain = ?, previous_review_domain = ? WHERE id = ?',
                     (*values, row_id),
                 )
+        run_schema = {column["name"] for column in inspect(connection).get_columns("review_runs")}
+        counters = {}
+        latest = {}
+        if {"id", "system_id", "run_no", "domain", "review_domain", "domain_run_no"}.issubset(run_schema):
+            rows = connection.exec_driver_sql(
+                "SELECT id, system_id, run_no, domain, review_domain, domain_run_no FROM review_runs ORDER BY system_id, run_no, id"
+            ).all()
+            for run_id, system_id, run_no, domain, review_domain, domain_run_no in rows:
+                category = canonical_review_domain(review_domain or domain)
+                key = (system_id, category)
+                next_no = counters.get(key, 0) + 1
+                counters[key] = max(next_no, domain_run_no or 0)
+                latest.setdefault(system_id, {})[category] = run_id
+                if domain_run_no is None:
+                    connection.exec_driver_sql(
+                        "UPDATE review_runs SET domain_run_no = ? WHERE id = ?",
+                        (next_no, run_id),
+                    )
+        systems = connection.exec_driver_sql("SELECT id, review_domains_json, latest_runs_by_domain_json FROM systems").all()
+        for system_id, domains_json, runs_json in systems:
+            values = latest.get(system_id, {})
+            domains = sorted(values)
+            encoded_domains = json.dumps(domains, ensure_ascii=False, separators=(",", ":"))
+            encoded_runs = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+            if domains_json != encoded_domains or runs_json != encoded_runs:
+                connection.exec_driver_sql(
+                    "UPDATE systems SET review_domains_json = ?, latest_runs_by_domain_json = ? WHERE id = ?",
+                    (encoded_domains, encoded_runs, system_id),
+                )
+
+
+def _migrate_system_review_summaries() -> None:
+    from sqlalchemy.orm import Session
+    from services.review_store import _refresh_system_domain_state
+    from .models import System
+    with Session(engine) as db:
+        for system in db.scalars(select(System).where(System.review_summary_json.is_(None))):
+            _refresh_system_domain_state(db, system)
+        db.commit()
 
 
 def _migrate_upload_names() -> None:

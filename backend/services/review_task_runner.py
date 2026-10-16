@@ -35,6 +35,7 @@ from services.workbook_extraction_service import TEMPLATES, extract_workbooks, p
 from services.system_identity import SystemIdentityError, ensure_new_name
 from services.review_observability import progress
 from services.domain_catalog import business_domain, category_fields, normalize_review_domain, rule_family, stored_review_domain
+from services.review_domain_state import run_domain_condition
 
 
 logger = logging.getLogger(__name__)
@@ -115,7 +116,7 @@ def _load_task_input(
         if not isinstance(payload, dict):
             raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务参数格式不正确。")
         if task.requested_review_domain is None and task.requested_domain:
-            task.requested_review_domain = normalize_review_domain(task.requested_domain)
+            task.requested_review_domain = stored_review_domain(None, task.requested_domain)
             task.requested_domain = business_domain(task.requested_review_domain)
             db.commit()
         if task.requested_review_domain is None and task.system_id is not None:
@@ -157,9 +158,16 @@ def _calculate(
     with session_factory() as db:
         if task.task_type != "new_full" and task.base_run_id is not None:
             system = db.get(System, task.system_id)
-            if system is None or system.latest_run_id != task.base_run_id:
+            base_run = db.get(ReviewRun, task.base_run_id)
+            selected = task.requested_review_domain or task.requested_domain
+            if system is None or base_run is None or base_run.system_id != task.system_id:
                 code = "RECHECK_BASE_RUN_STALE" if task.task_type == "recheck" else "REVIEW_BASE_RUN_STALE"
-                raise ReviewTaskRunError(code, "系统最新轮次已发生变化，请刷新后重新提交。")
+                raise ReviewTaskRunError(code, "审核基准轮次不存在或不属于该系统。")
+            if selected and stored_review_domain(base_run.review_domain, base_run.domain) != stored_review_domain(selected, None):
+                raise ReviewTaskRunError("REVIEW_BASE_RUN_DOMAIN_MISMATCH", "审核基准轮次不属于本次选择的材料域。")
+            if _system_baseline(db, system, selected)[1] != task.base_run_id:
+                code = "RECHECK_BASE_RUN_STALE" if task.task_type == "recheck" else "REVIEW_BASE_RUN_STALE"
+                raise ReviewTaskRunError(code, "该材料域已有更新轮次，请刷新后重新提交。")
         if task.task_type == "new_full" and task.requested_system_name:
             try:
                 ensure_new_name(db, task.requested_system_name, exclude_task_id=task.id)
@@ -180,7 +188,12 @@ def _calculate(
             return {"report": report, "extractions": _extract_workbooks(zip_bytes, category)}
 
         with session_factory() as db:
-            basis = get_recheck_basis(db, task.system_id, task.base_run_id)
+            basis = get_recheck_basis(
+                db,
+                task.system_id,
+                task.base_run_id,
+                task.requested_review_domain or task.requested_domain,
+            )
         if not basis["needs_recheck"]:
             raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已无需复审，请重新确认。")
         pipeline_kwargs = {"target_item_names": basis["failed_item_names"]}
@@ -251,8 +264,17 @@ def _persist_result(
                     raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "负责人保存失败。")
                 _stage_extractions(db, run, result.get("extractions"), prepared=extractions)
             elif task_input.task_type == "existing_full":
-                if task_input.base_run_id is not None and (system := db.get(System, task_input.system_id)) is not None and system.latest_run_id != task_input.base_run_id:
-                    raise ReviewTaskRunError("REVIEW_BASE_RUN_STALE", "系统最新轮次已发生变化，请刷新后重新提交。")
+                if task_input.base_run_id is not None and (system := db.get(System, task_input.system_id)) is not None:
+                    base_run = db.get(ReviewRun, task_input.base_run_id)
+                    selected = task_input.requested_review_domain or task_input.requested_domain
+                    latest = db.execute(
+                        select(ReviewRun.id).where(
+                            ReviewRun.system_id == task_input.system_id,
+                            run_domain_condition(selected),
+                        ).order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc()).limit(1)
+                    ).scalar_one_or_none() if selected else system.latest_run_id
+                    if base_run is None or base_run.system_id != system.id or latest != task_input.base_run_id:
+                        raise ReviewTaskRunError("REVIEW_BASE_RUN_STALE", "该材料域已有更新轮次，请刷新后重新提交。")
                 staged = stage_full_review_for_system(
                     db,
                     task_input.system_id,
@@ -267,8 +289,9 @@ def _persist_result(
                 _stage_extractions(db, run, result.get("extractions"), prepared=extractions)
             elif task_input.task_type == "recheck":
                 system = db.get(System, task_input.system_id)
-                if system is None or system.latest_run_id != task_input.base_run_id:
-                    raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已发生变化，请重新提交。")
+                selected = task_input.requested_review_domain or task_input.requested_domain
+                if system is None or _system_baseline(db, system, selected)[1] != task_input.base_run_id:
+                    raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "该材料域复审基准已发生变化，请重新提交。")
                 run = stage_recheck_review(
                     db=db,
                     system=system,
@@ -320,19 +343,28 @@ def _find_target_system(db, task_input, prepared):
     return db.get(System, task_input.system_id)
 
 
-def _system_baseline(db, system):
+def _system_baseline(db, system, review_domain=None):
     if system is None:
-        return None, None, 0
+        return None, None, 0, 0
+    domain = stored_review_domain(review_domain, None) if review_domain else None
+    latest_query = select(ReviewRun.id).where(ReviewRun.system_id == system.id)
+    domain_query = select(func.max(ReviewRun.domain_run_no)).where(ReviewRun.system_id == system.id)
+    if domain:
+        latest_query = latest_query.where(run_domain_condition(domain))
+        domain_query = domain_query.where(run_domain_condition(domain))
+    latest_id = db.execute(latest_query.order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc()).limit(1)).scalar_one_or_none()
     run_no = db.scalar(select(func.max(ReviewRun.run_no)).where(ReviewRun.system_id == system.id))
-    return system.id, system.latest_run_id, int(run_no or 0)
+    domain_run_no = db.scalar(domain_query)
+    return system.id, latest_id, int(run_no or 0), int(domain_run_no or 0)
 
 
 def _validate_baseline(db, task_input, prepared, baseline):
     system = _find_target_system(db, task_input, prepared)
-    if task_input.task_type in {"recheck", "existing_full"} and task_input.base_run_id is not None and (system is None or system.latest_run_id != task_input.base_run_id):
+    selected = task_input.requested_review_domain or task_input.requested_domain or prepared.report.get("review_domain")
+    if task_input.task_type in {"recheck", "existing_full"} and task_input.base_run_id is not None and _system_baseline(db, system, selected)[1] != task_input.base_run_id:
         code = "RECHECK_BASE_RUN_STALE" if task_input.task_type == "recheck" else "REVIEW_BASE_RUN_STALE"
         raise ReviewTaskRunError(code, "系统最新轮次已发生变化，请刷新后重新提交。")
-    if _system_baseline(db, system) != baseline:
+    if _system_baseline(db, system, selected) != baseline:
         code = "RECHECK_BASE_RUN_STALE" if task_input.task_type == "recheck" else "REVIEW_PERSIST_FAILED"
         raise ReviewTaskRunError(code, "审核保存基准已发生变化，请重新提交。")
 
@@ -344,7 +376,7 @@ def _prepare_result(session_factory, task_input, result):
             system = db.get(System, task_input.system_id)
             if system is None:
                 raise ReviewTaskRunError("REVIEW_SYSTEM_NOT_FOUND", "目标系统不存在。")
-            identity = {"system_name": system.system_name, **category_fields(stored_review_domain(system.review_domain, system.domain))}
+            identity = {"system_name": system.system_name, **category_fields(task_input.requested_review_domain or task_input.requested_domain or stored_review_domain(system.review_domain, system.domain))}
         raw_report = _report_for_storage({**result["raw_report"], **identity})
         current_names = {str(item.get("item_name") or "") for item in raw_report.get("check_results") or [] if isinstance(item, dict)}
         prepared = prepare_review_report({**result["merged_report"], **identity}, current_names)
@@ -371,14 +403,17 @@ def _prepare_result(session_factory, task_input, result):
 
     with session_factory() as db:
         system = _find_target_system(db, task_input, prepared)
-        baseline = _system_baseline(db, system)
-        if task_input.task_type in {"recheck", "existing_full"} and task_input.base_run_id is not None and (system is None or system.latest_run_id != task_input.base_run_id):
+        selected = task_input.requested_review_domain or task_input.requested_domain or prepared.report.get("review_domain")
+        baseline = _system_baseline(db, system, selected)
+        if task_input.task_type == "existing_full" and task_input.base_run_id is None and baseline[1] is not None:
+            raise ReviewTaskRunError("REVIEW_BASE_RUN_STALE", "该材料域已存在审核轮次，请刷新后提供基准轮次。")
+        if task_input.task_type in {"recheck", "existing_full"} and task_input.base_run_id is not None and _system_baseline(db, system, selected)[1] != task_input.base_run_id:
             code = "RECHECK_BASE_RUN_STALE" if task_input.task_type == "recheck" else "REVIEW_BASE_RUN_STALE"
             raise ReviewTaskRunError(code, "系统最新轮次已发生变化，请刷新后重新提交。")
         selected_review = task_input.requested_review_domain or task_input.requested_domain or prepared.report.get("review_domain") or (stored_review_domain(system.review_domain, system.domain) if system else prepared.report.get("domain") or "未知")
         selected_domain = business_domain(selected_review)
         run = ReviewRun(
-            system_id=baseline[0], run_no=baseline[2] + 1,
+            system_id=baseline[0], run_no=baseline[2] + 1, domain_run_no=baseline[3] + 1,
             domain=str(selected_domain),
             review_domain=str(selected_review),
         )

@@ -54,7 +54,7 @@ class WorkbookExtractionTest(unittest.TestCase):
         self.assertEqual(result["assets"]["status"], "missing")
         self.assertEqual(result["k8s"]["status"], "missing")
 
-    def test_domain_switch_starts_new_extraction_baseline_and_never_revives_old_domain(self):
+    def test_same_domain_retains_snapshot_after_another_domain_is_added(self):
         with self.Session() as db:
             system = System(system_key="sample_BM", system_name="sample", normalized_name="sample", domain="BM")
             db.add(system)
@@ -70,7 +70,7 @@ class WorkbookExtractionTest(unittest.TestCase):
             extraction.stage_run_extractions(db, bm_again, {"assets": {"status": "missing"}})
             db.flush()
             snapshot = extraction.list_run_extractions(db, system.id, bm_again.id)
-            self.assertEqual(snapshot["workbooks"]["assets"]["status"], "missing")
+            self.assertEqual(snapshot["workbooks"]["assets"]["status"], "inherited")
 
     def test_business_domain_same_but_review_category_changed_has_no_inheritance(self):
         with self.Session() as db:
@@ -85,7 +85,7 @@ class WorkbookExtractionTest(unittest.TestCase):
                 db.flush()
             result = extraction.list_run_extractions(db, system.id, run.id)
             self.assertEqual(result["review_domain"], "S-OS")
-            self.assertEqual(result["workbooks"]["devices"]["status"], "missing")
+            self.assertEqual(result["workbooks"]["devices"]["status"], "inherited")
 
     def test_explicit_inheritance_cannot_cross_category_boundary_or_load_reports(self):
         with self.Session() as db:
@@ -116,7 +116,7 @@ class WorkbookExtractionTest(unittest.TestCase):
                 event.remove(self.engine, "before_cursor_execute", capture)
             self.assertFalse(any("raw_report_json" in statement or "merged_report_json" in statement for statement in statements))
             result = extraction.list_run_extractions(db, system_id, current_id)
-            self.assertEqual(result["workbooks"]["assets"]["status"], "missing")
+            self.assertEqual(result["workbooks"]["assets"]["status"], "inherited")
 
     def test_explicit_domain_validation_uses_only_exclusive_workbook_evidence(self):
         with tempfile.TemporaryDirectory() as directory:

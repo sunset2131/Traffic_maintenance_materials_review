@@ -1,8 +1,10 @@
 """Explicit system naming and upload-name reservations."""
+import json
+
 from sqlalchemy import or_, select
 
 from db.models import ReviewRun, ReviewTask, ReviewUpload, System
-from services.domain_catalog import category_fields, stored_review_domain
+from services.domain_catalog import category_fields, stored_review_domain, system_domain_fields
 from services.system_service import normalize_system_name
 from services.upload_expiry import expired_upload_filter
 
@@ -41,6 +43,8 @@ def name_conflicts(db, name):
         "system_alias": system.system_alias,
         "display_name": system.system_alias or system.system_name,
         **category_fields(stored_review_domain(system.review_domain, system.domain)),
+        **system_domain_fields(json.loads(system.review_domains_json or "[]") or [stored_review_domain(system.review_domain, system.domain)]),
+        "latest_runs_by_domain": json.loads(system.latest_runs_by_domain_json or "{}"),
         "latest_run_id": system.latest_run_id,
         "latest_run_no": latest_runs.get(system.latest_run_id),
     } for system in matches]

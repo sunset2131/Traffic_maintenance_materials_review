@@ -13,6 +13,7 @@ from db.models import ReviewRun, ReviewTask, ReviewUpload, System
 from services.domain_catalog import ReviewDomainError, business_domain, category_fields, normalize_review_domain, stored_review_domain
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
 from services.system_service import normalize_system_name
+from services.review_domain_state import run_domain_condition
 
 
 TASK_TYPES = {"new_full", "existing_full", "recheck"}
@@ -89,27 +90,58 @@ def create_review_task(
             raise ReviewTaskError(400, "REVIEW_DOMAIN_INVALID", str(exc)) from exc
         requested_domain = business_domain(selected_review) if selected_review else None
         domain_was_explicit = selected_review is not None
-        if task_type == "existing_full" and selected_review is None:
+        if task_type in {"existing_full", "recheck"} and selected_review is None:
             system = db.get(System, system_id)
-            selected_review = stored_review_domain(system.review_domain, system.domain) if system else None
-        if domain_was_explicit:
-            if task_type == "existing_full" and base_run_id is None:
-                raise ReviewTaskError(400, "REVIEW_BASE_RUN_REQUIRED", "已有系统完整审核需提供当前最新轮次编号。")
+            base = db.get(ReviewRun, base_run_id) if base_run_id else None
+            selected_review = stored_review_domain(base.review_domain, base.domain) if base and base.system_id == system_id else stored_review_domain(system.review_domain, system.domain) if system else None
         if task_type == "existing_full" and base_run_id is not None:
             system = db.get(System, system_id)
-            if system is None or system.latest_run_id != base_run_id:
+            base_run = db.get(ReviewRun, base_run_id)
+            if system is None or base_run is None or base_run.system_id != system_id:
+                raise ReviewTaskError(409, "REVIEW_BASE_RUN_STALE", "审核基准轮次不存在或不属于该系统。")
+            base_category = stored_review_domain(base_run.review_domain, base_run.domain)
+            if selected_review is not None and base_category != selected_review:
+                raise ReviewTaskError(409, "REVIEW_BASE_RUN_DOMAIN_MISMATCH", "审核基准轮次不属于本次选择的材料域。")
+            if not domain_was_explicit and system.latest_run_id != base_run_id:
                 raise ReviewTaskError(409, "REVIEW_BASE_RUN_STALE", "系统最新轮次已变化，请刷新后重新提交。")
+            if selected_review is not None:
+                latest_domain_run = db.execute(
+                    select(ReviewRun.id)
+                    .where(ReviewRun.system_id == system_id, run_domain_condition(selected_review))
+                    .order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+                if latest_domain_run != base_run_id:
+                    raise ReviewTaskError(409, "REVIEW_BASE_RUN_STALE", "该材料域已有更新轮次，请刷新后重新提交。")
         if task_type == "recheck" and selected_review is not None:
             system = db.get(System, system_id)
-            current_review = stored_review_domain(system.review_domain, system.domain) if system else None
-            if system is not None and selected_review != current_review:
-                raise ReviewTaskError(409, "REVIEW_DOMAIN_SWITCH_REQUIRES_FULL", "切换审核类别需上传完整材料并执行重新完整审核。")
+            base_run = db.get(ReviewRun, base_run_id) if base_run_id else None
+            latest = db.execute(
+                select(ReviewRun.id)
+                .where(ReviewRun.system_id == system_id, run_domain_condition(selected_review))
+                .order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if system is None:
+                raise ReviewTaskError(404, "REVIEW_SYSTEM_NOT_FOUND", "系统不存在。")
+            if base_run is None or base_run.system_id != system_id or stored_review_domain(base_run.review_domain, base_run.domain) != selected_review or latest != base_run_id:
+                raise ReviewTaskError(409, "REVIEW_RECHECK_BASIS_STALE", "复审基准不是该材料域的最新轮次，请刷新后重试。")
         system = db.get(System, system_id) if system_id is not None else None
         if system is not None:
             if task_type == "existing_full" and base_run_id is None:
-                base_run_id = system.latest_run_id
-            previous_review_domain = previous_review_domain or system.review_domain or normalize_review_domain(system.domain)
-            previous_domain = business_domain(previous_review_domain)
+                if selected_review is None:
+                    base_run_id = system.latest_run_id
+                else:
+                    base_run_id = db.execute(
+                        select(ReviewRun.id)
+                        .where(ReviewRun.system_id == system.id, run_domain_condition(selected_review))
+                        .order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc())
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    if domain_was_explicit and base_run_id is not None:
+                        raise ReviewTaskError(400, "REVIEW_BASE_RUN_REQUIRED", "更新已有材料域必须提供该域最新轮次 base_run_id。")
+            previous_review_domain = selected_review if base_run_id is not None else None
+            previous_domain = business_domain(previous_review_domain) if previous_review_domain else None
             selected_review = selected_review or previous_review_domain
             requested_domain = business_domain(selected_review)
         _ensure_no_system_activity(db, system_id)
@@ -313,6 +345,7 @@ def review_task_to_dict(
     previous_review = task.previous_review_domain or (stored_review_domain(None, task.previous_domain) if task.previous_domain else None)
     requested_fields = category_fields(requested_review) if requested_review else {"domain": None, "system_type": None, "review_domain": None}
     previous_fields = category_fields(previous_review) if previous_review else {"domain": None, "system_type": None, "review_domain": None}
+    material_action = _material_action(run, task, system)
     return {
         "id": task.id,
         "task_type": task.task_type,
@@ -324,6 +357,9 @@ def review_task_to_dict(
             (system.system_alias or system.system_name) if system is not None else None
         ),
         "requested_system_name": task.requested_system_name,
+        "material_domain_action": material_action["action"],
+        "material_domain_exists": material_action["exists"],
+        "material_domain_latest_run_id": material_action["latest_run_id"],
         "base_run_id": task.base_run_id,
         "requested_domain": requested_fields["domain"],
         "previous_domain": previous_fields["domain"],
@@ -336,6 +372,7 @@ def review_task_to_dict(
         "review_run_id": task.review_run_id,
         # 关联审核记录的快照字段，供前端展示轮次与成绩；未完成时为空。
         "run_no": run.run_no if run is not None else None,
+        "domain_run_no": (run.domain_run_no or run.run_no) if run is not None else None,
         "average_score": run.average_score if run is not None else None,
         "warning_count": _run_summary_value(run, "warning_count") if run is not None else None,
         "review_status": run.status if run is not None else None,
@@ -356,6 +393,17 @@ def review_task_to_dict(
         "last_progress_at": _iso(task.last_progress_at),
         "heartbeat_at": _iso(task.heartbeat_at),
     }
+
+
+def _material_action(run: ReviewRun | None, task: ReviewTask, system: System | None) -> dict:
+    requested = task.requested_review_domain or task.requested_domain
+    if requested:
+        requested = stored_review_domain(requested, None)
+    if task.task_type == "new_full":
+        return {"action": "new_system", "exists": False, "latest_run_id": None}
+    if system is None or not requested:
+        return {"action": "new_system" if task.task_type == "new_full" else "unknown", "exists": False, "latest_run_id": None}
+    return {"action": "update_domain" if task.base_run_id is not None else "add_domain", "exists": task.base_run_id is not None, "latest_run_id": task.base_run_id}
 
 
 def _run_summary_value(run: ReviewRun, key: str) -> int:

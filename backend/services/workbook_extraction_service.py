@@ -20,7 +20,8 @@ from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, MATERIAL_PRIVACY_REDA
 from db.models import K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
 from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook_bytes
 from services.material_privacy import redact_material_payload, redact_material_text
-from services.domain_catalog import category_fields, rule_family, stored_review_domain
+from services.domain_catalog import category_fields, normalize_review_domain_filter, rule_family, stored_review_domain
+from services.review_domain_state import latest_run_ids, run_domain_condition
 
 logger = logging.getLogger(__name__)
 MAX_MEMBERS = 5000
@@ -52,16 +53,13 @@ def prior_runs_in_review_domain(db: Session, run: ReviewRun) -> list[ReviewRun]:
     category = _run_review_domain(run)
     candidates = db.scalars(select(ReviewRun).options(load_only(
         ReviewRun.id, ReviewRun.system_id, ReviewRun.run_no,
-        ReviewRun.domain, ReviewRun.review_domain,
+        ReviewRun.domain, ReviewRun.review_domain, ReviewRun.domain_run_no,
     )).where(
-        ReviewRun.system_id == run.system_id, ReviewRun.run_no < run.run_no,
+        ReviewRun.system_id == run.system_id,
+        ReviewRun.run_no < run.run_no,
+        run_domain_condition(category),
     ).order_by(ReviewRun.run_no.desc()))
-    prior_runs = []
-    for candidate in candidates:
-        if _run_review_domain(candidate) != category:
-            break
-        prior_runs.append(candidate)
-    return prior_runs
+    return list(candidates)
 
 
 class WorkbookExtractionError(Exception):
@@ -247,10 +245,10 @@ def _stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None, inh
             for kind in PERSISTED_WORKBOOK_KINDS:
                 if kind not in TEMPLATES.get(rule_family(run_category), {}):
                     continue
-                prior = db.scalar(select(WorkbookExtraction).join(ReviewRun, ReviewRun.id == WorkbookExtraction.review_run_id).where(WorkbookExtraction.system_id == run.system_id, WorkbookExtraction.workbook_type == kind, ReviewRun.run_no >= first_run_no, ReviewRun.run_no <= latest_run_no, WorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1))
+                prior = db.scalar(select(WorkbookExtraction).join(ReviewRun, ReviewRun.id == WorkbookExtraction.review_run_id).where(WorkbookExtraction.system_id == run.system_id, run_domain_condition(run_category), WorkbookExtraction.workbook_type == kind, ReviewRun.run_no >= first_run_no, ReviewRun.run_no <= latest_run_no, WorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1))
                 if prior is not None:
                     prior_rows[kind] = prior
-            prior_k8s = db.scalar(select(K8SWorkbookExtraction).join(ReviewRun, ReviewRun.id == K8SWorkbookExtraction.review_run_id).where(K8SWorkbookExtraction.system_id == run.system_id, ReviewRun.run_no >= first_run_no, ReviewRun.run_no <= latest_run_no, K8SWorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1))
+            prior_k8s = db.scalar(select(K8SWorkbookExtraction).join(ReviewRun, ReviewRun.id == K8SWorkbookExtraction.review_run_id).where(K8SWorkbookExtraction.system_id == run.system_id, run_domain_condition(run_category), ReviewRun.run_no >= first_run_no, ReviewRun.run_no <= latest_run_no, K8SWorkbookExtraction.status.in_(("ready", "inherited", "stale"))).order_by(ReviewRun.run_no.desc()).limit(1))
     parsed = parsed or {}
     for kind in PERSISTED_WORKBOOK_KINDS:
         if kind not in TEMPLATES.get(rule_family(_run_review_domain(run)), {}):
@@ -305,11 +303,34 @@ def compare_sheets(previous: list[dict], current: list[dict], from_run_id: int |
     return {"status": "changed" if added or removed or changed else "unchanged", "from_run_id": from_run_id, "added": added, "removed": removed, "changed": changed}
 
 
-def list_run_extractions(db: Session, system_id: int, run_id: int | None = None, *, summary_only: bool = False, metadata_only: bool = False, workbook_type: str | None = None) -> dict | None:
+def list_run_extractions(
+    db: Session,
+    system_id: int,
+    run_id: int | None = None,
+    *,
+    summary_only: bool = False,
+    metadata_only: bool = False,
+    workbook_type: str | None = None,
+    review_domain: str | None = None,
+) -> dict | None:
     system = db.get(System, system_id)
     if system is None:
         return None
-    run = db.scalar(select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.id == (run_id or system.latest_run_id))) if (run_id or system.latest_run_id) else None
+    category_filter = normalize_review_domain_filter(review_domain)
+    if run_id is None and category_filter == "all":
+        return _list_merged_domain_extractions(db, system, summary_only=summary_only, metadata_only=metadata_only, workbook_type=workbook_type)
+    if category_filter == "all":
+        category_filter = None
+    run_query = select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.system_id == system_id)
+    if run_id is not None:
+        run_query = run_query.where(ReviewRun.id == run_id)
+        if category_filter:
+            run_query = run_query.where(run_domain_condition(category_filter))
+    elif category_filter:
+        run_query = run_query.where(run_domain_condition(category_filter)).order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc()).limit(1)
+    else:
+        run_query = run_query.where(ReviewRun.id == system.latest_run_id)
+    run = db.scalar(run_query) if (run_id or category_filter or system.latest_run_id) else None
     if run is None or run.system_id != system_id:
         return {"not_found": True}
     statement = select(WorkbookExtraction).options(defer(WorkbookExtraction.comparison_json), defer(WorkbookExtraction.summary_input_json)).where(WorkbookExtraction.review_run_id == run.id)
@@ -356,7 +377,122 @@ def list_run_extractions(db: Session, system_id: int, run_id: int | None = None,
             k8s_sheets = _sheet_metadata(_loads_json(k8s_row.sheets_json, []))
         workbooks["k8s"] = {"status": k8s_row.status, "source_run_id": k8s_row.source_run_id, "source_file": k8s_row.source_file, "sheets": k8s_sheets, "changes": _loads_json(k8s_row.changes_json, {}) if not metadata_only else {}, "error": _error(k8s_row.error_code, k8s_row.error_message)}
     category = category_fields(_run_review_domain(run))
-    return {"system_id": system.id, "review_run_id": run.id, "run_no": run.run_no, **category, "workbooks": workbooks}
+    return {"system_id": system.id, "review_run_id": run.id, "run_no": run.run_no, "domain_run_no": run.domain_run_no or run.run_no, **category, "workbooks": workbooks}
+
+
+def _list_merged_domain_extractions(db: Session, system: System, *, summary_only: bool, metadata_only: bool, workbook_type: str | None) -> dict:
+    runs = db.scalars(
+        select(ReviewRun).options(load_only(ReviewRun.id, ReviewRun.domain, ReviewRun.review_domain))
+        .where(ReviewRun.id.in_(latest_run_ids(system.id)))
+    ).all()
+    latest = {}
+    for run in runs:
+        latest.setdefault(_run_review_domain(run), run)
+    results = []
+    for category, run in sorted(latest.items()):
+        item = list_run_extractions(
+            db, system.id, run.id, summary_only=summary_only,
+            metadata_only=metadata_only, workbook_type=workbook_type,
+        )
+        if item and not item.get("not_found"):
+            item["source_review_domain"] = category
+            results.append(item)
+    if not results:
+        return {"system_id": system.id, "review_run_id": None, "run_no": None, "domain": None, "review_domain": "all", "system_type": None, "review_domains": [], "business_domains": [], "system_types": [], "source_runs": [], "workbooks": {}}
+    merged = {
+        "system_id": system.id,
+        "review_run_id": None,
+        "run_no": None,
+        "domain": None,
+        "review_domain": "all",
+        "system_type": None,
+        "review_domains": [item["source_review_domain"] for item in results],
+        "business_domains": sorted({category_fields(item["source_review_domain"])["domain"] for item in results}),
+        "system_types": sorted({category_fields(item["source_review_domain"])["system_type"] for item in results}),
+        "workbooks": {},
+        "source_runs": [{"review_domain": item["source_review_domain"], "review_run_id": item.get("review_run_id"), "run_no": item.get("run_no"), "domain_run_no": item.get("domain_run_no")} for item in results],
+    }
+    for result in results:
+        for kind, workbook in result.get("workbooks", {}).items():
+            if workbook_type and kind != workbook_type:
+                continue
+            target = merged["workbooks"].setdefault(kind, {"status": "missing", "source_run_id": None, "source_file": None, "sheets": [], "changes": {}, "error": None, "sources": []})
+            target["sources"].append({"review_domain": result["source_review_domain"], "review_run_id": result["review_run_id"], **{key: workbook.get(key) for key in ("status", "source_run_id", "source_file", "error", "changes")}})
+            if kind == "assets" and workbook.get("summary"):
+                target["summary"] = _merge_asset_summaries(target.get("summary"), workbook["summary"], result["source_review_domain"])
+            if workbook.get("status") not in {"ready", "inherited", "stale"}:
+                if target["status"] == "missing":
+                    target.update({key: workbook.get(key) for key in ("status", "source_run_id", "source_file", "error")})
+                continue
+            target["status"] = "ready"
+            target["source_run_id"] = target["source_run_id"] or workbook.get("source_run_id")
+            target["source_file"] = target["source_file"] or workbook.get("source_file")
+            _merge_workbook_sheets(target["sheets"], workbook.get("sheets") or [], result["source_review_domain"], workbook.get("source_run_id"))
+            for sheet in target["sheets"]:
+                for record in sheet.get("rows", []):
+                    if record["source_review_domain"] == result["source_review_domain"]:
+                        record["source_extraction_status"] = workbook["status"]
+    for workbook in merged["workbooks"].values():
+        statuses = {source["status"] for source in workbook["sources"]}
+        if workbook["sheets"] and ("stale" in statuses or statuses - {"ready", "inherited"}):
+            workbook["status"] = "stale"
+    return merged
+
+
+def _merge_workbook_sheets(target: list[dict], source: list[dict], review_domain: str, source_run_id: int | None) -> None:
+    by_name = {str(sheet.get("name")): sheet for sheet in target}
+    for sheet in source:
+        name = str(sheet.get("name") or "未命名工作表")
+        current = by_name.get(name)
+        if current is None:
+            current = {"name": name, "headers": list(sheet.get("headers") or []), "rows": []}
+            target.append(current)
+            by_name[name] = current
+        previous_headers = list(current.get("headers") or [])
+        incoming_headers = list(sheet.get("headers") or [])
+        headers = list(previous_headers)
+        available = list(range(len(headers)))
+        index_map = []
+        for header in incoming_headers:
+            matched = next((index for index in available if headers[index] == header), None)
+            if matched is None:
+                matched = len(headers)
+                headers.append(header)
+            else:
+                available.remove(matched)
+            index_map.append(matched)
+        for record in current.get("rows") or []:
+            record["values"] += [None] * (len(headers) - len(record["values"]))
+        current["headers"] = headers
+        has_rows = "rows" in sheet
+        for row in sheet.get("rows") or []:
+            enriched = dict(row)
+            values = list(row.get("values") or [])
+            aligned = [None] * len(headers)
+            for index, value in enumerate(values):
+                if index < len(index_map):
+                    aligned[index_map[index]] = value
+            enriched["values"] = aligned
+            enriched.setdefault("source_review_domain", review_domain)
+            enriched.setdefault("source_run_id", source_run_id)
+            current.setdefault("rows", []).append(enriched)
+        if has_rows:
+            current["row_count"] = len(current.get("rows") or [])
+        else:
+            current["row_count"] = int(current.get("row_count") or 0) + int(sheet.get("row_count") or 0)
+
+
+def _merge_asset_summaries(current: dict | None, incoming: dict, review_domain: str) -> dict:
+    summaries = list(current.get("domain_summaries", [])) if current else []
+    if current and not summaries and current.get("text"):
+        summaries.append({"review_domain": current.get("review_domain"), "status": current.get("status"), "text": current["text"], "source_run_id": current.get("source_run_id")})
+    summaries.append({"review_domain": review_domain, "status": incoming.get("status"), "text": incoming.get("text"), "source_run_id": incoming.get("source_run_id")})
+    return {
+        "status": next((status for status in ("generating", "pending", "failed", "unavailable") if any((item.get("status") or "unavailable") == status for item in summaries)), "ready"),
+        "text": "\n\n".join(f"[{item['review_domain']}] {item['text']}" for item in summaries if item.get("text")),
+        "domain_summaries": summaries,
+        "source_run_id": None,
+    }
 
 
 def enqueue_summary_retry(db: Session, system_id: int, run_id: int):

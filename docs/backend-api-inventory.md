@@ -1,6 +1,8 @@
 # 后端接口清单
 
-更新时间：2026-10-15
+更新时间：2026-10-16
+
+多域材料接口与完整前端调用示例见 [多域系统材料对接](multi-domain-api-guide.md)。前后端均已接入多域材料操作；系统详情使用各域最新轮次汇总，不再使用域切换。
 
 前端页面直接对接请先阅读 [前端接口调用指南](frontend-api-guide.md)，其中包含 JSON 会话创建、原始 ZIP 上传、取消与任务轮询、台账/监控命令渲染、摘要刷新和文件下载示例；本文保留完整的字段、错误码和 legacy multipart 兼容约定。
 
@@ -12,7 +14,7 @@
 2. 新前端建议调用 `POST /api/review-uploads` 创建上传会话，再用 `PUT /api/review-uploads/{upload_id}/content` 传输原始 ZIP；上传完成后服务端自动创建审核任务。
 3. 保存返回的 `task.id`，轮询 `GET /api/review-tasks/{task_id}`，直到 `succeeded` 或 `failed`；上传阶段使用 `GET /api/review-uploads/{upload_id}` 查询进度。
 4. 成功后用任务中的 `system_id`、`review_run_id` 调用审核记录、证据和报告接口。
-5. 复审创建上传会话时提供 `task_type: recheck`、`system_id` 和该系统最新轮次的 `base_run_id`，仍然沿用同一套任务轮询；过期基准返回 `409 REVIEW_RECHECK_BASIS_STALE`。
+5. 复审创建上传会话时提供 `task_type: recheck`、`system_id` 和所选材料域最新轮次的 `base_run_id`，仍然沿用同一套任务轮询；过期基准返回 `409 REVIEW_RECHECK_BASIS_STALE`。
 
 旧的三个 multipart 提交接口继续保留为 legacy 兼容入口，供旧前端和外部调用方使用；它们不提供可查询的上传会话进度。
 
@@ -33,9 +35,9 @@
 
 请求 `domain` 保留原字段名，表示审核类别；输入兼容 `BM→B`、`OS→S-OS`，去首尾空白并转大写。空串、非字符串和其他值为 `400 REVIEW_DOMAIN_INVALID`。B/M 材料相同，只能根据上传选择区分。未传时新系统自动识别（BM→B），已有系统沿用当前 `review_domain`。S-OS 不能仅凭响应 `domain=S` 回填为 S。
 
-系统、轮次、报告、提取（完整/metadata/rows/assets-summary/retry）、监控命令及进度事件在对应归属对象返回上述三个响应字段。系统对象是当前类别；历史轮次、报告、提取、监控按所选轮次返回，切换不改历史。PDF/XLSX 报告显示业务域与类型；台账下载仍只保留提取内容。原始 Excel 值、既有 AI 正文及原文件名不重写。
+系统可并存 B/M/S/S-OS 材料。系统对象的单值分类字段保留最近轮次口径，胶囊请用 `review_domains/business_domains/system_types`，整体成绩请用 `overall_*`；`latest_runs_by_domain` 给出各域最新轮次 ID。历史轮次、报告和指定 `run_id` 的提取、监控仍是单域快照。PDF/XLSX 报告显示该轮业务域与类型；台账下载只保留提取内容。
 
-上传会话和任务另有 `requested_review_domain`、`previous_review_domain`、`requested_system_type`、`previous_system_type`；`requested_domain/previous_domain` 现在表示业务域。`domain_changed` 表示业务域变化，`review_domain_changed` 表示审核类别变化。例如 S→S-OS 的前者为 false、后者为 true。轮次同样返回 `previous_domain`、`previous_review_domain`、`previous_system_type` 和两个 changed 字段，第一轮 previous 为 null、changed 为 false。`system_key` 是稳定内部标识，历史后缀可能仍为 BM/OS，不能用它识别当前类别。
+上传会话和任务保留 `requested_review_domain/previous_review_domain`、对应业务域和类型字段。新域没有该域基准，previous 为 null；同域更新 previous 为该域，两个 changed 字段均为 false。不得据此显示“切换域”。任务新增 `material_domain_action=new_system|add_domain|update_domain|unknown`、`material_domain_exists`、`material_domain_latest_run_id`；后两者描述提交时基准。Run 增加 `domain_run_no`（域内轮次），`run_no` 继续是系统全局轮次。`system_key` 为稳定身份。
 
 新前端在上传前填写 `system_name`，先查同名候选；相同规范化登记名或展示别名在不同类别也算同名。用户明确选择已有候选后提交 `existing_full + system_id + base_run_id`，不提交新系统名称或负责人；或改成无冲突名称后提交 `new_full`。ZIP 识别名不会覆盖显式名称。旧客户端省略名称仍兼容目录识别，但后台发现同名会失败，不再静默归入已有系统。
 
@@ -58,10 +60,10 @@
 
 #### `POST /api/review-uploads`
 
-- 请求 `application/json`：`task_type` 为 `new_full`、`existing_full` 或 `recheck`；可选 `domain` 为 `B|M|S|S-OS`。已有系统必须提供 `system_id`；显式选择类别的完整审核还必须提供当前最新轮次 `base_run_id`，创建、入队、执行和保存均校验基准。复审的 `base_run_id` 始终必填，且 `domain` 如提供必须等于当前审核类别。新系统的 `system_id` 为空并提供 `contacts`；已有系统只能省略 `contacts` 或传空数组。
+- 请求 `application/json`：`task_type=new_full|existing_full|recheck`，`domain=B|M|S|S-OS`。`existing_full` 提供 `system_id`；该域首次提交时省略 `base_run_id`，已有该域时必须提供该域最新轮次 ID，缺少返回 `400 REVIEW_BASE_RUN_REQUIRED`。`recheck` 的基准始终必填，域省略时由基准推导；显式域必须与基准一致。已有系统不提交名称/负责人。旧调用省略域时兼容最近轮次；新前端始终明确传域。
 - 新系统新增 `system_name`（新前端必填，旧调用可省略），1～200 字，不得空白或包含控制字符；非法返回 `400 REVIEW_SYSTEM_NAME_INVALID`。只在 `new_full` 使用，已有系统必须使用 `system_id`，不能用此字段改名。会话和任务返回 `requested_system_name`（旧请求/已有系统为 null），任务结束后仍保留该字段以便重提。
-- 新系统示例：`{"task_type":"new_full","system_name":"订单系统","domain":"M","file_name":"材料.zip","file_size":43418586,"contacts":[...]}`。已有系统切换示例：`{"task_type":"existing_full","system_id":8,"base_run_id":25,"domain":"S-OS","file_name":"完整材料.zip","file_size":43418586}`。目录/清单冲突在后台解压后、解析/AI 前检查；PUT `202` 只表示入队。
-- 已有系统完整审核成功保存报告后创建下一轮并更新当前域，即使结果未通过也会切换；系统 ID、名称、别名和负责人不变。材料冲突时任务以 `REVIEW_DOMAIN_MISMATCH`、`REVIEW_DOMAIN_AMBIGUOUS` 或 `REVIEW_MATERIAL_STRUCTURE_INVALID` 失败且不新增轮次。复审跨域返回 `409 REVIEW_DOMAIN_SWITCH_REQUIRES_FULL`。
+- 新增域示例：`{"task_type":"existing_full","system_id":8,"domain":"S-OS","file_name":"完整材料.zip","file_size":43418586}`；更新该域时再提供该域 `base_run_id`。新系统仍为 `new_full + system_name + domain + contacts`。
+- 保存后追加全局轮次及域内轮次，不覆盖其他域，系统 ID、名称、别名、负责人保持不变。目录冲突在后台解析/AI 前失败，错误码沿用 `REVIEW_DOMAIN_MISMATCH/REVIEW_DOMAIN_AMBIGUOUS/REVIEW_MATERIAL_STRUCTURE_INVALID`；无新增轮次。基准属于另一域返回 `409 REVIEW_BASE_RUN_DOMAIN_MISMATCH`，过期返回 `409 REVIEW_BASE_RUN_STALE` 或 `REVIEW_RECHECK_BASIS_STALE`。
 - `file_name` 必须为 `.zip` 文件名，`file_size` 为正整数且不超过 `REVIEW_MAX_UPLOAD_BYTES`，默认 200 MiB（209715200 字节）。
 - 成功 `201`：`{"upload": {"id":"随机会话 ID","status":"created","file_size":41943040,"received_bytes":0,"progress":0,...}}`。会话 ID 是后续上传、查询和取消的凭证，不要把客户端本地路径发送给服务端。
 - `409` 表示同一系统已有活动审核或上传会话，或复审基准已不是最新轮次；`413` 表示超过文件大小限制；`429 REVIEW_QUEUE_FULL` 表示审核队列已满。创建会话本身不要求审核管理器已启动；如果文件已完成校验并入队但管理器暂时未唤醒，内容上传接口仍返回 `202`，同时返回 `warning`，前端应继续轮询任务，不要重复上传。
@@ -99,14 +101,14 @@
 ### Legacy multipart：`POST /api/systems/{system_id}/review/full`
 
 - 用途：已有系统重新完整审核。
-- 请求：`multipart/form-data`；必填 `file`；可选 `domain=B|M|S|S-OS`，显式选类别须提交当前 `base_run_id`。
+- 请求：`multipart/form-data`；必填 `file`；`domain=B|M|S|S-OS`，该域首次可不传基准，更新已有域传该域最新 `base_run_id`。
 - 成功：同上，`task_type` 为 `existing_full`。
 - 常见错误：`400` 文件无效，`404` 系统不存在，`409` 存在冲突任务，`413` 超过上传限制，`429` 上传接收繁忙或任务队列满，`503` 服务不可用。
 
 ### Legacy multipart：`POST /api/systems/{system_id}/recheck`
 
 - 用途：只复审上一轮未通过检查项；系统已通过时不创建任务。
-- 请求：`multipart/form-data`；必填 `file`，不传 `base_run_id`，由服务端取得最新基准；这与新上传会话要求客户端提交最新 `base_run_id` 的契约不同。
+- 请求：`multipart/form-data`；必填 `file`；查询参数 `review_domain=B|M|S|S-OS` 指定复审域，不传时兼容最近域；服务端取得该域最新基准。新上传会话仍要求显式提交 `base_run_id`。
 - 已通过：`200 {"status":"passed","message":"该系统最新审核已通过，无需复审","latest_run_id":1}`。
 - 成功：`202`，`task_type` 为 `recheck`，服务端固定当前最新审核记录作为复审基准。
 - 复审合并历史已通过检查项与本轮目标检查项，重新计算评分与覆盖率；不恢复旧的全材料实体提取。本页“标准清单信息提取”是独立的固定文件表格快照，不参与评分。
@@ -151,7 +153,21 @@
 
 ### `GET /api/systems/{system_id}/runs`
 
-返回 `{"system":System,"runs":[Run]}`，最近记录在前；`404` 系统不存在。Run 的完整字段见后文。
+返回 `{"system":System,"runs":[Run],"latest_by_domain":{"B":Run,"S":Run}}`；`review_domain=all` 或省略返回全部历史，单域值仅返回该域。按全局轮次降序，Run 含域内 `domain_run_no`，previous 指该域上一轮。
+
+### 系统级审核汇总与检查项
+
+`GET /api/systems/{id}/review-summary?review_domain=all` 返回各域最新轮次的 `domains:Run[]` 及 `total/passed/failed/warning_count/average_score/coverage_rate/status/review_types/review_domains`。均分、覆盖率按检查项数加权；所有域最新状态通过才整体通过，人工确认通过也按轮次状态处理。可指定单域；无记录时统计为 0、均分和覆盖率为 null。
+
+`GET /api/systems/{id}/review-items?review_domain=all&status=failed&offset=0&limit=100` 只返回各域最新轮次的检查项，响应 `system_id/review_domain/total/offset/limit/items`。`status` 可省略或 `passed|warning|failed`；`limit=1..200`。每项增加 `domain/review_domain/system_type/run_no/domain_run_no`，保留原 `id/run_id` 供证据跳转。系统不存在为 404，非法域为 `400 REVIEW_DOMAIN_INVALID`，非法分页/状态为 422。两个接口使用重请求池，繁忙返回 429。
+
+System 新增 `overall_status/overall_score/overall_coverage_rate/overall_total/overall_passed/overall_failed/overall_warning_count`。`latest_status/latest_score` 保留最近单轮语义，列表和概览应改读 `overall_*`。
+
+### 多域提取、监控与进度
+
+完整提取、metadata、rows、assets-summary、monitor-commands 及两个 XLSX 接口均支持 `review_domain=all|B|M|S|S-OS`。`all` 且不带 `run_id` 时合并每域最新轮次；单域不带 `run_id` 时取该域最新；省略两个参数时兼容系统最近轮次；指定 `run_id` 始终读取历史快照，域不一致为 404。合并结果单值 `domain/system_type` 为 null、`review_domain=all`，另返分类集合与 `source_runs`。合并规则、字段、分页示例见 [多域对接指南](multi-domain-api-guide.md)。
+
+全局 `/api/milestones` 与 `/api/systems/{id}/milestones` 支持 `review_domain`；系统进度新增 `current_by_domain` 和分段 `summary_text`，使用每域最新事件组合，保留每轮原 AI 文本。原 `current` 仍只代表所选范围最近事件；整体进度请用新增字段。
 
 ### 标准清单信息提取
 
@@ -203,6 +219,8 @@ OS 响应示例（字段值按实际上传内容返回）：
 #### `GET /api/systems/{system_id}/extractions/rows`
 
 按工作表分页读取行：必填 `workbook_type`（`interfaces|assets|k8s|devices|accounts`）和 `sheet_name`，可选 `run_id`、`offset`（默认 0）、`limit`（默认 100，最大 200）和 `q`（最多 200 字符）。返回 `headers`、原始 `row_count`、匹配总数 `total`、`offset`、`limit` 和 `rows`。`q` 会匹配所有单元格及公式，结果按原始行顺序返回；工作簿/工作表不存在返回 `404 EXTRACTION_SHEET_NOT_FOUND`。
+
+多域合并显式传 `review_domain=all`；新增可选 `source_review_domain=all|B|M|S|S-OS`（省略为 all），按来源域和 `q` 过滤后再分页。响应回显来源域筛选，`total` 为过滤后条数，`row_count` 仍为整表条数。单轮快照指定其他来源域返回空列表；非法域返回 400。切来源域或搜索条件时前端重置 offset，不要在当前页内自行筛选。
 
 #### `GET /api/systems/{system_id}/extractions/assets-summary?run_id={run_id}`
 
@@ -405,6 +423,8 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 ### `POST /api/systems/{system_id}/force-pass`
 
+查询参数 `review_domain=B|M|S|S-OS` 指定人工确认的材料域；仅追加该域轮次、保留其他域结论，不支持 `all` 批量确认。新调用方必须明确选择域；不传仅兼容全局最近单轮。响应 `run` 同时包含全局 `run_no` 与域内 `domain_run_no`。
+
 无需请求体。成功 `200 {"system":System,"run":{"id":2,"system_id":1,"run_no":2,"review_type":"force_pass","status":"passed","result_message":"人工确认通过","domain":"S","review_domain":"S-OS","system_type":"OS纳管"},"report":Report,"message":"已人工确认通过。"}`。精简 run 及报告使用被确认轮次的业务域、审核类别和类型。报告脱敏、JSON 编码和台账继承准备在写锁外完成；保存时锁内再次校验最新轮次和活动上传/任务，避免并发确认生成重复轮次或覆盖新提交。`400` 当前状态不允许、`404` 系统不存在、`409` 存在活动审核/上传或最新轮次已改变、`429 HEAVY_REQUEST_BUSY` 处理槽繁忙、`500` 持久化错误。进度说明进入 ready 或 failed 终态后，后台发送本轮审核通知；邮件和 PDF 含进度段落，发送状态不在此响应中返回。
 
 ## 负责人接口
@@ -498,7 +518,7 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 {"id":1,"task_type":"new_full","status":"queued","system_id":null,"system_name":null,"system_alias":null,"system_display_name":null,"base_run_id":null,"requested_system_name":"订单系统","requested_domain":"B","requested_review_domain":"B","requested_system_type":"应用系统","previous_domain":null,"previous_review_domain":null,"previous_system_type":null,"domain_changed":false,"review_domain_changed":false,"review_run_id":null,"run_no":null,"average_score":null,"warning_count":null,"review_status":null,"source_file_name":"materials.zip","source_file_size":12345,"error_code":null,"error_message":null,"created_at":"2026-10-11T00:00:00+08:00","started_at":null,"finished_at":null,"phase":null,"phase_label":null,"current_file":null,"completed_files":null,"total_files":null,"completed_items":null,"total_items":null,"last_progress_at":null,"heartbeat_at":null}
 ```
 
-成功后 `status=succeeded`，`system_id`、`review_run_id`、`finished_at` 有值；失败时 `status=failed`，`error_code` / `error_message` 说明原因。不包含百分比进度。任务通过 `requested_review_domain`、`previous_review_domain`、`review_domain_changed` 冻结类别切换意图；`requested_domain/previous_domain/domain_changed` 对应业务域。只有成功保存审核轮次后系统当前类别才更新。任务成功不代表审核通过，要读 Run.status。关联审核记录时额外返回 `run_no`（轮次）、`average_score`（该轮均分）、`review_status`（该轮通过状态），未完成或未关联时三者均为 null。
+成功后 `status=succeeded`，`system_id/review_run_id/finished_at` 有值；失败看 `error_code/error_message`。目标材料域冻结于 `requested_review_domain`，新增域不会删除原域。`material_domain_action` 表示新增或更新，基准字段描述提交时状态。关联结果后返回 `run_no/domain_run_no/average_score/review_status`，此前为 null。任务成功不代表审核通过，应读该轮 status；系统整体读 overall_status。
 
 任务详情与列表新增下列可空进度字段；旧任务、排队任务或尚未进入相应阶段时允许 null。关联轮次时另有 `warning_count`（预警项数），未关联时为 null。
 
@@ -592,7 +612,7 @@ curl http://localhost:8000/api/review-runs/1/items/10/evidence
 curl -f -o evidence.pdf http://localhost:8000/api/review-runs/1/items/10/evidence/EVIDENCE_ID/preview.pdf
 curl -f -o report.pdf http://localhost:8000/api/review-runs/1/report.pdf
 curl -f -o report.xlsx http://localhost:8000/api/review-runs/1/report.xlsx
-curl -X POST http://localhost:8000/api/systems/1/force-pass
+curl -X POST 'http://localhost:8000/api/systems/1/force-pass?review_domain=B'
 curl http://localhost:8000/api/systems/1/contacts
 ```
 

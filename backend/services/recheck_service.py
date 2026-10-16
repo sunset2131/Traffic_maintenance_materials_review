@@ -9,7 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from db.models import ReviewRun, System
-from services.domain_catalog import category_fields, stored_review_domain
+from services.domain_catalog import category_fields, normalize_review_domain, stored_review_domain
+from services.review_domain_state import run_domain_condition
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.report_builder import build_report
 
@@ -31,20 +32,25 @@ def get_recheck_basis(
     db: Session,
     system_id: int,
     base_run_id: int | None = None,
+    review_domain: str | None = None,
 ) -> dict:
     """Return the immutable report and target items for a recheck submission."""
+    if review_domain is not None and review_domain != "未知":
+        review_domain = normalize_review_domain(review_domain)
     system = db.get(System, system_id)
     if system is None:
         raise RecheckNotFoundError("系统不存在")
 
     if base_run_id is None:
-        latest_run = _get_latest_run(db, system)
+        latest_run = _get_latest_run(db, system, review_domain)
     else:
         latest_run = db.get(ReviewRun, base_run_id)
         if latest_run is None or latest_run.system_id != system.id:
             raise RecheckStateError("复审基准审核记录不存在")
-        if system.latest_run_id != base_run_id:
-            raise RecheckStateError("复审基准已不是系统最新审核记录")
+        category = stored_review_domain(review_domain, None) if review_domain else stored_review_domain(latest_run.review_domain, latest_run.domain)
+        current = _get_latest_run(db, system, category)
+        if current is None or current.id != base_run_id:
+            raise RecheckStateError("复审基准已不是该材料域最新审核记录")
 
     if latest_run is None:
         raise RecheckStateError("该系统暂无可复审的审核记录")
@@ -155,7 +161,13 @@ def merge_recheck_report(
     return merged_report
 
 
-def _get_latest_run(db: Session, system: System) -> ReviewRun | None:
+def _get_latest_run(db: Session, system: System, review_domain: str | None = None) -> ReviewRun | None:
+    if review_domain:
+        category = stored_review_domain(review_domain, None)
+        return db.execute(
+            select(ReviewRun).where(ReviewRun.system_id == system.id, run_domain_condition(category))
+            .order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc()).limit(1)
+        ).scalar_one_or_none()
     if system.latest_run_id:
         latest_run = db.get(ReviewRun, system.latest_run_id)
         if latest_run is not None:
@@ -164,7 +176,7 @@ def _get_latest_run(db: Session, system: System) -> ReviewRun | None:
     return db.execute(
         select(ReviewRun)
         .where(ReviewRun.system_id == system.id)
-        .order_by(ReviewRun.created_at.desc(), ReviewRun.id.desc())
+        .order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc())
     ).scalars().first()
 
 

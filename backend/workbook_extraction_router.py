@@ -7,7 +7,7 @@ from starlette.concurrency import run_in_threadpool
 
 from db.session import SessionLocal
 from db.models import ReviewRun, System
-from services.domain_catalog import category_fields, stored_review_domain
+from services.domain_catalog import ReviewDomainError, category_fields, normalize_review_domain_filter, stored_review_domain
 from services.report_export import ReportExportLimitError, report_response_headers, sanitize_filename_component, system_display_name
 from services.workbook_export import build_extractions_xlsx, build_monitor_xlsx
 from services.monitor_command_service import generate_monitor_commands
@@ -19,9 +19,9 @@ logger = logging.getLogger(__name__)
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-def _download_snapshot(system_id, run_id, export_type):
+def _download_snapshot(system_id, run_id, export_type, review_domain=None):
     with SessionLocal() as db:
-        result = list_run_extractions(db, system_id, run_id)
+        result = list_run_extractions(db, system_id, run_id, review_domain=review_domain)
         if result is None:
             raise HTTPException(status_code=404, detail={"code": "SYSTEM_NOT_FOUND", "message": "系统不存在。"})
         if result.get("not_found"):
@@ -35,28 +35,32 @@ def _download_snapshot(system_id, run_id, export_type):
     except ReportExportLimitError as exc:
         raise HTTPException(status_code=422, detail={"code": "XLSX_EXPORT_LIMIT_EXCEEDED", "message": str(exc)}) from exc
     prefix = sanitize_filename_component(name) or f"system-{system_id}"
-    filename = f"{prefix}-第{result['run_no']}轮-{export_type}.xlsx"
+    scope = "全部域" if result.get("review_domain") == "all" else f"{result.get('review_domain')}-第{result['run_no']}轮"
+    filename = f"{prefix}-{scope}-{export_type}.xlsx"
     headers = report_response_headers(filename, result["review_run_id"], "xlsx")
     return Response(content=content, media_type=XLSX_MIME, headers=headers)
 
 
 @router.get("/systems/{system_id}/monitor-commands.xlsx", summary="下载监控命令参考表")
-async def download_monitor_commands(system_id: int, run_id: int | None = Query(None, ge=1)):
-    return await run_heavy(_download_snapshot, system_id, run_id, "monitor-commands")
+async def download_monitor_commands(system_id: int, run_id: int | None = Query(None, ge=1), review_domain: str | None = Query(None)):
+    return await run_heavy(_download_snapshot, system_id, run_id, "monitor-commands", review_domain)
 
 
 @router.get("/systems/{system_id}/extractions.xlsx", summary="下载材料提取信息表")
-async def download_extractions(system_id: int, run_id: int | None = Query(None, ge=1)):
-    return await run_heavy(_download_snapshot, system_id, run_id, "extractions")
+async def download_extractions(system_id: int, run_id: int | None = Query(None, ge=1), review_domain: str | None = Query(None)):
+    return await run_heavy(_download_snapshot, system_id, run_id, "extractions", review_domain)
 
 
-def _extraction_response(system_id, run_id, mode="full", workbook_type=None, sheet_name=None, offset=0, limit=100, query=""):
+def _extraction_response(system_id, run_id, mode="full", workbook_type=None, sheet_name=None, offset=0, limit=100, query="", review_domain=None, source_review_domain=None):
+    source_domain = normalize_review_domain_filter(source_review_domain)
     try:
         with SessionLocal() as db:
             if mode in {"summary", "rows", "metadata"}:
-                result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary", metadata_only=mode == "metadata", workbook_type=workbook_type)
+                result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary", metadata_only=mode == "metadata", workbook_type=workbook_type, review_domain=review_domain)
             else:
-                result = list_run_extractions(db, system_id, run_id)
+                result = list_run_extractions(db, system_id, run_id, review_domain=review_domain)
+    except ReviewDomainError:
+        raise
     except Exception:
         logger.exception("读取标准清单提取结果失败: system_id=%s run_id=%s", system_id, run_id)
         raise
@@ -65,6 +69,7 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
     if result.get("not_found"):
         raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
     category = {key: result[key] for key in ("domain", "review_domain", "system_type")}
+    category.update({key: result[key] for key in ("review_domains", "business_domains", "system_types", "source_runs", "domain_run_no") if key in result})
     if mode == "metadata":
         for workbook in result["workbooks"].values():
             workbook["sheets"] = [
@@ -83,38 +88,41 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
         if sheet is None:
             raise HTTPException(404, detail={"code": "EXTRACTION_SHEET_NOT_FOUND", "message": "工作簿或工作表不存在。"})
         rows = sheet.get("rows", [])
+        scoped_rows = [row for row in rows if (row.get("source_review_domain") or result["review_domain"]) == source_domain] if source_domain not in (None, "all") else rows
         search = query.strip().casefold()
-        matches = [row for row in rows if any(search in str(value.get("formula", "") if isinstance(value, dict) else value).casefold() for value in row.get("values", []) if value is not None)] if search else rows
-        result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "workbook_type": workbook_type, "sheet_name": sheet_name, "headers": sheet.get("headers", []), "row_count": len(rows), "total": len(matches), "offset": offset, "limit": limit, "rows": matches[offset:offset + limit]}
+        matches = [row for row in scoped_rows if any(search in str(value.get("formula", "") if isinstance(value, dict) else value).casefold() for value in row.get("values", []) if value is not None)] if search else scoped_rows
+        result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "workbook_type": workbook_type, "sheet_name": sheet_name, "headers": sheet.get("headers", []), "row_count": len(rows), "total": len(matches), "offset": offset, "limit": limit, "source_review_domain": source_domain or "all", "rows": matches[offset:offset + limit]}
     result.update(category)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/systems/{system_id}/extractions")
-async def get_system_extractions(system_id: int, run_id: int | None = Query(None, ge=1)):
-    return await run_heavy(_extraction_response, system_id, run_id)
+async def get_system_extractions(system_id: int, run_id: int | None = Query(None, ge=1), review_domain: str | None = Query(None)):
+    return await run_heavy(_extraction_response, system_id, run_id, "full", None, None, 0, 100, "", review_domain)
 
 
 @router.get("/systems/{system_id}/extractions/metadata")
-async def get_extraction_metadata(system_id: int, run_id: int | None = Query(None, ge=1)):
-    return await run_heavy(_extraction_response, system_id, run_id, "metadata")
+async def get_extraction_metadata(system_id: int, run_id: int | None = Query(None, ge=1), review_domain: str | None = Query(None)):
+    return await run_heavy(_extraction_response, system_id, run_id, "metadata", None, None, 0, 100, "", review_domain)
 
 
 @router.get("/systems/{system_id}/extractions/rows")
-async def get_extraction_rows(system_id: int, workbook_type: str = Query(..., pattern="^(interfaces|assets|k8s|devices|accounts)$"), sheet_name: str = Query(..., min_length=1, max_length=200), run_id: int | None = Query(None, ge=1), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), q: str = Query("", max_length=200)):
-    return await run_heavy(_extraction_response, system_id, run_id, "rows", workbook_type, sheet_name, offset, limit, q)
+async def get_extraction_rows(system_id: int, workbook_type: str = Query(..., pattern="^(interfaces|assets|k8s|devices|accounts)$"), sheet_name: str = Query(..., min_length=1, max_length=200), run_id: int | None = Query(None, ge=1), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), q: str = Query("", max_length=200), review_domain: str | None = Query(None), source_review_domain: str | None = Query(None)):
+    return await run_heavy(_extraction_response, system_id, run_id, "rows", workbook_type, sheet_name, offset, limit, q, review_domain, source_review_domain)
 
 
 @router.get("/systems/{system_id}/extractions/assets-summary")
-async def get_extraction_summary(system_id: int, run_id: int | None = Query(None, ge=1)):
-    return await run_in_threadpool(_extraction_response, system_id, run_id, "summary")
+async def get_extraction_summary(system_id: int, run_id: int | None = Query(None, ge=1), review_domain: str | None = Query(None)):
+    return await run_in_threadpool(_extraction_response, system_id, run_id, "summary", None, None, 0, 100, "", review_domain)
 
 
-def _monitor_response(system_id, run_id):
+def _monitor_response(system_id, run_id, review_domain=None):
     """只读已提取清单，不调用 AI、不执行命令；缺参返回待填模板。"""
     try:
         with SessionLocal() as db:
-            result = list_run_extractions(db, system_id, run_id)
+            result = list_run_extractions(db, system_id, run_id, review_domain=review_domain)
+    except ReviewDomainError:
+        raise
     except Exception:
         logger.exception("生成监控命令参考失败: system_id=%s run_id=%s", system_id, run_id)
         raise
@@ -126,8 +134,8 @@ def _monitor_response(system_id, run_id):
 
 
 @router.get("/systems/{system_id}/monitor-commands", summary="按审核轮次生成双 Shell 监控参考命令")
-async def get_system_monitor_commands(system_id: int, run_id: int | None = Query(None, ge=1)):
-    return await run_heavy(_monitor_response, system_id, run_id)
+async def get_system_monitor_commands(system_id: int, run_id: int | None = Query(None, ge=1), review_domain: str | None = Query(None)):
+    return await run_heavy(_monitor_response, system_id, run_id, review_domain)
 
 
 @router.post("/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry", status_code=202)

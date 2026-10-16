@@ -169,7 +169,7 @@ async def receive_review_upload(upload_id: str, request: Request):
                 "message": "文件已上传并入队，审核服务暂未唤醒，请稍后查询任务状态。",
             }
             logger.exception("唤醒审核管理器失败: upload_id=%s task_id=%s", upload_id, task.id)
-    response_content = {"upload": await run_in_threadpool(_read_upload, upload_id), "task": review_task_to_dict(task)}
+    response_content = {"upload": await run_in_threadpool(_read_upload, upload_id), "task": await run_in_threadpool(_read_task, task.id)}
     if manager_warning is not None:
         response_content["warning"] = manager_warning
     return JSONResponse(
@@ -233,11 +233,11 @@ async def submit_existing_full_review(system_id: int, request: Request, file: Up
 
 
 @router.post("/systems/{system_id}/recheck")
-async def submit_recheck(system_id: int, request: Request, file: UploadFile = File(...)):
+async def submit_recheck(system_id: int, request: Request, file: UploadFile = File(...), review_domain: str | None = Query(default=None)):
     manager = _manager(request)
     _require_manager(manager)
     try:
-        basis = await run_in_threadpool(_recheck_basis, system_id)
+        basis = await run_in_threadpool(_recheck_basis, system_id, review_domain)
     except RecheckNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except RecheckStateError as exc:
@@ -254,6 +254,7 @@ async def submit_recheck(system_id: int, request: Request, file: UploadFile = Fi
         task_type="recheck",
         system_id=system_id,
         base_run_id=basis["base_run_id"],
+        requested_domain=review_domain or basis["previous_report"].get("review_domain"),
     )
 
 
@@ -475,9 +476,9 @@ def _preflight(task_type: str, system_id: int | None, base_run_id: int | None) -
         preflight_task_submission(db, task_type, system_id, base_run_id)
 
 
-def _recheck_basis(system_id: int) -> dict:
+def _recheck_basis(system_id: int, review_domain: str | None = None) -> dict:
     with SessionLocal() as db:
-        return get_recheck_basis(db, system_id)
+        return get_recheck_basis(db, system_id, review_domain=review_domain)
 
 
 def _create_task(

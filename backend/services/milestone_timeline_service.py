@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import logging
+import json
 from datetime import UTC, datetime
 
 from sqlalchemy import String, cast, func, literal, select, union_all
 from sqlalchemy.orm import Session, load_only
 
 from db.models import ReviewMilestoneSummary, ReviewRun, ReviewTask, System
-from services.domain_catalog import category_fields, stored_review_domain
+from services.domain_catalog import category_fields, normalize_review_domain_filter, stored_review_domain, system_domain_fields
+from services.review_domain_state import run_domain_condition
 from services.material_privacy import redact_material_text
 from services.milestone_summary_service import build_milestone_facts
 
@@ -25,10 +27,12 @@ def list_milestones(
     processing_status: str | None = None,
     review_status: str | None = None,
     summary_status: str | None = None,
+    review_domain: str | None = None,
     _include_current: bool = True,
 ) -> dict | None:
     if system_id is not None and db.get(System, system_id) is None:
         return None
+    category_filter = normalize_review_domain_filter(review_domain)
 
     run_query = (
         select(ReviewRun, System, ReviewMilestoneSummary, ReviewTask)
@@ -36,6 +40,7 @@ def list_milestones(
             ReviewRun.id,
             ReviewRun.system_id,
             ReviewRun.run_no,
+            ReviewRun.domain_run_no,
             ReviewRun.review_type,
             ReviewRun.source_file_name,
             ReviewRun.status,
@@ -49,6 +54,8 @@ def list_milestones(
     )
     if system_id is not None:
         run_query = run_query.where(ReviewRun.system_id == system_id)
+    if category_filter and category_filter != "all":
+        run_query = run_query.where(run_domain_condition(category_filter))
     task_query = (
         select(ReviewTask, System)
         .outerjoin(System, System.id == ReviewTask.system_id)
@@ -56,6 +63,8 @@ def list_milestones(
     )
     if system_id is not None:
         task_query = task_query.where(ReviewTask.system_id == system_id)
+    if category_filter and category_filter != "all":
+        task_query = task_query.where(ReviewTask.requested_review_domain == category_filter)
     if processing_status is not None:
         run_query = run_query.where(func.coalesce(ReviewTask.status, "succeeded") == processing_status)
         task_query = task_query.where(ReviewTask.status == processing_status)
@@ -95,6 +104,7 @@ def list_milestones(
             "review_run_id": run.id,
             **category_fields(stored_review_domain(run.review_domain, run.domain)),
             "run_no": run.run_no,
+            "domain_run_no": run.domain_run_no or run.run_no,
             "event_at": _iso(run.created_at),
             "source_file_name": run.source_file_name or (task.source_file_name if task else None),
             "processing_status": task.status if task else "succeeded",
@@ -117,6 +127,7 @@ def list_milestones(
             "review_run_id": None,
             **(category_fields(stored_review_domain(task.requested_review_domain, task.requested_domain)) if task.requested_review_domain or task.requested_domain else {"domain": None, "review_domain": None, "system_type": None}),
             "run_no": None,
+            "domain_run_no": None,
             "event_at": _iso(event_at),
             "source_file_name": task.source_file_name,
             "processing_status": task.status,
@@ -151,12 +162,23 @@ def list_milestones(
         page.append(event)
     response = {"items": page, "total": total, "limit": limit, "offset": offset}
     if system_id is not None and _include_current:
-        response["current"] = _latest_current_event(db, system_id)
+        response["current"] = _latest_current_event(db, system_id, category_filter)
+        system = db.get(System, system_id)
+        domains = json.loads(system.review_domains_json or "[]") or [stored_review_domain(system.review_domain, system.domain)]
+        task_domains = db.scalars(select(ReviewTask.requested_review_domain).where(ReviewTask.system_id == system_id, ReviewTask.requested_review_domain.is_not(None)).distinct()).all()
+        domains = sorted(set(domains) | set(task_domains))
+        if category_filter not in (None, "all"):
+            domains = [category_filter]
+        response["current_by_domain"] = {domain: event for domain in domains if (event := _latest_current_event(db, system_id, domain)) is not None}
+        response["summary_text"] = "\n\n".join(
+            f"【{domain}】\n{event.get('summary_text') or (event.get('error') or {}).get('message') or event.get('processing_status')}"
+            for domain, event in response["current_by_domain"].items()
+        )
     return response
 
 
-def _latest_current_event(db: Session, system_id: int) -> dict | None:
-    result = list_milestones(db, system_id=system_id, limit=1, _include_current=False)
+def _latest_current_event(db: Session, system_id: int, review_domain: str | None = None) -> dict | None:
+    result = list_milestones(db, system_id=system_id, review_domain=review_domain, limit=1, _include_current=False)
     return result["items"][0] if result and result["items"] else None
 
 
@@ -177,6 +199,7 @@ def _system_resource(system: System | None) -> dict | None:
         "name": system.system_alias or system.system_name,
         "system_name": system.system_name,
         **category_fields(review_domain),
+        **system_domain_fields(json.loads(system.review_domains_json or "[]") or [review_domain]),
     }
 
 
