@@ -137,6 +137,26 @@ class MilestoneSummaryTest(unittest.TestCase):
                     summary_service.generate_milestone_summary(run)
             self.assertEqual(caught.exception.code, "MILESTONE_AI_RESPONSE_INCOMPLETE")
 
+    def test_summary_prompt_uses_plain_workplace_language_without_relaxing_facts(self):
+        natural_summary = (
+            "当前材料：这次交的是订单材料.zip，完整审核已经跑完。\n\n"
+            "已通过项：系统架构材料齐全，这项通过了。\n\n"
+            "未通过项：接口清单还没通过，调用方没写清楚。\n\n"
+            "整改要求：接口清单把调用方补上后再提交。"
+        )
+        run_id = self._run()
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=natural_summary))])
+        with self.Session() as db, patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+            summary_service, "create_chat_completion", return_value=response
+        ) as completion:
+            summary, _ = summary_service.generate_milestone_summary(db.get(ReviewRun, run_id))
+        prompt = " ".join(message["content"] for message in completion.call_args.kwargs["messages"])
+        self.assertIn("自然、平实的工作口语", prompt)
+        self.assertIn("不要刻意倒装、制造语病", prompt)
+        self.assertIn("不使用 Markdown、编号、项目符号、格式化列表或 JSON", prompt)
+        self.assertIn("failed_items 中每一个检查项的名称必须同时出现在未通过项与整改要求两个段落中", prompt)
+        self.assertEqual(summary, natural_summary)
+
     def test_warning_name_omission_does_not_fail_summary_generation(self):
         run_id = self._run(
             status="passed",
