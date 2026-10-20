@@ -17,7 +17,7 @@ from sqlalchemy.orm import defer
 from config import DATABASE_PATH, UPLOAD_DIR
 from db.init_db import init_db
 from db.models import ReviewRun, ReviewTask, WorkbookExtraction
-from db.session import SessionLocal
+from db.session import SessionLocal, engine
 from services.workbook_extraction_service import (
     TEMPLATES,
     _failed,
@@ -75,7 +75,9 @@ def _backup_database() -> Path | None:
     return target
 
 
-def backfill(apply: bool) -> dict:
+def backfill(apply: bool, backup_file: Path | None = None) -> dict:
+    if apply and engine.dialect.name == "postgresql" and (backup_file is None or not backup_file.is_file() or backup_file.stat().st_size == 0):
+        raise ValueError("PostgreSQL 回填前请停止应用并执行 pg_dump，然后用 --backup-file 指定有效备份文件；本工具不自动备份 PostgreSQL。")
     init_db()
     prepared = []
     with SessionLocal() as db:
@@ -112,7 +114,7 @@ def backfill(apply: bool) -> dict:
                 parsed = {kind: _failed("BACKFILL_READ_FAILED", "原始 ZIP 读取失败，无法回填。") for kind in TEMPLATES.get(rule_family(_review_domain(run)), {"interfaces": None, "assets": None})}
                 prepared.append({"run_id": run.id, "action": "archive_error", "parsed": parsed})
 
-    backup = _backup_database() if apply else None
+    backup = (backup_file if engine.dialect.name == "postgresql" else _backup_database()) if apply else None
     if apply:
         with SessionLocal() as db:
             try:
@@ -162,8 +164,9 @@ def backfill(apply: bool) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Back up SQLite and persist missing extraction snapshots.")
+    parser.add_argument("--backup-file", type=Path, help="PostgreSQL: existing nonempty pg_dump backup made while the application is stopped.")
     args = parser.parse_args()
-    result = backfill(args.apply)
+    result = backfill(args.apply, args.backup_file)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

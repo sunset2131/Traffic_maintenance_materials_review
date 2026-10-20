@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
+from db.transactions import begin_write
 
 from config import (
     HANDOVER_REPLY_TO,
@@ -452,6 +453,9 @@ def _operator_resource(raw: str | None) -> dict | None:
 
 
 def _begin_write(db: Session) -> None:
+    if db.get_bind().dialect.name == "postgresql":
+        begin_write(db)
+        return
     if db.bind is None or db.bind.dialect.name != "sqlite":
         return
     try:

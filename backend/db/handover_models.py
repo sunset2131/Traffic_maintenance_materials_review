@@ -41,12 +41,14 @@ class HandoverEmailDraft(Base):
             "review_run_id",
             unique=True,
             sqlite_where=text("status = 'active'"),
+            postgresql_where=text("status = 'active'"),
         ),
         Index(
             "uq_handover_current_draft_per_run",
             "review_run_id",
             unique=True,
             sqlite_where=text("is_current = 1"),
+            postgresql_where=text("is_current = 1"),
         ),
     )
 

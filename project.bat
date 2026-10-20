@@ -84,7 +84,7 @@ if "!BACKEND_RUNNING!"=="0" (
         set "START_FAILED=1"
     )
     if "!START_FAILED!"=="0" (
-        "%PROJECT_PYTHON%" -B -c "import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex)" >nul 2>nul
+        "%PROJECT_PYTHON%" -B -c "import fastapi,sqlalchemy,alembic,psycopg,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex)" >nul 2>nul
         if errorlevel 1 (
             echo [ERROR] Python dependencies are incomplete, including pywin32 Office COM, Job Object and Mutex support.
             echo [ERROR] Do not run -m pip in localinstall\runtime\python; it is an embeddable runtime without pip.

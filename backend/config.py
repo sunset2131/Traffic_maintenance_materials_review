@@ -67,6 +67,9 @@ def _sqlite_url_for_path(path: Path) -> str:
 def _database_from_env() -> tuple[str, Path | None]:
     raw_url = (os.environ.get("DATABASE_URL") or "sqlite:///../data/ai_review.db").strip()
 
+    if raw_url.startswith(("postgres://", "postgresql://")):
+        return "postgresql+psycopg://" + raw_url.split("://", 1)[1], None
+
     if raw_url == "sqlite:///:memory:":
         return raw_url, None
 
@@ -93,6 +96,11 @@ UPLOAD_DIR = _path_from_env("UPLOAD_DIR", "uploads")
 OUTPUT_DIR = _path_from_env("OUTPUT_DIR", "outputs")
 DATA_DIR = BASE_DIR / "data"
 DATABASE_URL, DATABASE_PATH = _database_from_env()
+DATABASE_POOL_SIZE = max(1, _int_from_env("DATABASE_POOL_SIZE", 5))
+DATABASE_MAX_OVERFLOW = max(0, _int_from_env("DATABASE_MAX_OVERFLOW", 5))
+DATABASE_CONNECT_TIMEOUT = max(1, _int_from_env("DATABASE_CONNECT_TIMEOUT", 10))
+DATABASE_POOL_TIMEOUT = max(1, _int_from_env("DATABASE_POOL_TIMEOUT", 10))
+DATABASE_LOCK_TIMEOUT_MS = max(1000, _int_from_env("DATABASE_LOCK_TIMEOUT_MS", 10000))
 REVIEW_MAX_UPLOAD_BYTES = _int_from_env("REVIEW_MAX_UPLOAD_BYTES", 200 * 1024 * 1024)
 REVIEW_MAX_QUEUED_TASKS = _int_from_env("REVIEW_MAX_QUEUED_TASKS", 20)
 BACKEND_RELOAD = _bool_from_env("BACKEND_RELOAD", False)

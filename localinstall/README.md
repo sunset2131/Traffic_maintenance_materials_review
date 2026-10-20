@@ -4,6 +4,10 @@
 
 ## 制作便携包
 
+PostgreSQL 升级新增 Alembic / psycopg 3 依赖，需重新生成并同步便携 runtime 和离线 wheels，不能只复制清单。PostgreSQL Server 和 pg_dump 客户端单独安装，Server 2016 使用 PostgreSQL 15 最新补丁版。schema 初始化、历史导入与回滚见 [PostgreSQL 迁移指南](../docs/postgresql-migration.md)。project.bat 入口和前端接口不变，迁移不自动执行。
+
+2026-10-20：当前本地便携 Python 已补齐 Alembic 1.20.0、psycopg/psycopg-binary 3.3.6、Mako 1.3.6、MarkupSafe 3.0.3，对应 Windows x64 / CPython 3.11 wheels 已放入 `python-packages`。使用便携 Python 验证完整后端依赖导入、WSL PostgreSQL 15.9 连接及 19 项隔离真库测试全部通过；未迁移业务数据，未重建 Node/npm。版本记录见 `bundle-info.txt`。服务器应停服后完整替换 `localinstall/runtime/python`，同步 `localinstall/python-packages`、`localinstall/manifests`、`localinstall/*.bat` 和 `localinstall/bundle-info.txt`；不要仅合并几个包目录或只复制 requirements。若前端无变更，不需要替换 runtime/node 和 npm-cache。实际 Server 2016 的驱动加载及数据库连接仍需现场验证。
+
 在能够访问 Python、pip 和 npm 官方地址的 Windows x64 机器上，先用 `project.bat` 停止所有项目服务，再双击：
 
 ```bat

@@ -5,10 +5,11 @@ import copy
 import json
 from types import SimpleNamespace
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from db.models import ReviewRun, System
+from db.transactions import begin_write
 from services.domain_catalog import category_fields, normalize_review_domain, stored_review_domain
 from services.review_domain_state import run_domain_condition
 from services.review_store import _json_dumps, _report_for_storage, prepare_review_report, save_force_pass_review, system_to_dict
@@ -69,8 +70,7 @@ def force_pass_system(db: Session, system_id: int, review_domain: str | None = N
     extractions = prepare_run_extractions(db, candidate_run, inherit_from_run_id=base.id)
     db.rollback()
     try:
-        if db.get_bind().dialect.name == "sqlite":
-            db.execute(text("BEGIN IMMEDIATE"))
+        begin_write(db)
         system = db.get(System, system_id, populate_existing=True)
         if system is None:
             raise ForcePassError(404, "系统不存在")

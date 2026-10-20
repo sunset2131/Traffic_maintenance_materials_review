@@ -13,11 +13,12 @@ from io import BytesIO
 from pathlib import PurePosixPath, PureWindowsPath
 
 from openpyxl import load_workbook
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased, defer, load_only
 
 from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, MATERIAL_PRIVACY_REDACTION_ENABLED
 from db.models import K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
+from db.transactions import begin_write
 from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook_bytes
 from services.material_privacy import redact_material_payload, redact_material_text
 from services.domain_catalog import category_fields, normalize_review_domain_filter, rule_family, stored_review_domain
@@ -530,7 +531,7 @@ def claim_summary(session_factory, lease_seconds: int | None = None) -> int | No
         if pending is None and expired is None and inherited is None:
             return None
     with session_factory() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+        begin_write(db)
         now = datetime.utcnow()
         inherited_rows = db.execute(select(WorkbookExtraction).where(WorkbookExtraction.summary_inherited.is_(True), WorkbookExtraction.summary_status.in_(("pending", "generating")))).scalars().all()
         for inherited in inherited_rows:
@@ -565,7 +566,7 @@ def upgrade_legacy_summaries(session_factory, limit: int = 100) -> None:
         if candidate is None:
             return
     with session_factory() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+        begin_write(db)
         rows = db.execute(
             select(WorkbookExtraction)
             .where(
@@ -628,7 +629,7 @@ def process_summary(session_factory, extraction_id: int) -> None:
         logger.info("资产清单摘要失败: extraction_id=%s error_type=%s", extraction_id, type(exc).__name__)
         summary, failure = None, ("ASSET_SUMMARY_AI_FAILED", "系统概述生成失败，请稍后重试。")
     with session_factory() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+        begin_write(db)
         row = db.get(WorkbookExtraction, extraction_id)
         if row is None or row.summary_status != "generating" or (row.summary_input_hash, row.summary_attempt_count, row.summary_lease_expires_at) != identity or row.summary_lease_expires_at is None or row.summary_lease_expires_at <= datetime.utcnow():
             db.rollback()

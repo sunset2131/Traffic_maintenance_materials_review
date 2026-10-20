@@ -8,11 +8,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from config import UPLOAD_DIR
 from db.models import ReviewRun, ReviewTask, System
+from db.transactions import begin_write
 from pipeline.orchestrator import run as run_pipeline
 from services.contact_service import stage_replace_system_contacts
 from services.recheck_service import (
@@ -236,7 +237,7 @@ def _persist_result(
     except Exception as exc:
         raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "审核结果保存失败，请重新提交。") from exc
     with session_factory() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+        begin_write(db)
         try:
             task = db.get(ReviewTask, task_input.id)
             if task is None or task.status != "running":

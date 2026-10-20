@@ -1,6 +1,8 @@
 # 后端接口清单
 
-更新时间：2026-10-16
+更新时间：2026-10-20
+
+数据库升级补充：现支持 PostgreSQL 15 / SQLite，接口 URL、请求参数、响应字段和前端轮询方式均不变，前端无需为数据库切换修改调用。PostgreSQL 需停服、显式 schema 初始化及历史导入，详见 [PostgreSQL 部署与迁移](postgresql-migration.md)。仍保持单 API 协调器及单审核任务，不因换库增加 Uvicorn workers。下文 SQLite WAL 自动补列描述仅适用于 SQLite；PostgreSQL 启动校验 Alembic revision，不自动补列。
 
 多域材料接口与完整前端调用示例见 [多域系统材料对接](multi-domain-api-guide.md)。前后端均已接入多域材料操作；系统详情使用各域最新轮次汇总，不再使用域切换。
 
@@ -22,7 +24,7 @@
 
 `GET /` 返回服务健康信息：`{"status":"ok","service":"交维材料 AI 审核系统","review_service":"ok","review_task_manager":"ready","milestone_summary_manager":"ready","workbook_summary_manager":"ready","review_task_running":0,"review_task_queued":0,"source_preview_converter":"ready"}`。任务管理器、里程碑说明管理器、工作簿摘要管理器或源文件转换器未就绪时对应值为 `unavailable`；该健康接口仍返回 HTTP 200。
 
-正式审核由绑定数据库的单 API 协调器串行调度独立子进程，任务队列存于 SQLite（WAL）；保持单 API worker 和 `BACKEND_RELOAD=false`。同步数据库操作移入同步路由/工作线程；审核详情、原始报告、全局/系统进度、人工确认通过、报告与清单导出、证据预览使用独立重请求线程池，JSON 编码也在池内完成。系统列表、任务查询、负责人和同名查询不占用重请求槽。
+正式审核由绑定数据库的单 API 协调器串行调度独立子进程，任务队列存于 PostgreSQL 或 SQLite（WAL）；保持单 API worker 和 `BACKEND_RELOAD=false`。同步数据库操作移入同步路由/工作线程；审核详情、原始报告、全局/系统进度、人工确认通过、报告与清单导出、证据预览使用独立重请求线程池，JSON 编码也在池内完成。系统列表、任务查询、负责人和同名查询不占用重请求槽。
 
 ## 业务域、类型与系统身份（2026-10-15）
 

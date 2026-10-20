@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import JSON, case, cast, func, select
 from sqlalchemy.orm import Session, defer
 
 from config import MATERIAL_PRIVACY_REDACTION_ENABLED
@@ -677,7 +677,8 @@ def list_system_review_items(db: Session, system_id: int, review_domain: str | N
         .where(ReviewRun.id.in_(latest_run_ids(system_id, category)))
     )
     if status:
-        item_status = func.coalesce(func.json_extract(ReviewItem.raw_item_json, "$.review_status"), case((ReviewItem.passed.is_(True), "passed"), else_="failed"))
+        stored_status = cast(ReviewItem.raw_item_json, JSON)["review_status"].as_string() if db.get_bind().dialect.name == "postgresql" else func.json_extract(ReviewItem.raw_item_json, "$.review_status")
+        item_status = func.coalesce(stored_status, case((ReviewItem.passed.is_(True), "passed"), else_="failed"))
         query = query.where(item_status == status)
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = db.execute(query.order_by(ReviewRun.created_at.desc(), ReviewRun.id.desc(), ReviewItem.id.asc()).offset(offset).limit(limit)).all()

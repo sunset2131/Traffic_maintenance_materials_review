@@ -2,6 +2,8 @@
 
 更新时间：2026-10-16
 
+2026-10-20 数据库升级说明：后端新增 PostgreSQL 15 支持，不改变接口路径、请求/响应结构、上传及任务轮询方式，前端无需为数据库替换调整调用。部署/历史迁移与并发限制见 [PostgreSQL 部署与迁移](postgresql-migration.md)；下文 SQLite 自动补表说明只适用于旧 SQLite。
+
 同一系统多域功能请优先按 [多域系统材料对接指南](multi-domain-api-guide.md) 实现：包括新增域材料、同域基准、全部域摘要/检查项、提取合并、监控、进度与下载。前端已接入多域查看，并补充请求取消与过期响应处理。
 
 提取行分页新增 `source_review_domain=all|B|M|S|S-OS`，必须由服务器先筛选再分页；切换来源域或搜索条件重置 offset。汇总检查项返回 `run_id`、`id` 和等值的 `review_item_id`，证据请求使用该项来源轮次。复审及人工确认入口按 `latest_runs_by_domain[review_domain]` 判断最新轮次，刷新列表时保留当前正在查看的历史轮次。

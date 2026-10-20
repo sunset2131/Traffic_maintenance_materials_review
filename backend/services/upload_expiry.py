@@ -1,10 +1,11 @@
 """Deadlines shared by submission guards and upload housekeeping."""
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, func, or_, select
 
 from config import UPLOAD_CREATED_TTL, UPLOAD_IDLE_TIMEOUT, UPLOAD_VALIDATING_TTL
 from db.models import ReviewUpload
+from db.transactions import begin_write
 
 
 def expired_upload_filter(now=None):
@@ -21,7 +22,7 @@ def expire_uploads(db):
     db.rollback()
     if candidate is None:
         return 0
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
     uploads = db.scalars(select(ReviewUpload).where(expired_upload_filter())).all()
     paths = []
     for upload in uploads:

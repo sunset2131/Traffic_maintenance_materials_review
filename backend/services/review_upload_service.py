@@ -8,11 +8,12 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from config import REVIEW_MAX_UPLOAD_BYTES, REVIEW_MAX_QUEUED_TASKS, UPLOAD_DIR
 from db.models import ReviewRun, ReviewTask, ReviewUpload, System
+from db.transactions import begin_write
 from services.review_task_service import (
     ReviewTaskError,
     _ensure_no_system_activity,
@@ -78,7 +79,7 @@ def create_upload(
     except SystemIdentityError as exc:
         raise ReviewUploadError(exc.status_code, exc.code, str(exc), exc.context) from exc
     expire_uploads(db)
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
     try:
         _validate_upload_identity(db, task_type, system_id, base_run_id, review_domain=selected_review)
         if system_name is not None:
@@ -165,7 +166,7 @@ def get_upload(db: Session, upload_id: str) -> ReviewUpload | None:
 
 def begin_upload(db: Session, upload_id: str) -> ReviewUpload:
     expire_uploads(db)
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
     upload = db.get(ReviewUpload, upload_id)
     if upload is None:
         raise ReviewUploadError(404, "REVIEW_UPLOAD_NOT_FOUND", "上传会话不存在。")
@@ -182,7 +183,7 @@ def begin_upload(db: Session, upload_id: str) -> ReviewUpload:
 
 
 def update_progress(db: Session, upload_id: str, received_bytes: int) -> None:
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
     upload = db.get(ReviewUpload, upload_id)
     if upload is None or upload.status != "uploading":
         raise ReviewUploadError(409, "REVIEW_UPLOAD_STATE_CONFLICT", "上传已取消或结束。", {"status": upload.status if upload else None})
@@ -192,7 +193,7 @@ def update_progress(db: Session, upload_id: str, received_bytes: int) -> None:
 
 
 def set_validating(db: Session, upload_id: str, received_bytes: int) -> ReviewUpload:
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
     upload = db.get(ReviewUpload, upload_id)
     if upload is None:
         raise ReviewUploadError(404, "REVIEW_UPLOAD_NOT_FOUND", "上传会话不存在。")
@@ -207,7 +208,7 @@ def set_validating(db: Session, upload_id: str, received_bytes: int) -> ReviewUp
 
 
 def fail_upload(db: Session, upload_id: str, code: str, message: str, *, force: bool = False) -> ReviewUpload | None:
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
     upload = db.get(ReviewUpload, upload_id)
     if upload is None:
         return None
@@ -226,7 +227,7 @@ def fail_upload(db: Session, upload_id: str, code: str, message: str, *, force: 
 
 
 def cancel_upload(db: Session, upload_id: str) -> ReviewUpload:
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
     try:
         upload = db.get(ReviewUpload, upload_id)
         if upload is None:
@@ -303,7 +304,7 @@ def validate_zip_file(path: Path, expected_size: int) -> None:
 
 
 def queue_review_task(db: Session, upload_id: str, source_file_path: str, actual_size: int) -> ReviewTask:
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
     try:
         upload = db.get(ReviewUpload, upload_id)
         if upload is None:

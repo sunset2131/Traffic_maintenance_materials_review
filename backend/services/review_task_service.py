@@ -5,11 +5,12 @@ import json
 from datetime import UTC, datetime
 from typing import Any, Callable
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from config import REVIEW_MAX_QUEUED_TASKS
 from db.models import ReviewRun, ReviewTask, ReviewUpload, System
+from db.transactions import begin_write
 from services.domain_catalog import ReviewDomainError, business_domain, category_fields, normalize_review_domain, stored_review_domain
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
 from services.system_service import normalize_system_name
@@ -491,7 +492,7 @@ def _ensure_queue_capacity(db: Session) -> None:
 
 
 def _begin_immediate(db: Session) -> None:
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
 
 
 def _short_text(value: Any, limit: int) -> str:

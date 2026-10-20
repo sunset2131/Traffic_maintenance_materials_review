@@ -12,7 +12,11 @@ import time
 import uuid
 from pathlib import Path
 
+from sqlalchemy import text
+
 from config import BACKEND_DIR, DATABASE_URL
+from db.session import engine
+from db.transactions import COORDINATOR_LOCK_KEY
 
 _local_locks = set()
 _local_lock_guard = threading.Lock()
@@ -26,10 +30,31 @@ def lock_name(purpose: str) -> str:
 class InstanceLock:
     def __init__(self, purpose: str):
         self.name = lock_name(purpose)
+        self.purpose = purpose
         self.handle = None
         self.acquired = False
+        self._db_lock = None
 
     def acquire(self) -> bool:
+        if DATABASE_URL.startswith("postgresql") and self.purpose == "coordinator":
+            with _local_lock_guard:
+                if self.name in _local_locks:
+                    return False
+                _local_locks.add(self.name)
+            try:
+                self._db_lock = engine.connect()
+                self.acquired = self._db_lock.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": COORDINATOR_LOCK_KEY})
+                self._db_lock.commit()
+                if not self.acquired:
+                    self.close()
+                return bool(self.acquired)
+            except Exception:
+                if self._db_lock is not None:
+                    self._db_lock.close()
+                    self._db_lock = None
+                with _local_lock_guard:
+                    _local_locks.discard(self.name)
+                raise
         with _local_lock_guard:
             if self.name in _local_locks:
                 return False
@@ -59,6 +84,17 @@ class InstanceLock:
         return self.acquired
 
     def close(self) -> None:
+        if self._db_lock is not None:
+            try:
+                self._db_lock.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": COORDINATOR_LOCK_KEY})
+                self._db_lock.commit()
+            finally:
+                self._db_lock.close()
+                self._db_lock = None
+                self.acquired = False
+                with _local_lock_guard:
+                    _local_locks.discard(self.name)
+            return
         if self.handle is None:
             return
         if sys.platform == "win32":

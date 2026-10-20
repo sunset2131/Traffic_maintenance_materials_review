@@ -16,6 +16,7 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
+from db.transactions import begin_write
 
 from config import (
     HANDOVER_AI_DIRECT_PREFILL_ENABLED,
@@ -504,6 +505,9 @@ def _formal_chain_state(db: Session, root: HandoverEmailDelivery) -> tuple[str, 
 
 
 def _begin_write(db: Session) -> None:
+    if db.get_bind().dialect.name == "postgresql":
+        begin_write(db)
+        return
     if db.bind is None or db.bind.dialect.name != "sqlite":
         return
     try:

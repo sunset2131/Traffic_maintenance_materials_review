@@ -9,12 +9,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Callable
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only
 
 from config import NOTIFICATION_ENABLED
 from services.notification_service import send_review_run_notification
 from db.models import ReviewMilestoneSummary, ReviewRun
+from db.transactions import begin_write
 from services.milestone_summary_service import (
     MAX_ATTEMPTS,
     PROMPT_VERSION,
@@ -100,7 +101,7 @@ class MilestoneSummaryManager:
         if not NOTIFICATION_ENABLED:
             return
         with self._session_factory() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
+            begin_write(db)
             summary = db.get(ReviewMilestoneSummary, summary_id)
             if (
                 summary is None or not summary.notification_requested or summary.notification_dispatched
@@ -116,7 +117,7 @@ class MilestoneSummaryManager:
                 send_review_run_notification(db, run_id)
         except Exception:
             with self._session_factory() as db:
-                db.execute(text("BEGIN IMMEDIATE"))
+                begin_write(db)
                 summary = db.get(ReviewMilestoneSummary, summary_id)
                 if summary is not None:
                     summary.notification_dispatched = False
@@ -154,7 +155,7 @@ class MilestoneSummaryManager:
             return
         with self._session_factory() as db:
             try:
-                db.execute(text("BEGIN IMMEDIATE"))
+                begin_write(db)
                 missing = db.execute(
                     select(ReviewRun)
                     .options(load_only(ReviewRun.id, ReviewRun.merged_report_json))
@@ -186,7 +187,7 @@ class MilestoneSummaryManager:
                 return
         with self._session_factory() as db:
             try:
-                db.execute(text("BEGIN IMMEDIATE"))
+                begin_write(db)
                 now = datetime.utcnow()
                 rows = db.execute(
                     select(ReviewMilestoneSummary, ReviewRun.merged_report_json)
@@ -227,7 +228,7 @@ class MilestoneSummaryManager:
             if candidate is None:
                 return
         with self._session_factory() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
+            begin_write(db)
             now = datetime.utcnow()
             expired = db.execute(
                 select(ReviewMilestoneSummary).where(

@@ -19,7 +19,7 @@ echo   Install AI-1 offline dependencies
 echo ========================================
 echo.
 echo [Deployment] Keep the production .env, data and uploads directories when updating code and runtimes.
-echo [Deployment] Backend startup adds missing SQLite progress fields automatically; do not replace the database.
+echo [Deployment] Preserve the database. PostgreSQL requires an explicit schema upgrade and data migration.
 echo [Logs] Setup result: %LOG_FILE%
 
 call :main
@@ -87,7 +87,7 @@ if errorlevel 1 (
 )
 
 echo [1/4] Verifying portable Python 3.11 and backend packages...
-"%PYTHON_RUNTIME%\python.exe" -B -c "import platform,sys; from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); assert sys.version_info[:2] == (3,11); assert platform.machine().lower() in ('amd64','x86_64'); print(sys.version); print(ZoneInfo('Asia/Shanghai')); print('pywin32 Office COM / Job Object / Mutex: OK')"
+"%PYTHON_RUNTIME%\python.exe" -B -c "import platform,sys; from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,alembic,psycopg,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); assert sys.version_info[:2] == (3,11); assert platform.machine().lower() in ('amd64','x86_64'); print(sys.version); print(ZoneInfo('Asia/Shanghai')); print('pywin32 / Alembic / psycopg: OK')"
 if errorlevel 1 (
     echo [ERROR] Portable Python verification failed, including pywin32 Office COM / Job Object / Mutex.
     exit /b 1

@@ -6,15 +6,25 @@ import logging
 import time
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
-from config import DATABASE_URL
+from config import (
+    DATABASE_URL, DATABASE_POOL_SIZE, DATABASE_MAX_OVERFLOW,
+    DATABASE_CONNECT_TIMEOUT, DATABASE_POOL_TIMEOUT, DATABASE_LOCK_TIMEOUT_MS,
+)
 
 
 def _connect_args() -> dict:
     if DATABASE_URL.startswith("sqlite"):
         return {"check_same_thread": False}
+    if DATABASE_URL.startswith("postgresql"):
+        return {"connect_timeout": DATABASE_CONNECT_TIMEOUT, "options": f"-c timezone=UTC -c lock_timeout={DATABASE_LOCK_TIMEOUT_MS}"}
+    return {}
+
+
+def _pool_options() -> dict:
+    if DATABASE_URL.startswith("postgresql"):
+        return {"pool_size": DATABASE_POOL_SIZE, "max_overflow": DATABASE_MAX_OVERFLOW, "pool_timeout": DATABASE_POOL_TIMEOUT, "pool_recycle": 1800}
     return {}
 
 
@@ -22,10 +32,13 @@ engine = create_engine(
     DATABASE_URL,
     connect_args=_connect_args(),
     future=True,
+    pool_pre_ping=True,
+    hide_parameters=True,
+    **_pool_options(),
 )
 
 
-@event.listens_for(Engine, "connect")
+@event.listens_for(engine, "connect")
 def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
     if not DATABASE_URL.startswith("sqlite"):
         return

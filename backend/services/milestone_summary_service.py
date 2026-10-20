@@ -7,12 +7,14 @@ import logging
 import re
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
 from config import AI_API_KEY, AI_MODEL, AI_TIMEOUT, AI_TOTAL_TIMEOUT
 from db.models import ReviewMilestoneSummary, ReviewRun
+from db.transactions import begin_write
 from services.domain_catalog import category_fields, stored_review_domain
 from pipeline.ai_client import create_chat_completion
 from services.material_privacy import redact_material_payload, redact_material_text
@@ -36,8 +38,9 @@ class MilestoneSummaryError(Exception):
 def ensure_milestone_summary(
     db: Session, run: ReviewRun, *, notification_requested: bool = False
 ) -> ReviewMilestoneSummary:
+    insert = postgresql_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     db.execute(
-        sqlite_insert(ReviewMilestoneSummary)
+        insert(ReviewMilestoneSummary)
         .values(
             review_run_id=run.id,
             status="pending",
@@ -370,7 +373,7 @@ def _mark_failure(session_factory, summary_id: int, code: str, message: str, ide
 
 
 def _begin_immediate(db: Session) -> None:
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_write(db)
 
 
 def _safe_text(value, limit: int) -> str:

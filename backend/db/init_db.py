@@ -19,7 +19,12 @@ logger = logging.getLogger(__name__)
 
 
 def init_db() -> None:
-    """Create the SQLite data directory and ORM tables when the app starts."""
+    """Check PostgreSQL revisions or upgrade legacy SQLite tables at startup."""
+    if engine.dialect.name == "postgresql":
+        from .schema import require_current_schema
+        require_current_schema(engine)
+        logger.info("数据库: PostgreSQL（schema 已验证）")
+        return
     db_dir = DATABASE_PATH.parent if DATABASE_PATH is not None else DATA_DIR
     db_dir.mkdir(parents=True, exist_ok=True)
     _preserve_legacy_handover_tables()

@@ -101,7 +101,7 @@ if errorlevel 1 (
     echo [ERROR] Portable Python package installation failed.
     exit /b 1
 )
-"%PYTHON_RUNTIME%\python.exe" -B -c "from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,pythoncom,win32com.client,olefile,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); print(ZoneInfo('Asia/Shanghai')); print('pywin32 Office COM / Job Object / Mutex: OK')"
+"%PYTHON_RUNTIME%\python.exe" -B -c "from zoneinfo import ZoneInfo; import fastapi,sqlalchemy,alembic,psycopg,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,pythoncom,win32com.client,olefile,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); print(ZoneInfo('Asia/Shanghai')); print('pywin32 / Alembic / psycopg: OK')"
 if errorlevel 1 (
     echo [ERROR] Portable Python verification failed, including pywin32 Office COM / Job Object / Mutex.
     exit /b 1
