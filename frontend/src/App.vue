@@ -41,9 +41,17 @@
       </div>
 
       <main class="min-h-0 flex-1 overflow-y-auto">
-        <div class="mx-auto w-full max-w-[1600px] px-4 py-5 lg:px-7">
+        <!-- 资产检索是整屏工作台：撑满可用高度，滚动只发生在页面内部，外层不出现整页滚动条 -->
+        <div
+          class="mx-auto w-full max-w-[1600px] px-4 py-5 lg:px-7"
+          :class="activeNav === 'assets' ? 'flex h-full min-h-0 flex-col' : ''"
+        >
         <Transition :name="transitionName" mode="out-in">
-          <div :key="activeNav + (activeNav === 'system' ? `-${systemId || 'none'}` : '')" class="flex flex-col gap-5">
+          <div
+            :key="activeNav + (activeNav === 'system' ? `-${systemId || 'none'}` : '')"
+            class="flex flex-col gap-5"
+            :class="activeNav === 'assets' ? 'min-h-0 flex-1' : ''"
+          >
             <!-- 概览 -->
             <template v-if="activeNav === 'overview'">
               <div class="flex items-center justify-between gap-3">
@@ -103,6 +111,11 @@
                 @view-report="viewTaskReport"
                 @resubmit="resubmitTask"
               />
+            </template>
+
+            <!-- 资产检索与有据问答（材料登记，只读） -->
+            <template v-else-if="activeNav === 'assets'">
+              <AssetQaView :systems="systems" />
             </template>
 
             <!-- 负责人列表 -->
@@ -378,7 +391,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
-  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser,
+  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Database,
 } from 'lucide-vue-next'
 import SideNav from './components/layout/SideNav.vue'
 import TopBar from './components/layout/TopBar.vue'
@@ -396,6 +409,7 @@ import ContactsView from './components/views/ContactsView.vue'
 import MilestoneView from './components/views/MilestoneView.vue'
 import TasksView from './components/views/TasksView.vue'
 import AddressBookView from './components/views/AddressBookView.vue'
+import AssetQaView from './components/assets/AssetQaView.vue'
 import UploadModal from './components/system/UploadModal.vue'
 import UploadChecklistModal from './components/system/UploadChecklistModal.vue'
 import MaterialTemplateModal from './components/system/MaterialTemplateModal.vue'
@@ -506,6 +520,7 @@ const navGroups = computed(() => [
       { key: 'systems', label: '系统登记簿', icon: Boxes, count: systems.value.length },
       { key: 'milestones', label: '交维总进度', icon: Clock3 },
       { key: 'tasks', label: '审核任务', icon: ListChecks, count: activeReviewTasks.value.length },
+      { key: 'assets', label: '资产检索', icon: Database },
       { key: 'contacts_book', label: '负责人列表', icon: BookUser },
     ],
   },
@@ -522,6 +537,7 @@ const topNavItems = [
   { key: 'systems', label: '系统登记簿' },
   { key: 'milestones', label: '交维总进度' },
   { key: 'tasks', label: '审核任务' },
+  { key: 'assets', label: '资产检索' },
   { key: 'contacts_book', label: '负责人列表' },
 ]
 
