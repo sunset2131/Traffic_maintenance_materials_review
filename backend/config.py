@@ -128,6 +128,21 @@ AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求超时（秒）
 AI_TOTAL_TIMEOUT = max(1, _int_from_env("AI_TOTAL_TIMEOUT", AI_TIMEOUT))
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
+ASSET_QA_ENABLED = _bool_from_env("ASSET_QA_ENABLED", False)
+ASSET_QA_AI_BASE_URL = os.environ.get("ASSET_QA_AI_BASE_URL", "")
+ASSET_QA_AI_API_KEY = os.environ.get("ASSET_QA_AI_API_KEY", "")
+ASSET_QA_AI_MODEL = os.environ.get("ASSET_QA_AI_MODEL", "")
+ASSET_QA_AI_THINKING_TYPE = os.environ.get("ASSET_QA_AI_THINKING_TYPE", "enabled").strip()
+ASSET_QA_AI_REASONING_EFFORT = os.environ.get("ASSET_QA_AI_REASONING_EFFORT", "low").strip()
+ASSET_QA_AI_CONCURRENCY = max(1, min(32, _int_from_env("ASSET_QA_AI_CONCURRENCY", 8)))
+ASSET_QA_MAX_QUEUED = max(1, _int_from_env("ASSET_QA_MAX_QUEUED", 32))
+ASSET_QA_QUEUE_TIMEOUT_SECONDS = max(1, _int_from_env("ASSET_QA_QUEUE_TIMEOUT_SECONDS", 30))
+ASSET_QA_ANSWER_TIMEOUT_SECONDS = max(1, _int_from_env("ASSET_QA_ANSWER_TIMEOUT_SECONDS", 120))
+ASSET_QA_AI_REQUEST_TIMEOUT_SECONDS = max(1, _int_from_env("ASSET_QA_AI_REQUEST_TIMEOUT_SECONDS", 60))
+ASSET_QA_MAX_MODEL_CALLS = max(1, min(6, _int_from_env("ASSET_QA_MAX_MODEL_CALLS", 3)))
+ASSET_QA_SESSION_TTL_SECONDS = max(60, _int_from_env("ASSET_QA_SESSION_TTL_SECONDS", 86400))
+ASSET_QA_RETENTION_DAYS = max(1, _int_from_env("ASSET_QA_RETENTION_DAYS", 7))
+ASSET_INDEX_TIMEOUT_SECONDS = max(30, _int_from_env("ASSET_INDEX_TIMEOUT_SECONDS", 1800))
 # Controls masking of sensitive values copied from uploaded review materials.
 # Keep this enabled by default; disable only in trusted environments.
 MATERIAL_PRIVACY_REDACTION_ENABLED = _bool_from_env("MATERIAL_PRIVACY_REDACTION_ENABLED", True)
@@ -142,6 +157,15 @@ def openai_chat_extra_body() -> dict:
         "thinking": {"type": AI_THINKING_TYPE},
         "reasoning_effort": AI_REASONING_EFFORT,
     }
+
+
+def asset_qa_chat_extra_body() -> dict:
+    body = {}
+    if ASSET_QA_AI_THINKING_TYPE:
+        body["thinking"] = {"type": ASSET_QA_AI_THINKING_TYPE}
+    if ASSET_QA_AI_REASONING_EFFORT:
+        body["reasoning_effort"] = ASSET_QA_AI_REASONING_EFFORT
+    return body
 
 # --- 邮件通知配置 ---
 # 真实密钥建议统一放在项目根目录 .env 中；SMTP_* 为第一版标准名。

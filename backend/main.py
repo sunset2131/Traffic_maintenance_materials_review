@@ -23,6 +23,7 @@ from config import (
     UPLOAD_DIR,
     OUTPUT_DIR,
     MATERIAL_PRIVACY_REDACTION_ENABLED,
+    ASSET_QA_ENABLED,
 )
 from db.init_db import init_db
 from db.models import ReviewMilestoneSummary, ReviewRun, System
@@ -75,6 +76,7 @@ from review_task_router import cleanup_stale_review_uploads, router as review_ta
 from address_book_router import router as address_book_router
 from workbook_extraction_router import router as workbook_extraction_router
 from material_template_router import router as material_template_router
+import asset_router
 from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
 from services.review_observability import configure_logging
@@ -102,6 +104,16 @@ async def lifespan(app: FastAPI):
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         init_db()
+        asset_engine = None
+        if ASSET_QA_ENABLED and engine.dialect.name == "postgresql":
+            from sqlalchemy import create_engine
+            from sqlalchemy.orm import sessionmaker
+            from services.asset_runtime import AssetRuntime
+            asset_engine = create_engine(DATABASE_URL, pool_size=2, max_overflow=0, pool_timeout=5, pool_pre_ping=True, hide_parameters=True, connect_args={"connect_timeout": 10, "options": "-c timezone=UTC -c statement_timeout=10000 -c lock_timeout=3000"})
+            asset_router.SessionLocal = sessionmaker(asset_engine, expire_on_commit=False)
+            asset_manager = AssetRuntime(asset_router.SessionLocal)
+            managers.append(asset_manager)
+            asset_manager.start()
         interrupted_uploads = recover_interrupted_uploads(SessionLocal)
         removed_uploads = cleanup_stale_review_uploads()
         interrupted_tasks = recover_interrupted_tasks(SessionLocal)
@@ -130,6 +142,9 @@ async def lifespan(app: FastAPI):
             for manager in reversed(managers):
                 manager.stop(wait=True)
             engine.dispose()
+            asset_router.SessionLocal = None
+            if locals().get("asset_engine") is not None:
+                asset_engine.dispose()
         finally:
             coordinator.close()
 
@@ -162,6 +177,7 @@ app.include_router(review_task_router, prefix="/api")
 app.include_router(address_book_router, prefix="/api")
 app.include_router(workbook_extraction_router, prefix="/api")
 app.include_router(material_template_router, prefix="/api")
+app.include_router(asset_router.router, prefix="/api")
 app.add_middleware(RequestRuntimeMiddleware)
 
 

@@ -30,6 +30,25 @@ def main():
         source, relative, output = arguments
         result = parse_file_bundle(source, relative)
         Path(output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    elif operation == "asset-documents":
+        from services.asset_documents import build_document_payload
+        source, output = arguments
+        result = build_document_payload(json.loads(Path(source).read_text(encoding="utf-8")))
+        Path(output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    elif operation == "asset-qa-ai":
+        from openai import OpenAI
+        from config import ASSET_QA_AI_API_KEY, ASSET_QA_AI_BASE_URL, ASSET_QA_AI_MODEL
+        source, output = arguments
+        kwargs = json.loads(Path(source).read_text(encoding="utf-8"))
+        try:
+            if not ASSET_QA_AI_API_KEY or not ASSET_QA_AI_BASE_URL or kwargs.get("model") != ASSET_QA_AI_MODEL:
+                raise RuntimeError("ASSET_QA_AI_NOT_CONFIGURED")
+            with OpenAI(api_key=ASSET_QA_AI_API_KEY, base_url=ASSET_QA_AI_BASE_URL, timeout=float(os.environ["ASSET_QA_WORKER_TIMEOUT"]), max_retries=0) as client:
+                response = client.chat.completions.create(**kwargs)
+            result = {"content": response.choices[0].message.content or ""}
+        except Exception as exc:
+            result = {"error_type": type(exc).__name__, "status_code": getattr(exc, "status_code", None)}
+        Path(output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     elif operation == "ai":
         from openai import OpenAI
         from config import AI_API_KEY, AI_BASE_URL, AI_TIMEOUT

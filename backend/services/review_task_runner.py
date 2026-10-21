@@ -324,6 +324,15 @@ def _persist_result(
             task.error_code = None
             task.error_message = None
             task.request_payload_json = None
+            from config import ASSET_QA_ENABLED
+            if ASSET_QA_ENABLED and db.get_bind().dialect.name == "postgresql":
+                try:
+                    with db.begin_nested():
+                        from services.asset_index import ensure_indexes
+                        ensure_indexes(db, run_ids=[run.id])
+                        db.flush()
+                except Exception as exc:
+                    logger.warning("asset_index_enqueue_failed run_id=%s error_type=%s", run.id, type(exc).__name__)
             db.commit()
             return run.id, run.run_no, system.id
         except ReviewTaskRunError:

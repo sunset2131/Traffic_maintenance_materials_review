@@ -1,5 +1,13 @@
 # 后端接口清单
 
+资产问答语义升级不新增HTTP路径：模型读取真实字段目录、按字段编号查询，支持自然段落引用及按需表格；内部新增vendor精确匹配真实厂商/维保字段。全局交维按各域最新审核分通过/未通过，不依赖资产索引；原作用域限制保留。投影版本5自动重建，数据库 revision仍为20261020_02。参数、来源校验与前端边界详见资产 API 指南文首。
+
+2026-10-21 资产问答：原问题/轮询接口不变；result.answer 按语义说明，tables 可为空，新增可选 presentation（mode=text|text_and_tables、values_verified=true）；GET `/api/asset-search` 的 kind 增加 system。系统基本信息从已有工作簿快照进入投影版本4，后台重建，无新增 schema revision或依赖。详见资产检索 API 指南。
+
+资产检索与有据问答接口、返回结构、部署/迁移步骤及前端注意事项见 [资产检索 API 接入](asset-search-api-guide.md)。该功能默认关闭、要求 PostgreSQL；当前前端已接入单窗口资产助手，原确定性查询接口继续兼容，不改变原审核/信息提取接口。
+
+共享历史新增 GET `/api/asset-qa/conversations`（分页元数据）及 DELETE `/api/asset-qa/conversations/{id}`（整段人工删除，204；活动问题为409）。会话 GET 支持 `metadata_only=true`。所有人共享查看、续聊与删除，不要求令牌、不自动过期；历史回答含 `source_state`，来源变化/删除不隐藏快照。部署需先显式升级至 revision `20261020_02`，详见上述指南。
+
 更新时间：2026-10-20
 
 数据库升级补充：现支持 PostgreSQL 15 / SQLite，接口 URL、请求参数、响应字段和前端轮询方式均不变，前端无需为数据库切换修改调用。PostgreSQL 需停服、显式 schema 初始化及历史导入，详见 [PostgreSQL 部署与迁移](postgresql-migration.md)。仍保持单 API 协调器及单审核任务，不因换库增加 Uvicorn workers。下文 SQLite WAL 自动补列描述仅适用于 SQLite；PostgreSQL 启动校验 Alembic revision，不自动补列。

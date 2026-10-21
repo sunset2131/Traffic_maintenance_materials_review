@@ -376,3 +376,102 @@ class ReviewNotification(Base):
     system: Mapped["System"] = relationship(back_populates="notifications")
     run: Mapped["ReviewRun"] = relationship(back_populates="notifications")
     contact: Mapped["SystemContact"] = relationship(back_populates="notifications")
+
+
+class AssetIndex(Base):
+    __tablename__ = "asset_indexes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id", ondelete="CASCADE"), unique=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"), index=True)
+    review_domain: Mapped[str] = mapped_column(String(8))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    assets_status: Mapped[str] = mapped_column(String(24), default="pending")
+    documents_status: Mapped[str] = mapped_column(String(24), default="pending")
+    coverage_json: Mapped[str] = mapped_column(Text, default="{}")
+    lease_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class AssetFact(Base):
+    __tablename__ = "asset_facts"
+    __table_args__ = (Index("ix_asset_facts_index_kind", "index_id", "kind"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    index_id: Mapped[int] = mapped_column(ForeignKey("asset_indexes.id", ondelete="CASCADE"))
+    source_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(1024))
+    data_json: Mapped[str] = mapped_column(Text)
+    source_json: Mapped[str] = mapped_column(Text)
+
+
+class AssetKey(Base):
+    __tablename__ = "asset_keys"
+    __table_args__ = (Index("ix_asset_keys_type_value", "key_type", "value"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    fact_id: Mapped[int] = mapped_column(ForeignKey("asset_facts.id", ondelete="CASCADE"), index=True)
+    key_type: Mapped[str] = mapped_column(String(24))
+    value: Mapped[str] = mapped_column(String(512))
+
+
+class AssetDocumentBlock(Base):
+    __tablename__ = "asset_document_blocks"
+    __table_args__ = (Index("ix_asset_blocks_index_path", "index_id", "file_path"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    index_id: Mapped[int] = mapped_column(ForeignKey("asset_indexes.id", ondelete="CASCADE"))
+    source_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id", ondelete="CASCADE"))
+    file_path: Mapped[str] = mapped_column(String(1024))
+    content: Mapped[str] = mapped_column(Text)
+    location_json: Mapped[str] = mapped_column(Text)
+
+
+class AssetDocumentTerm(Base):
+    __tablename__ = "asset_document_terms"
+    __table_args__ = (Index("ix_asset_terms_value_block", "value", "block_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    block_id: Mapped[int] = mapped_column(ForeignKey("asset_document_blocks.id", ondelete="CASCADE"), index=True)
+    value: Mapped[str] = mapped_column(String(128))
+
+
+class AssetConversation(Base):
+    __tablename__ = "asset_conversations"
+    __table_args__ = (Index("ix_asset_conversations_activity", "updated_at", "id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    token_hash: Mapped[str] = mapped_column(String(64))
+    scope_json: Mapped[str] = mapped_column(Text, default="{}")
+    context_json: Mapped[str] = mapped_column(Text, default="{}")
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class AssetQuestion(Base):
+    __tablename__ = "asset_questions"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "client_request_id", name="uq_asset_question_request"),
+        Index("ix_asset_questions_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("asset_conversations.id", ondelete="CASCADE"), index=True)
+    client_request_id: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    request_json: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(32), default="queued")
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    execution_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
