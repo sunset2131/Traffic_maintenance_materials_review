@@ -244,9 +244,9 @@ OS 响应示例（字段值按实际上传内容返回）：
 - 一项一个指标；TCP 与 HTTP 各拆状态/耗时，磁盘拆总量/可用量/使用率。每项含稳定于同一轮次的 `item_id`、`check_type`、`target`、总体及 Shell 级 `readiness`、`missing_parameters`、`warnings`、`source` 和 `commands.bash/powershell`。ready 仅表示参数完整，不表示目标可达。缺字段或 Shell 平台不兼容时返回 `template` 和明确占位符；禁止推测默认端口、容器 context 或跨表关联。
 - 仅读取 BM/S 资产工作表中的物理主机、云主机、数据库及特殊服务器、中间件、文件系统规划；OS 只从交维设备清单、文件系统规划取主机与磁盘，不读取 OS 账号表/6.1。OS `存储网IP` 参与主机拨测，`外接存储IP（如有使用需填写）` 不作为该主机地址。BM/S 可选 K8S 表以 Service 的 EndpointSlice 就绪端点作为容器检查。接口清单仅接受 HTTP/HTTPS URL，默认命令使用 GET；非 GET 方法附 `HTTP_METHOD_NOT_TESTED`。中间件端口与进程分开；Nginx、Keepalived、Tomcat、Hadoop 明确角色、Apache HTTP Server/httpd、Codis 明确角色、ZooKeeper 服务端角色、Storm 明确 Nimbus/Supervisor 角色有静态映射，未知产品或角色返回待填进程标识。材料中的启动/停止命令、密码和脚本不会用于命令。
 - 输出契约：存活/状态/进程/K8S 输出 `OK` 或 `ERROR`；TCP/HTTP 耗时为毫秒；磁盘大小为 bytes，使用率为 percent；失败输出 `ERROR` 并非零退出。命令执行位置为 `remote`、`local` 或 `kubeconfig`，依赖在每个 Shell 命令中列出。
-- `monitor-commands-v2` 返回单行 Bash/PowerShell 命令。item 新增 `ip_list`、`monitor_service_name`、`alarm_level`、`check_interval_seconds`、`expected_business_impact`；Shell 对象新增 `execution_label`，原字段保留。`local` 显示“适用于本机”（检查执行主机自身），`remote` 显示“适用于所有机器”（其他机器检查我方目标），`kubeconfig` 显示“适用于所有机器（需配置集群访问权限）”。前端可使用该标签替换原“监控机远程拨测”。
+- 当前 `generator_version=monitor-commands-v3`，在 v2 单行 Bash/PowerShell 命令及既有字段基础上增加“日志更新检测”；六个类别、路由及参数不变。item 包含 `ip_list`、`monitor_service_name`、`alarm_level`、`check_interval_seconds`、`expected_business_impact`；Shell 对象包含 `execution_label`。`local` 显示“适用于本机”（检查执行主机自身），`remote` 显示“适用于所有机器”（其他机器检查我方目标），`kubeconfig` 显示“适用于所有机器（需配置集群访问权限）”。
 - `ip_list` 为目标 IP 字符串数组，通常一个元素；未知绑定或域名目标为空，不做 DNS 查询或跨表关联。接口 URL 的 IP 字面量可进入列表，域名仍保留在 `target.url`。`monitor_service_name` 按目标及检查类型生成，通常等于 title，不保证唯一。检测命令直接使用 `commands.bash.command` / `commands.powershell.command`。
-- 告警参考配置：`icmp_alive`、`tcp_connect_status`、`process_exists`、`http_status`、`k8s_service_ready` 为 `alarm_level=5`、`check_interval_seconds=120`；TCP/HTTP 耗时与三种磁盘数值项为 `alarm_level=4`、`check_interval_seconds=300`。`expected_business_impact` 按类型生成中文说明，不调用 AI，不代表已经发生故障；数值告警阈值仍由监控平台配置。
+- 告警参考配置：`icmp_alive`、`tcp_connect_status`、`process_exists`、`http_status`、`k8s_service_ready` 为 `alarm_level=5`、`check_interval_seconds=120`；TCP/HTTP 耗时、三种磁盘数值项以及日志更新检测为 `alarm_level=4`、`check_interval_seconds=300`。日志项虽输出状态，也按异常预警使用 4 级/5 分钟。`expected_business_impact` 按类型生成中文说明，不调用 AI，不代表已经发生故障；数值告警阈值仍由监控平台配置。
 - Bash 普通进程命令依赖 `pgrep`，Java 类名检查依赖 ps/awk；完整依赖见响应。PowerShell 请由独立 `powershell.exe -NoProfile -Command` 进程执行，失败的 `exit 1` 会终止该进程；调用块不能隔离交互会话。磁盘使用率继续为 `(total - available) / total * 100`，不是 GNU df 的显示百分比。
 
 响应示例（命令文字缩短仅为文档展示；实际返回完整 Bash/PowerShell 命令）：
@@ -256,7 +256,7 @@ OS 响应示例（字段值按实际上传内容返回）：
   "system_id": 5,
   "review_run_id": 14,
   "run_no": 3,
-  "generator_version": "monitor-commands-v2",
+  "generator_version": "monitor-commands-v3",
   "workbook_states": {
     "assets": {"status": "ready", "source_run_id": 14, "error": null},
     "interfaces": {"status": "ready", "source_run_id": 14, "error": null}
@@ -310,10 +310,20 @@ OS 响应示例（字段值按实际上传内容返回）：
 ```
 
 - `missing_parameters[].reason` 为 `missing`、`invalid`、`ambiguous`、`platform_mismatch` 或 `unsupported_mapping`；`host_binding` placeholder 为 null。每个 item 的 Shell 命令可有不同 readiness，例如 Linux 挂载点只使 Bash 磁盘命令 ready，PowerShell 保持 template。
-- `check_type` 固定为 `icmp_alive`、`tcp_connect_status`、`tcp_connect_latency_ms`、`process_exists`、`disk_total_bytes`、`disk_free_bytes`、`disk_used_percent`、`http_status`、`http_latency_ms`、`k8s_service_ready`。`source.sheet_index/fields[].column_index` 为返回快照内零基下标，`row_number` 为原始 Excel 一基行号。
+- `check_type` 为 `icmp_alive`、`tcp_connect_status`、`tcp_connect_latency_ms`、`process_exists`、`disk_total_bytes`、`disk_free_bytes`、`disk_used_percent`、`http_status`、`http_latency_ms`、`k8s_service_ready`、`log_recently_updated`。`source.sheet_index/fields[].column_index` 为返回快照内零基下标，`row_number` 为原始 Excel 一基行号。
 - Bash 面向 Linux Bash 4+，PowerShell 面向 Windows PowerShell 5.1+；HTTP 不跟随重定向、不跳过 TLS 校验，非 2xx 时状态和耗时均失败。磁盘采集实际路径所在文件系统，不返回清单填写的容量，不自动互译 Linux/Windows 路径；`主机名/主机组` 需人工绑定唯一执行主机。K8S 始终需要填写 `context`，不使用当前默认 context，禁用服务不生成项；启用状态未知附 `SERVICE_ENABLEMENT_UNKNOWN` 警告。
 - 监控项不持久化，升级生成器后同一历史轮次可能返回新版命令；需要保留原命令的调用方应自行存档。升级只需部署新的后端代码并重启，无新依赖、数据库迁移或历史摘要重新生成要求。
 - 调用示例：`curl "http://localhost:8000/api/systems/5/monitor-commands?run_id=14"`。完整字段映射与数据来源限制见 [提取数据对接指南](workbook-extraction-integration.md)。
+
+##### 日志更新检测（v3）
+
+- 每条可用的 `assets/中间件清单` 数据行新增一项 `check_type=log_recently_updated`，归入 `middleware_business`，标题如“Nginx 日志更新检测”。原 TCP 和进程项不变；不从其他材料、启停命令或 AI 推测日志位置。没有中间件行时不凭空生成日志项。
+- 日志字段支持 `日志路径`、`日志文件路径`、`日志文件`。仅自动填入绝对路径，文件名须以 `.log/.out/.err/.txt` 结尾，可带数字/日期后缀，如 `app.log.1`、`app.log.2026-10-23`。此处只是保守的文本识别，不检查目标文件是否实际存在。目录、通配符、相对路径、不确定的值以及不支持的文件名保留 `__FILL_LOG_FILE__`，由用户填写真实文件。不要自动给目录附加 `app.log` 等文件名。
+- 日志停止更新阈值始终保留 `__FILL_MAX_IDLE_MINUTES__`，需要人工填写 1～999999999 的整数分钟，不设隐含默认值。此参数与 `check_interval_seconds=300` 不同：前者为允许未更新的时长，后者是监控平台的建议检测周期。由于阈值待填，该项初始 `readiness=template`。
+- `target` 保留明确的 `host/log_path`；每种 Shell 的 `missing_parameters` 包含 `max_idle_minutes`，缺少文件时另含 `log_path`，无法确定执行主机时另含 `host_binding`。Linux 路径仅填 Bash，Windows 盘符路径仅填 PowerShell，不互译，另一 Shell 附 `platform_mismatch` 并保留文件占位符。占位符仍由外部使用者补齐，不新增执行或修改参数接口。
+- 双 Shell 均为 `execution=local`、`execution_label=适用于本机`；输出 `OK/ERROR`，`ERROR` 时退出码为 1。实际文件修改时间距现在不超过阈值（含等于）返回 `OK`；超过阈值、未来修改时间、无效阈值、文件不存在、目录、无读取权限或读取元数据失败均返回 `ERROR`。Bash 使用 GNU `stat/date`；PowerShell 读取 `LastWriteTimeUtc` 并尝试以共享只读方式打开文件以检查可读性，不扫描正文、不写文件。
+- 警告 `LOG_ACTIVITY_NOT_HEALTH` 提醒调用方：日志不更新不等于应用卡死，更新也不证明服务健康；低频业务、日志切割和时钟偏差可能误报。应选择持续写入的实际日志文件，结合原有端口及 HTTP 检查使用，不能展示为“已确认应用夯住”。本功能不读取日志内容、匹配 ERROR 关键字或自动重启应用。
+- 同轮 `.xlsx` 导出自动包含新项，仍为六类、固定九列、四边细边框及 24 磅行高。原始历史快照不变，升级后读取历史轮次也会生成新项，无需重审、重新提取或数据库迁移。
 
 #### `GET /api/systems/{system_id}/monitor-commands.xlsx?run_id={run_id}`
 

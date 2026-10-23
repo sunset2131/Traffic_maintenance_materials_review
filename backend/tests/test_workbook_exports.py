@@ -88,7 +88,7 @@ class WorkbookExportsTest(unittest.TestCase):
         original = copy.deepcopy(payload)
         monitor = generate_monitor_commands(payload)
         items = monitor["categories"][0]["items"]
-        self.assertEqual(monitor["generator_version"], "monitor-commands-v2")
+        self.assertEqual(monitor["generator_version"], "monitor-commands-v3")
         self.assertEqual(items[0]["ip_list"], ["10.0.0.1"])
         self.assertEqual((items[0]["alarm_level"], items[0]["check_interval_seconds"]), (5, 120))
         self.assertEqual((items[2]["alarm_level"], items[2]["check_interval_seconds"]), (4, 300))
@@ -182,8 +182,9 @@ class WorkbookExportsTest(unittest.TestCase):
         for category in monitor["categories"]:
             for item in category["items"]:
                 numeric = item["commands"]["bash"]["output"]["type"] == "number"
-                self.assertEqual(item["alarm_level"], 4 if numeric else 5)
-                self.assertEqual(item["check_interval_seconds"], 300 if numeric else 120)
+                warning_check = numeric or item["check_type"] == "log_recently_updated"
+                self.assertEqual(item["alarm_level"], 4 if warning_check else 5)
+                self.assertEqual(item["check_interval_seconds"], 300 if warning_check else 120)
                 self.assertTrue(item["expected_business_impact"])
                 for command in item["commands"].values():
                     self.assertNotIn("\n", command["command"])

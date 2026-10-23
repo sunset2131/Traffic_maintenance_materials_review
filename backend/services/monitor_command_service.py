@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from services.monitor_command_templates import build_command
 
-GENERATOR_VERSION = "monitor-commands-v2"
+GENERATOR_VERSION = "monitor-commands-v3"
 EXECUTION_LABELS = {
     "local": "适用于本机", "remote": "适用于所有机器",
     "kubeconfig": "适用于所有机器（需配置集群访问权限）",
@@ -16,6 +16,7 @@ EXECUTION_LABELS = {
 BUSINESS_IMPACTS = {
     "icmp_alive": "ICMP 不可达时，主机上的服务可能无法访问；也可能是网络或 ICMP 策略限制，需结合其他监控确认。",
     "process_exists": "目标进程不存在可能导致对应中间件或业务服务不可用；进程存在不等于服务功能正常。",
+    "log_recently_updated": "日志超过设定时间未更新可能提示应用处理停滞或日志写入异常，但不能据此判定应用卡死；低频业务、日志切割、文件路径或权限问题也可能触发 ERROR。",
     "http_status": "接口不可达或返回非预期状态时，相关调用和系统集成可能失败；本项仅检查 GET 可达性。",
     "k8s_service_ready": "服务缺少就绪端点时，依赖该容器服务的请求可能无法正常处理。",
     "tcp_connect_latency_ms": "连接耗时升高可能拖慢对应连接或调用；是否告警需结合实际业务阈值。",
@@ -34,11 +35,13 @@ CHECK_NAMES = {
     "disk_total_bytes": "文件系统总容量", "disk_free_bytes": "文件系统可用容量",
     "disk_used_percent": "文件系统使用率", "http_status": "HTTP 状态",
     "http_latency_ms": "HTTP 响应耗时", "k8s_service_ready": "容器服务就绪",
+    "log_recently_updated": "日志更新检测",
 }
 PLACEHOLDERS = {
     "host": "__FILL_HOST__", "port": "__FILL_PORT__", "url": "__FILL_URL__",
     "process_name": "__FILL_PROCESS_NAME__", "context": "__FILL_KUBECONFIG_CONTEXT__",
     "namespace": "__FILL_NAMESPACE__", "service_name": "__FILL_SERVICE_NAME__",
+    "log_path": "__FILL_LOG_FILE__", "max_idle_minutes": "__FILL_MAX_IDLE_MINUTES__",
     "host_binding": None,
 }
 ASSET_IPS = ("VIP", "业务网IPV4", "承载网IP", "存储网IP")
@@ -166,6 +169,27 @@ def _middleware_row(categories, context, sheet, values):
         warnings.append({"code": "HOST_BINDING_UNRESOLVED", "message": "请在实际被监控主机本机执行，不能唯一绑定主机。"})
     _add(categories, "middleware_business", context, label, "process_exists", target,
          [server_field, product_field], binding, parameters, shell_missing, warnings)
+    _log_item(categories, context, sheet, values, label, target, binding, server_field, product_field)
+
+
+def _log_item(categories, context, sheet, values, label, target, binding, server_field, product_field):
+    log_field = _field(sheet, values, "日志路径", "日志文件路径", "日志文件")
+    path, reason = _validate(log_field, _log_file)
+    target = dict(target)
+    if path:
+        target["log_path"] = path
+    parameters, shell_missing = {}, {}
+    for shell in ("bash", "powershell"):
+        compatible = bool(path and (path.startswith("/") if shell == "bash" else re.match(r"^[A-Za-z]:[\\/]", path)))
+        parameters[shell] = {"log_path": path if compatible else PLACEHOLDERS["log_path"],
+                             "max_idle_minutes": PLACEHOLDERS["max_idle_minutes"]}
+        shell_missing[shell] = [] if compatible else [_missing("log_path", "platform_mismatch" if path else reason)]
+    warnings = [{"code": "LOG_ACTIVITY_NOT_HEALTH", "message": "仅检查指定文件的修改时间，不扫描日志正文，不证明应用卡死或业务正常。仅适合持续产生日志的场景；请考虑低频业务、日志切割及主机时钟偏差，并填写实际日志文件和合理阈值。"}]
+    if binding:
+        warnings.append({"code": "HOST_BINDING_UNRESOLVED", "message": "请在实际被监控主机本机执行，不能唯一绑定主机。"})
+    _add(categories, "middleware_business", context, label, "log_recently_updated", target,
+         [server_field, product_field, log_field], [*binding, _missing("max_idle_minutes", "missing")],
+         parameters, shell_missing, warnings)
 
 
 def _disk_row(categories, context, sheet, values):
@@ -262,7 +286,7 @@ def _add(categories, category, context, label, check, target, fields, missing,
         text, dependencies = build_command(shell, check, values, mode)
         command_missing = _unique([*missing, *((shell_missing or {}).get(shell, []))])
         commands[shell] = {
-            "execution": "kubeconfig" if category == "container" else "local" if check.startswith("disk_") or check == "process_exists" else "remote",
+            "execution": "kubeconfig" if category == "container" else "local" if check.startswith("disk_") or check in {"process_exists", "log_recently_updated"} else "remote",
             "readiness": "template" if command_missing else "ready", "missing_parameters": command_missing,
             "command": text, "dependencies": dependencies, "output": _output(check),
         }
@@ -274,7 +298,7 @@ def _add(categories, category, context, label, check, target, fields, missing,
     item_id = ":".join(str(part) for part in (context.get("review_domain"), context.get("source_run_id"), category, context["workbook"], context["sheet_index"],
                                              context["row_number"], check, *(field.column for field in fields)))
     output = _output(check)
-    status_check = output["type"] == "status"
+    status_check = output["type"] == "status" and check != "log_recently_updated"
     ip = _ip(target.get("host"))
     if not ip and target.get("url"):
         ip = _ip(urlsplit(target["url"]).hostname)
@@ -417,6 +441,13 @@ def _url(value):
 def _path(value):
     text = _plain(value)
     return text if text and (text.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", text)) else None
+
+
+def _log_file(value):
+    text = _path(value)
+    if not text or any(character in text for character in "*?[]"):
+        return None
+    return text if re.search(r"\.(?:log|out|err|txt)(?:\.[0-9-]+)?$", text, re.IGNORECASE) else None
 
 
 def _namespace(value):

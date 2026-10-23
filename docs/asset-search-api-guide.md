@@ -100,6 +100,7 @@
 3. 执行 `localinstall\runtime\python\python.exe backend\scripts\manage_database.py upgrade`，显式升级至 `20261020_02`。无论是否开启检索，升级本版后端都应先升级 schema；原业务数据不会被清空。
 4. 实际 `.env` 增加 `ASSET_QA_ENABLED=true`。复杂问法/手册补查需另配 `ASSET_QA_AI_BASE_URL`、`ASSET_QA_AI_API_KEY`、`ASSET_QA_AI_MODEL`；不自动使用审核密钥。未配置模型时，确定性查询、台账追问及进度查询仍可用，手册补查会提示不可用。
 5. 历史数据先预检：`localinstall\runtime\python\python.exe backend\scripts\backfill_asset_indexes.py`。确认后加 `--apply` 创建索引任务，可附 `--system-id 9` 或 `--run-id 35`。失败索引可加 `--retry-failed --apply` 重排；不会覆盖已就绪索引。脚本本身不调用 AI、不重审、不发邮件。
+   查看所有历史轮次（包含尚未创建索引记录的轮次）可运行 `localinstall\runtime\python\python.exe backend\scripts\list_asset_indexes.py`；支持 `--system-id 9`、`--domain B|M|S|S-OS` 和 `--json`。该脚本只读，不会创建或重排索引。
 6. 用原 `project.bat` 启动。仍只运行一个 API 协调器，不能通过增加 Uvicorn workers 提高问答并发。历史索引只有显式 apply 才创建；启用后的新审核和人工确认通过会自动排队索引。
 
 默认：8 个问答执行槽（可调 1—32）、32 个排队问题、排队 30 秒、执行总预算 120 秒、单模型调用 60 秒、单问题默认最多 3 次模型调用（可调 1—6）。正常问答由 AI 生成工具调用并根据查询结果继续处理；补查文档和最终字段选择共享剩余调用预算，不无限重试。并发独立于审核的 3 个模型槽及说明生成槽；上游同账号配额、网络和同机硬件仍共享。服务器数据库还需为检索独立连接池预留 2 条连接。

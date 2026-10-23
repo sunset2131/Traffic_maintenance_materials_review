@@ -69,7 +69,7 @@ class MonitorCommandServiceTest(unittest.TestCase):
         self.assertEqual(len(found["host"]), 9)
         self.assertEqual(len(found["database"]), 2)
         self.assertEqual(len(found["disk"]), 3)
-        self.assertEqual(len(found["middleware_business"]), 6)
+        self.assertEqual(len(found["middleware_business"]), 8)
         self.assertEqual(len(found["interface"]), 4)
         self.assertTrue(all("source_run_id" in item["source"] for items in found.values() for item in items))
         self.assertEqual(len({item["item_id"] for items in found.values() for item in items}),

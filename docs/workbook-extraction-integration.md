@@ -1,6 +1,6 @@
 # 提取数据对接指南
 
-更新时间：2026-10-16
+更新时间：2026-10-23
 
 本文面向需要获取主机、程序、接口、容器和账号数据的外部应用，描述当前后端的实际行为。完整接口清单见 [后端接口清单](backend-api-inventory.md)。
 
@@ -28,11 +28,13 @@ curl "http://192.168.70.86:9089/api/systems/5/monitor-commands?run_id=14"
 
 类别和 Shell 命令对象示例见 [后端接口清单的监控命令接口章节](backend-api-inventory.md)。
 
-### 单行命令与告警参考配置（v2）
+### 单行命令与告警参考配置（v3）
 
-`generator_version=monitor-commands-v2` 保留原字段，并返回单行双 Shell 命令。item 新增 `ip_list`（目标有效 IP 数组，未知/域名不解析）、`monitor_service_name`、`alarm_level`、`check_interval_seconds`（秒）、`expected_business_impact`（按类型生成的参考说明）。Shell 对象新增 `execution_label`：本机进程/磁盘为“适用于本机”，其他机器对我方 ICMP/TCP/HTTP 拨测为“适用于所有机器”，K8S 为“适用于所有机器（需配置集群访问权限）”。原 `execution` 字段继续返回。
+`generator_version=monitor-commands-v3` 保留 v2 字段，并返回单行双 Shell 命令。item 包含 `ip_list`（目标有效 IP 数组，未知/域名不解析）、`monitor_service_name`、`alarm_level`、`check_interval_seconds`（秒）、`expected_business_impact`（按类型生成的参考说明）。Shell 对象包含 `execution_label`：本机进程/磁盘/日志为“适用于本机”，其他机器对我方 ICMP/TCP/HTTP 拨测为“适用于所有机器”，K8S 为“适用于所有机器（需配置集群访问权限）”。原 `execution` 字段继续返回。
 
 状态类 ICMP、TCP连通、HTTP状态、进程存在和K8S就绪为5级、120秒；耗时、磁盘容量与使用率为4级、300秒。检测间隔是参考排期，不是5秒拨测超时。影响说明不调用 AI，不代表已有故障；数值项的告警阈值需人工配置。Bash 普通进程命令使用 pgrep；PowerShell 命令交给独立 `powershell.exe -NoProfile -Command` 进程执行，失败 `exit 1` 会结束执行进程，不能通过调用块隔离交互会话。
+
+v3 增加 `middleware_business` 下的 `log_recently_updated`（日志更新检测）：每条中间件行从 `日志路径/日志文件路径/日志文件` 读取明确的绝对日志文件路径；目录、不确定值和不支持的文件名保留 `__FILL_LOG_FILE__`。自动识别限 `.log/.out/.err/.txt` 及数字/日期后缀，不证明实际文件存在。`__FILL_MAX_IDLE_MINUTES__` 始终待人工填写，表示允许停止更新的整数分钟数，与检测周期分开。两种 Shell 都在本机执行，Linux/Windows 路径不互译；输出 OK/ERROR，但作为预警按4级、300秒生成。文件过期、不可读、不存在、不是普通文件、阈值无效或修改时间在未来均 ERROR，失败退出码1。命令仅读取元数据并检查可读性，不扫描正文，不判定应用卡死，也不猜测日志目录下的文件。调用方须保留 `LOG_ACTIVITY_NOT_HEALTH` 警告，考虑低频业务、日志切割和时钟偏差。原 JSON/XLSX 路由不变，导出自动包含此项，历史快照无需重提取；完整契约见 [后端接口清单](backend-api-inventory.md)。
 
 ### Excel 下载
 

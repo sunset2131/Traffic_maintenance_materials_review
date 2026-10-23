@@ -411,6 +411,12 @@ AI-1/
 | `GET/PUT` | `/api/systems/{system_id}/contacts` | 查询或覆盖负责人 |
 `/api/review-runs/{run_id}/notifications` 和确认交维邮件相关 API 已不再注册。原审核通知记录及交维邮件历史仍保留在数据库中，但不提供应用内查询或发送入口。`POST /api/review`、`POST /api/test/raw` 和 `POST /api/test/pipeline` 是保留的调试接口。
 
+## 日志更新监控参考
+
+监控命令生成器 `monitor-commands-v3` 在“中间件/业务”增加“日志更新检测”（`log_recently_updated`），原 `GET /api/systems/{system_id}/monitor-commands` 及 `.xlsx` 接口、域和轮次筛选保持不变。根据资产表中间件行的日志字段生成单行 Bash/PowerShell 参考命令，仅适用于本机：日志超过人工填写的分钟阈值未更新，或文件/权限异常时返回 `ERROR`，否则 `OK`；不执行命令、不扫描日志正文、不使用 AI。
+
+日志路径只有目录、缺失或不确定时保留 `__FILL_LOG_FILE__`；阈值始终保留 `__FILL_MAX_IDLE_MINUTES__`，不猜默认值。此项按4级预警、5分钟检测周期生成，与阈值分钟数不是同一概念。日志不更新不能证明应用卡死，低频业务、日志切割或时钟偏差均可能误报，应结合端口/HTTP检测判断。原六类监控 XLSX 自动包含此项并保留边框和固定行高；无需新增依赖、数据库迁移或重新审核，部署后端并重启即可。前端仅需按需补充类型/参数中文标签，不涉及布局修改。详见 [前端接口调用指南](docs/frontend-api-guide.md) 与 [后端接口清单](docs/backend-api-inventory.md)。
+
 ## 数据与备份
 
 默认数据库为 `data/ai_review.db`，主要保存以下数据：

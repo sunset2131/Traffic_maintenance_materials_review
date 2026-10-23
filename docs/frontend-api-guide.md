@@ -516,6 +516,16 @@ const monitor = await apiJson<MonitorResponse>(
 
 `ready` 只表示参数完整，不能表示目标存活。`template` 需要用户补齐参数；命令生成接口不会执行命令。
 
+### 日志更新检测（monitor-commands-v3）
+
+原 JSON/XLSX 路由及 `run_id/review_domain` 参数不变，`middleware_business.items` 中每条中间件登记增加 `check_type=log_recently_updated`，无需前端发起新请求，也不增加类别。
+
+- 展示名使用 `title/monitor_service_name`；如前端维护检查类型字典，请添加 `log_recently_updated: 日志更新检测`，参数字典添加 `log_path: 日志文件`、`max_idle_minutes: 允许未更新时长（分钟）`，目标字典添加 `log_path: 日志文件`。这是字段文案适配，不要求布局变化。
+- 仍展示后端给出的 `commands.*.execution_label`、`missing_parameters` 和 `warnings`。日志项始终需人工填写 `__FILL_MAX_IDLE_MINUTES__`；文件缺失/仅目录时还需填写 `__FILL_LOG_FILE__`。不要把阈值代填为检测间隔，或从目录猜文件名；Linux/Windows 路径不自动互译。
+- 告警参考为 4 级、300 秒，即使 `output.type=status` 也不能自行改为 5 级/120 秒，应直接使用后端值。阈值是允许日志不更新的分钟数，不是检测间隔。
+- 此项仅为“日志更新检测”，不展示成“应用卡死检测”。`LOG_ACTIVITY_NOT_HEALTH` 提醒低频业务、日志切割等误报可能。命令只生成不执行；下载接口已自动包含新项，不需前端拼表。
+- 历史轮次读取同样会生成新项，原快照不改动，不需触发审核或摘要重生成。
+
 下载监控 Excel：
 
 ```ts

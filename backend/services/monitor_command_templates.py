@@ -19,6 +19,13 @@ def build_command(shell, check_type, parameters, process_mode="executable"):
 def _bash(check_type, value, process_mode):
     fail = "echo ERROR; exit 1"
     ok = "echo OK"
+    if check_type == "log_recently_updated":
+        script = f"file={value['log_path']}; minutes={value['max_idle_minutes']}; "
+        script += '[[ $minutes =~ ^[1-9][0-9]{0,8}$ && -f "$file" && -r "$file" ]] && '
+        script += 'modified=$(stat -Lc %Y -- "$file" 2>/dev/null) && now=$(date +%s) && '
+        script += '[[ $modified =~ ^[0-9]{1,12}$ && $now =~ ^[0-9]{1,12}$ ]] && '
+        script += '(( 10#$now >= 10#$modified && 10#$now-10#$modified <= minutes*60 ))'
+        return script + f" && {ok} || {{ {fail}; }}", ["stat (GNU coreutils)", "date"]
     if check_type == "icmp_alive":
         return f"timeout 5 ping -c 1 -W 5 -- {value['host']} >/dev/null 2>&1 && {ok} || {{ {fail}; }}", ["timeout", "ping"]
     if check_type.startswith("tcp_connect_"):
@@ -59,6 +66,12 @@ def _bash(check_type, value, process_mode):
 
 
 def _powershell(check_type, value, process_mode):
+    if check_type == "log_recently_updated":
+        script = f"$minutes={value['max_idle_minutes']}; if ($minutes -cnotmatch '^[1-9][0-9]{{0,8}}$') {{ throw 'invalid threshold' }}; "
+        script += f"$file=Get-Item -LiteralPath {value['log_path']} -Force; if ($file -isnot [IO.FileInfo]) {{ throw 'not a file' }}; "
+        script += "$stream=[IO.File]::Open($file.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)); $stream.Dispose(); "
+        script += "$age=([DateTime]::UtcNow-$file.LastWriteTimeUtc).TotalSeconds; if ($age -ge 0 -and $age -le ([int64]$minutes)*60) { 'OK' } else { 'ERROR'; exit 1 }"
+        return script, ["Get-Item", ".NET File"]
     if check_type == "icmp_alive":
         script = f"$ping=New-Object System.Net.NetworkInformation.Ping\ntry {{ $reply=$ping.Send({value['host']},5000); if ($reply.Status -eq 'Success') {{ 'OK' }} else {{ 'ERROR'; exit 1 }} }} finally {{ $ping.Dispose() }}"
         return script, [".NET Ping"]
