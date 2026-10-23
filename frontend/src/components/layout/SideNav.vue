@@ -1,11 +1,11 @@
 <template>
   <aside
-    class="fixed inset-y-0 left-0 z-50 flex h-screen w-[240px] shrink-0 flex-col border-r border-slate-200/70 bg-white/80 backdrop-blur-md transition-transform lg:static lg:z-auto lg:translate-x-0"
+    class="side-nav fixed inset-y-0 left-0 z-50 flex h-screen shrink-0 flex-col border-r border-slate-200/70 bg-white/80 backdrop-blur-md transition-transform lg:static lg:z-auto lg:translate-x-0"
     :class="open ? 'translate-x-0' : '-translate-x-full'"
   >
-    <div class="min-h-0 flex-1 overflow-y-auto px-3 py-5">
+    <div class="side-nav-body min-h-0 flex-1 overflow-y-auto">
       <div v-for="group in groups" :key="group.label" class="mb-5 last:mb-0">
-        <p class="px-3 pb-2 text-[0.68rem] font-semibold uppercase tracking-wider text-slate-400">
+        <p class="nav-group-title pb-2 font-semibold uppercase tracking-wider text-slate-400">
           {{ group.label }}
         </p>
         <div class="flex flex-col gap-1">
@@ -20,7 +20,7 @@
           >
             <component :is="item.icon" :size="17" class="shrink-0 transition-transform group-hover:scale-105" />
             <span class="min-w-0 flex-1 truncate text-left">{{ item.label }}</span>
-            <span v-if="item.count" class="num rounded-full border border-slate-200/60 bg-slate-100/80 px-2 py-0.5 text-[0.68rem] font-semibold text-slate-500">
+            <span v-if="item.count" class="nav-count num rounded-full border border-slate-200/60 bg-slate-100/80 px-2 py-0.5 font-semibold text-slate-500">
               {{ item.count }}
             </span>
           </button>
