@@ -25,44 +25,11 @@
 
 ---
 
-## 2. 部署和初始化
-
-推荐 PostgreSQL 15。资产台账迁移版本是 `20261023_01`。停服并备份数据库后，在项目根目录运行：
-
-```powershell
-.\localinstall\runtime\python\python.exe -B -X utf8 .\backend\scripts\manage_database.py upgrade
-.\localinstall\runtime\python\python.exe -B -X utf8 .\backend\scripts\manage_database.py check
-```
-
-应用不会在启动时自动修改数据库。若未迁移，台账接口返回 `503 ASSET_LEDGER_SCHEMA_NOT_READY`。
-
-审核保存时创建同步任务，独立 `asset-ledger` worker 负责处理。查看状态：
-
-```http
-GET /api/asset-ledger/sync-status/{system_id}/{review_domain}
-```
-
-历史回填默认只读预检：
-
-```powershell
-.\localinstall\runtime\python\python.exe -B -X utf8 .\backend\scripts\backfill_asset_ledger.py
-```
-
-检查结果并备份后才使用 `--apply`：
-
-```powershell
-.\localinstall\runtime\python\python.exe -B -X utf8 .\backend\scripts\backfill_asset_ledger.py --system-id 12 --domain B --apply
-```
-
-回填可用 `--system-id`、`--domain B|M|S|S-OS`、`--run-id` 缩小范围。回填创建异步任务，不修改原始审核快照。
-
----
-
-## 3. 清单目录
+## 2. 清单目录
 
 接口调用方应以 `GET /api/asset-ledger/table-catalog?domain=B` 的注册表结果作为机器可读字段目录。正式字段全部是固定列；模板增加正式字段时，必须更新注册表、PostgreSQL migration、接口文档和测试。
 
-### 3.1 B/M/S 应用系统清单
+### 2.1 B/M/S 应用系统清单
 
 | table_code | 中文名 / Sheet |
 |---|---|
@@ -82,7 +49,7 @@ GET /api/asset-ledger/sync-status/{system_id}/{review_domain}
 
 K8S 清单可选。缺少 K8S 文件时状态为 `absent`，不会生成空记录或清理已有正式数据。
 
-### 3.2 S-OS 清单
+### 2.2 S-OS 清单
 
 | table_code | 中文名 / Sheet |
 |---|---|
@@ -92,7 +59,7 @@ K8S 清单可选。缺少 K8S 文件时状态为 `absent`，不会生成空记�
 | `user_plan` | 用户规划 / 用户规划 |
 | `network_mapping` | 网络映射关系 / 网络映射关系 |
 
-### 3.3 固定字段代码
+### 2.3 固定字段代码
 
 字段代码和 Excel 中文表头对应如下。HTTP catalog 返回的 `field_code` 为数据库列名；业务字段类型目前均以 `TEXT` 暴露，数值和日期字段另有数据库生成的查询辅助列，但不是外部写入字段。
 
@@ -116,7 +83,7 @@ K8S 清单可选。缺少 K8S 文件时状态为 `absent`，不会生成空记�
 
 ---
 
-## 4. 公共字段和工作表状态
+## 3. 公共字段和工作表状态
 
 每条正式记录还包含以下公共列：
 
@@ -144,13 +111,13 @@ K8S 清单可选。缺少 K8S 文件时状态为 `absent`，不会生成空记�
 
 ---
 
-## 5. HTTP 接口公共约定
+## 4. HTTP 接口公共约定
 
-### 5.1 基础地址和鉴权
+### 4.1 基础地址和鉴权
 
 使用同源路径 `/api/asset-ledger/...`，或按部署环境使用后端地址，例如 `http://127.0.0.1:8005/api/asset-ledger/...`。当前应用本身没有登录或角色鉴权；生产访问应由内网网关、反向代理或调用方后端负责身份认证。浏览器端不得保存 PostgreSQL 密码。
 
-### 5.2 写入请求公共结构
+### 4.2 写入请求公共结构
 
 ```json
 {
@@ -174,15 +141,15 @@ K8S 清单可选。缺少 K8S 文件时状态为 `absent`，不会生成空记�
 
 HTTP 业务字段使用字符串或 `null`。数值字段也建议传字符串，如 `"8080"`。额外字段会被拒绝。
 
-### 5.3 乐观锁流程
+### 4.3 乐观锁流程
 
 查询记录并读取 `id`、`version`；提交修改时将该版本原样作为 `expected_version`；成功后使用响应中的新版本。若收到 `409 ASSET_VERSION_CONFLICT`，重新读取并合并，不能盲目用旧值覆盖。
 
 ---
 
-## 6. HTTP 查询接口
+## 5. HTTP 查询接口
 
-### 6.1 字段目录
+### 5.1 字段目录
 
 ```http
 GET /api/asset-ledger/table-catalog?domain=B
@@ -190,7 +157,7 @@ GET /api/asset-ledger/table-catalog?domain=B
 
 返回 `registry_version`、域、适用清单、`table_code`、物理表名、Sheet、业务键和字段目录。字段条目包含 `field_code`、中文 `label`、`sql_type`、`filterable`、`writable`、`sensitive`。调用方应以该接口作为字段是否存在/可写的依据。
 
-### 6.2 系统域的清单实例和同步状态
+### 5.2 系统域的清单实例和同步状态
 
 ```http
 GET /api/asset-ledger/systems/12/domains/B/tables
@@ -198,7 +165,7 @@ GET /api/asset-ledger/systems/12/domains/B/tables
 
 每个 `items[]` 包含 `table_code`、`table_name`、活动记录 `record_count`、`instance_status`、`last_synced_run_id`、`source_run_id`、来源文件/Sheet、`last_error`、更新时间。无实例记录时状态为 `not_created`。
 
-### 6.3 清单记录分页查询
+### 5.3 清单记录分页查询
 
 ```http
 GET /api/asset-ledger/systems/12/domains/B/tables/middleware/records?keyword=Nginx&offset=0&limit=100
@@ -206,7 +173,7 @@ GET /api/asset-ledger/systems/12/domains/B/tables/middleware/records?keyword=Ngi
 
 参数：`offset` 默认 0；`limit` 默认 100，范围 1～500；`keyword` 最长 200 字，在该表业务列中模糊查询；`include_inactive` 默认 false。返回 `items`、`total`、`offset`、`limit`。记录返回业务列、公共来源列、数值/日期辅助列和 `version`。辅助列由数据库从业务文本派生，不可写。
 
-### 6.4 字段修改历史
+### 5.4 字段修改历史
 
 ```http
 GET /api/asset-ledger/history?system_id=12&review_domain=B&table_code=middleware&record_id=41&field_code=listen_port&limit=100
@@ -214,7 +181,7 @@ GET /api/asset-ledger/history?system_id=12&review_domain=B&table_code=middleware
 
 可选过滤参数：`system_id`、`review_domain`、`table_code`、`record_id`、`field_code`、`operator`、`from`、`to`、`offset`、`limit`（默认 100，最大 500）。返回字段级旧值/新值、操作者、来源系统、原因、数据库角色、来源材料和版本。历史不可由普通接口修改或删除。
 
-### 6.5 同步任务状态
+### 5.5 同步任务状态
 
 ```http
 GET /api/asset-ledger/sync-status/12/B
@@ -222,7 +189,7 @@ GET /api/asset-ledger/sync-status/12/B
 
 返回清单实例状态以及最近 50 个同步任务的 `run_id`、`status`、`attempt_count`、`error_code`、`updated_at`。
 
-### 6.6 手动重新排队最新轮次
+### 5.6 手动重新排队最新轮次
 
 ```http
 POST /api/asset-ledger/sync/12/B
@@ -232,9 +199,9 @@ POST /api/asset-ledger/sync/12/B
 
 ---
 
-## 7. HTTP 写入接口
+## 6. HTTP 写入接口
 
-### 7.1 新增
+### 6.1 新增
 
 ```http
 POST /api/asset-ledger/systems/12/domains/B/tables/middleware/records
@@ -261,7 +228,7 @@ Content-Type: application/json
 
 成功返回 HTTP 201，记录版本从 1 开始。不要提交 `id`、`version`、`record_key`、系统/域或来源字段。
 
-### 7.2 修改
+### 6.2 修改
 
 ```http
 PATCH /api/asset-ledger/systems/12/domains/B/tables/middleware/records/41
@@ -281,7 +248,7 @@ Content-Type: application/json
 
 成功后返回记录，新 `version` 为 8。建议只提交变更字段，不要整行覆盖。
 
-### 7.3 逻辑失效
+### 6.3 逻辑失效
 
 ```http
 POST /api/asset-ledger/systems/12/domains/B/tables/middleware/records/41/inactivate
@@ -301,13 +268,13 @@ Content-Type: application/json
 
 失效后 `record_status=inactive`，数据库更新 `invalidated_at` 并增加版本；默认查询隐藏该记录，传 `include_inactive=true` 可查询。HTTP 不提供物理删除接口。
 
-### 7.4 request_id 重试
+### 6.4 request_id 重试
 
 相同 `request_id` 且请求内容完全相同，返回首次响应；同一 ID 携带不同内容，返回 `409 ASSET_REQUEST_ID_REUSED`。未传 ID 时服务端会生成，但客户端超时后不能可靠地用新请求重放原操作。
 
 ---
 
-## 8. HTTP 错误码
+## 7. HTTP 错误码
 
 | HTTP | code | 含义和处理 |
 |---:|---|---|
@@ -326,9 +293,9 @@ Content-Type: application/json
 
 ---
 
-## 9. PostgreSQL 直接访问和修改
+## 8. PostgreSQL 直接访问和修改
 
-### 9.1 创建专用账号
+### 8.1 创建专用账号
 
 数据库管理员应经密码管理系统创建和轮换凭据。不要使用超级用户、数据库 owner 或审核服务账号连接外部程序。
 
@@ -357,7 +324,7 @@ GRANT asset_ledger_api TO asset_writer;
 
 生产环境逐表授权。不要给外部账号对 `asset_change_history`、`asset_field_catalog`、`asset_ledger_workbook_instances`、`asset_ledger_sync_jobs`、`asset_write_requests`、`asset_projection_jobs` 或触发器函数的写权限，也不要不加审查地授权所有未来表。
 
-### 9.2 只读查询
+### 8.2 只读查询
 
 ```sql
 SELECT id, system_id, review_domain, middleware_name, version_text,
@@ -372,7 +339,7 @@ ORDER BY id;
 
 读取时始终包含 `system_id` 和 `review_domain`。不要只按 IP、主机名或系统名称过滤后将多域结果混成一组。
 
-### 9.3 直连新增
+### 8.3 直连新增
 
 数据库触发器生成 `id`、`record_key`、版本和时间，并写字段级历史。新增无需设置 `app.expected_version`：
 
@@ -394,7 +361,7 @@ COMMIT;
 
 不要设置公共字段或 `version`。数据库自动生成业务键；关键业务键字段不全时会生成来源行类键。
 
-### 9.4 直连修改和 version 检查
+### 8.4 直连修改和 version 检查
 
 写入前先查询当前版本，例如 `version=7`。然后在同一事务中把该值放入 `app.expected_version` 和 UPDATE 条件：
 
@@ -419,7 +386,7 @@ COMMIT;
 
 直连修改不得设置 `id`、系统/域、`record_key`、来源列、版本、创建/更新时间等公共字段。触发器会拒绝修改这些受保护列。
 
-### 9.5 直连逻辑失效
+### 8.5 直连逻辑失效
 
 ```sql
 BEGIN;
@@ -437,7 +404,7 @@ COMMIT;
 
 触发器设置 `invalidated_at`、增加版本并写历史。日常停用使用逻辑失效，不使用 DELETE。
 
-### 9.6 物理删除
+### 8.6 物理删除
 
 外部账号可以按授权拥有 `DELETE` 权限，但业务流程不得把物理删除当作常规操作。物理删除只能通过备份恢复，台账自身不能撤销。
 
@@ -460,7 +427,7 @@ COMMIT;
 
 ---
 
-## 10. 审计和版本机制
+## 9. 审计和版本机制
 
 每次写操作至少记录：操作者、来源系统、原因。HTTP 对应 `operator`、`source_system`、`reason`；直连对应事务级 `app.operator`、`app.source_system`、`app.reason`。
 
@@ -478,7 +445,7 @@ COMMIT;
 
 ---
 
-## 11. 同步错误排查
+## 10. 同步错误排查
 
 先调用：
 
@@ -509,7 +476,7 @@ POST /api/asset-ledger/sync/{system_id}/{review_domain}
 
 ---
 
-## 12. 推荐接入流程
+## 11. 推荐接入流程
 
 ### 只读展示
 
@@ -532,7 +499,7 @@ POST /api/asset-ledger/sync/{system_id}/{review_domain}
 
 ---
 
-## 13. 安全、权限和备份
+## 12. 安全、权限和备份
 
 - 应用没有内置用户鉴权，需由网关或调用方服务进行身份校验。
 - PostgreSQL 外部账号按最小权限创建，生产建议按表授权。
