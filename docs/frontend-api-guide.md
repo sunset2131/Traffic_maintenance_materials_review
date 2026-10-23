@@ -4,7 +4,7 @@
 
 2026-10-21 资产问答：AI 按问题语义选择文字说明和表格，接口调用不变；`result.tables=[]` 代表正常纯文字回答，仍展示 answer、sources、warnings，不据此判断“无结果”。可选 `result.presentation.mode=text|text_and_tables`、`values_verified=true` 表示使用引用取值方案。系统基本信息纳入后台投影版本4，不新增数据库 revision；旧回答不自动重写，详见资产 API 指南。
 
-资产检索/有据问答的完整流程、共享会话、轮询、候选确认、分页、引用及异常处理见 [资产检索与问答接入指南](asset-search-api-guide.md)。当前前端已改为单窗口资产助手，支持数据库共享历史、新建对话、连续追问及确认后删除，不再展示精准检索入口。会话列表使用 GET `/api/asset-qa/conversations`，删除使用 DELETE `/api/asset-qa/conversations/{id}`；不要求令牌，历史长期保留。先升级数据库到 `20261020_02`；当前会话定时轻量刷新使用 `metadata_only=true`，完整回答使用问题 GET。此功能通过独立接口接入，不能把原信息提取接口替换成问答接口。
+资产检索/有据问答的完整流程、共享会话、轮询、候选确认、分页、引用及异常处理见 [资产检索与问答接入指南](asset-search-api-guide.md)。正式资产展示应优先读取 `/api/asset-ledger`，而不是继续渲染 XLSX 快照；修改前读取 `version`，提交 `expected_version`，409 时重新读取并提示合并。台账为 PostgreSQL 独立模块，完整契约和字段目录见 `docs/asset-ledger-integration.md`。
 
 更新时间：2026-10-16
 

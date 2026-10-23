@@ -91,6 +91,15 @@ def force_pass_system(db: Session, system_id: int, review_domain: str | None = N
             prepared_raw_json=raw_json,
             prepared_extractions=extractions,
         )
+        if db.get_bind().dialect.name == "postgresql":
+            try:
+                with db.begin_nested():
+                    from services.asset_ledger.sync import enqueue_sync
+                    enqueue_sync(db, run)
+                db.commit()
+            except Exception:
+                import logging
+                logging.getLogger(__name__).warning("asset_ledger_enqueue_failed run_id=%s", run.id)
         from config import ASSET_QA_ENABLED
         if ASSET_QA_ENABLED and db.get_bind().dialect.name == "postgresql":
             try:

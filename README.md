@@ -18,7 +18,7 @@
 
 回答按问题语义组织：AI 根据真实字段目录及样例理解问法，选择字段编号和查询条件，直接写带引用的自然说明并按需选表格；后端校验引用并提供表格行、统计及材料原值，不允许任意 SQL/Shell。系统介绍读取资产表“系统信息”基本信息及资产登记，没有明确用途时不按名称推测。厂商区分制造与维保关系；全局通过/未通过查询直接读各域最新审核，不依赖资产索引。后台自动升级台账投影至5，不重审、不重传，旧回答保留；此项不新增 schema revision或固定模型调用。
 
-功能默认关闭，需要 PostgreSQL。更新后先停服备份并执行 `localinstall\runtime\python\python.exe backend\scripts\manage_database.py upgrade`（当前 revision `20261020_02`），再配置 `ASSET_QA_ENABLED=true`；历史数据通过 `backend/scripts/backfill_asset_indexes.py` 默认预检，显式 `--apply` 才排队。新的正常审核与人工通过自动排队，索引失败不改变审核结论。
+功能默认关闭，需要 PostgreSQL。更新后先停服备份并执行 `localinstall\runtime\python\python.exe backend\scripts\manage_database.py upgrade`（当前 revision `20261023_01`），再配置 `ASSET_QA_ENABLED=true`；正式资产台账和共享问答均在 PostgreSQL 中工作。数据库未升级时台账接口返回明确的 `503`，不会自动改库。资产台账的字段、版本、审计和外部接入见 `docs/asset-ledger-integration.md`；历史台账通过 `backend/scripts/backfill_asset_ledger.py` 默认预检，显式 `--apply` 才排队。新的审核保存后由独立 worker 异步同步，失败不改变审核结论。
 
 问答使用独立 `ASSET_QA_AI_*` 配置和执行槽，默认 8 路执行、32 个等待问题，排队 30 秒、总执行 120 秒、单模型请求 60 秒，可配置。未配独立模型时台账与进度查询可用，复杂语义和手册补查提示不可用；不抢占审核模型槽，但上游共用配额仍可能限流。保持单 API 协调器，独立检索数据库连接池额外最多 2 条连接，不需要安装新 Python 依赖。
 

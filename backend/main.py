@@ -77,6 +77,7 @@ from address_book_router import router as address_book_router
 from workbook_extraction_router import router as workbook_extraction_router
 from material_template_router import router as material_template_router
 import asset_router
+import asset_ledger_router
 from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
 from services.review_observability import configure_logging
@@ -105,6 +106,15 @@ async def lifespan(app: FastAPI):
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         init_db()
         asset_engine = None
+        ledger_engine = None
+        if engine.dialect.name == "postgresql":
+            from sqlalchemy import create_engine
+            from sqlalchemy.orm import sessionmaker
+            from services.asset_ledger.runtime import AssetLedgerRuntime
+            ledger_engine = create_engine(DATABASE_URL, pool_size=1, max_overflow=0, pool_timeout=5, pool_pre_ping=True, hide_parameters=True, connect_args={"connect_timeout": 10, "options": "-c timezone=UTC -c statement_timeout=120000 -c lock_timeout=5000"})
+            ledger_manager = AssetLedgerRuntime(sessionmaker(ledger_engine, expire_on_commit=False))
+            managers.append(ledger_manager)
+            ledger_manager.start()
         if ASSET_QA_ENABLED and engine.dialect.name == "postgresql":
             from sqlalchemy import create_engine
             from sqlalchemy.orm import sessionmaker
@@ -145,6 +155,8 @@ async def lifespan(app: FastAPI):
             asset_router.SessionLocal = None
             if locals().get("asset_engine") is not None:
                 asset_engine.dispose()
+            if locals().get("ledger_engine") is not None:
+                ledger_engine.dispose()
         finally:
             coordinator.close()
 
@@ -178,6 +190,7 @@ app.include_router(address_book_router, prefix="/api")
 app.include_router(workbook_extraction_router, prefix="/api")
 app.include_router(material_template_router, prefix="/api")
 app.include_router(asset_router.router, prefix="/api")
+app.include_router(asset_ledger_router.router, prefix="/api")
 app.add_middleware(RequestRuntimeMiddleware)
 
 

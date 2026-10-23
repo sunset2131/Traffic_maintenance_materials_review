@@ -1,6 +1,6 @@
 # 后端接口清单
 
-资产问答语义升级不新增HTTP路径：模型读取真实字段目录、按字段编号查询，支持自然段落引用及按需表格；内部新增vendor精确匹配真实厂商/维保字段。全局交维按各域最新审核分通过/未通过，不依赖资产索引；原作用域限制保留。投影版本5自动重建，数据库 revision仍为20261020_02。参数、来源校验与前端边界详见资产 API 指南文首。
+资产问答语义升级不新增HTTP路径：模型读取真实字段目录、按字段编号查询，支持自然段落引用及按需表格；内部新增vendor精确匹配真实厂商/维保字段。全局交维按各域最新审核分通过/未通过，不依赖资产索引；原作用域限制保留。正式台账新增 `/api/asset-ledger` 查询、同步状态、历史、版本控制写入接口，详见 `docs/asset-ledger-integration.md`。数据库 revision为 `20261023_01`。
 
 2026-10-21 资产问答：原问题/轮询接口不变；result.answer 按语义说明，tables 可为空，新增可选 presentation（mode=text|text_and_tables、values_verified=true）；GET `/api/asset-search` 的 kind 增加 system。系统基本信息从已有工作簿快照进入投影版本4，后台重建，无新增 schema revision或依赖。详见资产检索 API 指南。
 

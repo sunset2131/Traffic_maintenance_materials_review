@@ -140,6 +140,17 @@
               <span class="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-600 border border-blue-200/60">
                 共 {{ displaySheets.length }} 个工作表
               </span>
+              <button
+                type="button"
+                class="inline-flex h-5 w-5 shrink-0 cursor-help items-center justify-center rounded-full bg-slate-100 text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                aria-label="查看数据来源"
+                @mouseenter="showSourceTip"
+                @mouseleave="hideSourceTip"
+                @focus="showSourceTip"
+                @blur="hideSourceTip"
+              >
+                <AlertCircle :size="14" />
+              </button>
               <span
                 v-if="isMerged"
                 class="max-w-[28rem] truncate rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 border border-slate-200/60"
@@ -198,55 +209,6 @@
         <p v-if="downloadError" class="border-t border-slate-100 bg-rose-50/80 px-5 py-2 text-xs text-rose-700">
           {{ downloadError }}
         </p>
-
-        <!-- 工作簿来源元信息栏 -->
-        <div
-          class="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-100 bg-slate-50/40 px-5 py-2.5 text-xs"
-        >
-          <span class="font-medium text-slate-400">数据来源</span>
-          <div
-            v-for="item in metaWorkbooks"
-            :key="item.key"
-            class="flex flex-wrap items-center gap-1.5"
-          >
-            <span class="font-semibold text-slate-700">{{ item.label }}</span>
-
-            <!-- 合并模式：来源域各有各的材料文件，状态与文件名都按域成对列出，
-                 只挂一个总文件名会让人以为那份文件属于所有域 -->
-            <template v-if="item.data.sources?.length">
-              <span
-                v-for="source in item.data.sources"
-                :key="source.review_domain"
-                class="flex items-center gap-1.5"
-              >
-                <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(source.status)" :title="source.error?.message || ''">
-                  {{ reviewDomainLabel(source.review_domain) }}·{{ workbookStatusText(source.status) }}
-                </span>
-                <span v-if="source.source_file" class="max-w-56 truncate text-slate-400" :title="source.source_file">
-                  {{ source.source_file }}
-                </span>
-              </span>
-            </template>
-
-            <!-- 单轮模式：只有一个工作簿状态与一个来源文件 -->
-            <template v-else>
-              <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(item.data.status)">
-                {{ workbookStatusText(item.data.status) }}
-              </span>
-              <span class="max-w-64 truncate text-slate-400" :title="item.data.source_file">{{ item.data.source_file || '未提交' }}</span>
-            </template>
-
-            <span v-if="item.data.changes?.status === 'changed'" class="rounded bg-amber-50 px-1.5 py-0.5 text-[0.7rem] text-amber-700 border border-amber-200" :title="formatChangesTooltip(item.data.changes)">
-              有变更
-            </span>
-            <span v-else-if="item.data.changes?.status === 'baseline'" class="text-[0.7rem] text-slate-400" title="本轮为该工作簿的首轮基准数据">
-              首轮基准
-            </span>
-            <span v-if="item.data.error?.message" class="text-rose-600">
-              （{{ item.data.error.message }}）
-            </span>
-          </div>
-        </div>
 
         <!-- Sheet 页签选择栏：工作表较多时换行铺开，不横向滚动，避免页签被挤出屏幕 -->
         <div class="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
@@ -435,6 +397,66 @@
         </div>
       </AppCard>
     </template>
+
+    <!-- 数据来源浮层：悬停「!」时展示，沿用审核报告正文的浮层样式，不占用页面高度 -->
+    <Teleport to="body">
+      <div
+        v-if="sourceTipVisible"
+        class="pointer-events-none fixed z-[90] rounded-xl border border-slate-200/90 bg-white/95 px-4 py-3 shadow-[var(--shadow-pop)] backdrop-blur-md"
+        :style="sourceTipStyle"
+        role="tooltip"
+      >
+        <div class="flex flex-wrap items-baseline gap-x-2">
+          <p class="text-sm font-semibold text-slate-800">数据来源</p>
+          <p class="text-[0.7rem] text-slate-400">共 {{ metaWorkbooks.length }} 类工作簿</p>
+        </div>
+        <p v-if="isMerged" class="mt-0.5 text-[0.7rem] text-slate-500">合并来源：{{ mergedSourceText }}</p>
+        <ul v-if="metaWorkbooks.length" class="mt-2 space-y-2.5">
+          <li
+            v-for="item in metaWorkbooks"
+            :key="item.key"
+            class="border-t border-slate-100 pt-2 first:border-t-0 first:pt-0"
+          >
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <span class="min-w-24 font-semibold text-slate-700">{{ item.label }}</span>
+
+              <!-- 合并模式：来源域各有各的材料文件，状态与文件名按域成对列出 -->
+              <template v-if="item.data.sources?.length">
+                <span
+                  v-for="source in item.data.sources"
+                  :key="source.review_domain"
+                  class="flex items-center gap-1.5"
+                >
+                  <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(source.status)" :title="source.error?.message || ''">
+                    {{ reviewDomainLabel(source.review_domain) }}·{{ workbookStatusText(source.status) }}
+                  </span>
+                  <span v-if="source.source_file" class="max-w-64 truncate text-slate-400" :title="source.source_file">
+                    {{ source.source_file }}
+                  </span>
+                </span>
+              </template>
+
+              <!-- 单轮模式：只有一个工作簿状态与一个来源文件 -->
+              <template v-else>
+                <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(item.data.status)">
+                  {{ workbookStatusText(item.data.status) }}
+                </span>
+                <span class="max-w-72 truncate text-slate-400" :title="item.data.source_file">{{ item.data.source_file || '未提交' }}</span>
+              </template>
+
+              <span v-if="item.data.changes?.status === 'changed'" class="rounded bg-amber-50 px-1.5 py-0.5 text-[0.7rem] text-amber-700 border border-amber-200" :title="formatChangesTooltip(item.data.changes)">
+                有变更
+              </span>
+              <span v-else-if="item.data.changes?.status === 'baseline'" class="text-[0.7rem] text-slate-400" title="本轮为该工作簿的首轮基准数据">
+                首轮基准
+              </span>
+            </div>
+            <p v-if="item.data.error?.message" class="mt-1 text-[0.7rem] text-rose-600">{{ item.data.error.message }}</p>
+          </li>
+        </ul>
+        <p v-else class="mt-2 text-slate-400">本轮没有可用的来源工作簿。</p>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -458,6 +480,25 @@ const error = ref('')
 const extractions = ref(null)
 // 正在重试的具体来源轮次 id；null 表示当前没有重试在排队。
 const retryingRunId = ref(null)
+
+// 「数据来源」浮层：与审核报告正文一致，悬停「!」时按锚点位置弹出，不占页面高度。
+const sourceTipVisible = ref(false)
+const sourceTipStyle = ref({})
+
+function showSourceTip(event) {
+  const rect = event.currentTarget.getBoundingClientRect()
+  const width = Math.min(620, window.innerWidth - 24)
+  const left = Math.min(Math.max(12, rect.left), window.innerWidth - width - 12)
+  const openUp = rect.bottom + 320 > window.innerHeight
+  sourceTipStyle.value = openUp
+    ? { left: `${left}px`, width: `${width}px`, bottom: `${window.innerHeight - rect.top + 8}px` }
+    : { left: `${left}px`, width: `${width}px`, top: `${rect.bottom + 8}px` }
+  sourceTipVisible.value = true
+}
+
+function hideSourceTip() {
+  sourceTipVisible.value = false
+}
 const downloadingXlsx = ref(false)
 const downloadError = ref('')
 const selectedCategory = ref('all') // 'all' 或 WORKBOOK_LABELS 中的工作簿类型
@@ -662,7 +703,7 @@ const showSourceDomainFilter = computed(() => isMerged.value
   && sourceDomainOptions.value.length > 2)
 
 // 某个来源解析失败或沿用旧值时后端会把工作簿整体压成 stale；
-// 各域状态已在「数据来源」里逐条列出，行上还有「已陈旧」标记，这里不再重复提示。
+// 各域状态已在「数据来源」浮层里逐条列出，行上还有「已陈旧」标记，这里不再重复提示。
 
 // 合并后同一行的来源域由 source_review_domain 标识；来源轮次取行上的 source_run_id。
 function rowSourceTitle(row) {

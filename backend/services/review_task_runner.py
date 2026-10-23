@@ -325,6 +325,13 @@ def _persist_result(
             task.error_message = None
             task.request_payload_json = None
             from config import ASSET_QA_ENABLED
+            if db.get_bind().dialect.name == "postgresql":
+                try:
+                    with db.begin_nested():
+                        from services.asset_ledger.sync import enqueue_sync
+                        enqueue_sync(db, run)
+                except Exception as exc:
+                    logger.warning("asset_ledger_enqueue_failed run_id=%s error_type=%s", run.id, type(exc).__name__)
             if ASSET_QA_ENABLED and db.get_bind().dialect.name == "postgresql":
                 try:
                     with db.begin_nested():

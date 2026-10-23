@@ -109,6 +109,9 @@ def fact_keys(kind, name, data):
 
 
 def build_assets(db, index):
+    from services.asset_ledger.projection import build_current_ledger_assets
+    if build_current_ledger_assets(db, index):
+        return
     run = db.get(ReviewRun, index.run_id)
     if run is None:
         return
