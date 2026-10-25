@@ -256,6 +256,7 @@
                         :system-id="systemId"
                         :run-id="isAggregate ? null : runId"
                         :review-domain="panelReviewDomain"
+                        :review-domains="selectedSystem?.review_domains || []"
                         :rounds="runs"
                       />
                       <MonitorCommandsView

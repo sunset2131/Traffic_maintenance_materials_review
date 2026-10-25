@@ -1,6 +1,6 @@
 # 资产台账接口与数据库操作手册
 
-版本：2026-10-23
+版本：2026-10-25
 
 适用对象：前端开发人员、CMDB/资产平台开发人员、数据库管理员、运维人员
 
@@ -179,7 +179,91 @@ GET /api/asset-ledger/systems/12/domains/B/tables/middleware/records?keyword=Ngi
 GET /api/asset-ledger/history?system_id=12&review_domain=B&table_code=middleware&record_id=41&field_code=listen_port&limit=100
 ```
 
-可选过滤参数：`system_id`、`review_domain`、`table_code`、`record_id`、`field_code`、`operator`、`from`、`to`、`offset`、`limit`（默认 100，最大 500）。返回字段级旧值/新值、操作者、来源系统、原因、数据库角色、来源材料和版本。历史不可由普通接口修改或删除。
+所有过滤参数保持可选：`system_id`、`review_domain`、`table_code`、`record_id`、`field_code`、`operator`、`from`、`to`、`source_type`、`operation`、`request_id`、`offset`、`limit`。`offset` 默认 0，非负；`limit` 默认 100，范围 1～500。新前端始终传 `system_id`；历史接口不校验系统是否存在，不存在时返回空结果而不是 404。旧的跨表字段查询和不传系统的调用仍兼容。`operator` 使用完整名称精确匹配。域只接受 B/M/S/S-OS，查全部域时不传该参数。
+
+#### 筛选规则
+
+`source_type` 和 `operation` 接受重复同名参数：同一参数的多个值取 OR，不同参数取 AND。重复相同值不增加结果；不接受逗号列表或带方括号的参数名。FastAPI 默认会忽略未知参数名，所以 `source_type[]` 不会生效，调用方必须核对实际 URL。
+
+```http
+GET /api/asset-ledger/history?system_id=12&review_domain=B&source_type=api&source_type=direct&operation=api_update&operation=direct_update&offset=0&limit=100
+```
+
+| source_type | 标签 |
+|---|---|
+| `import` | 材料导入 |
+| `api` | 接口写入 |
+| `direct` | 数据库直连 |
+
+12 个合法操作值：
+
+| 动作 | 材料导入 | 接口写入 | 数据库直连 |
+|---|---|---|---|
+| 新增 | `import_insert` | `api_insert` | `direct_insert` |
+| 修改 | `import_update` | `api_update` | `direct_update` |
+| 逻辑失效 | `import_inactivate` | `api_inactivate` | `direct_inactivate` |
+| 物理删除 | `import_delete` | `api_delete` | `direct_delete` |
+
+这些值用于过滤历史事实，不表示存在对应 HTTP 操作入口；特别是 `api_delete` 不代表系统提供物理删除接口，UI 不得据此展示删除或回滚按钮。合法但无交集的条件（如 `source_type=api&operation=import_update`）返回空结果。
+
+`request_id` 单值精确匹配，最长 **200 字符**，不裁剪编号。超过长度返回 422 `detail` 数组。注意三套不同约束：历史查询上限 200；HTTP 写入请求上限仍为 **128**，对应幂等请求表；数据库直连审计编号为 **TEXT**，没有这两项长度限制。超过 200 字符的直连编号仍可完整返回、显示和复制，但不能用本查询参数精确检索；不要截断后匹配，可改用系统、记录、时间等其他条件定位。
+
+#### 时间规则
+
+`from` 为大于等于，`to` 为小于等于，均为闭区间。**旧调用无时区按 UTC，新前端发送 +08:00**。参数解析层显式为无时区 datetime 附加 UTC，带时区输入保留其偏移与时刻，不依赖数据库 `SET TIME ZONE`。响应 `created_at` 统一转换为 UTC ISO 8601（`Z` 或 `+00:00`）。
+
+新页面按北京时间自然日筛选，例如 `from=2026-10-25T00:00:00.000000+08:00`、`to=2026-10-25T23:59:59.999999+08:00`。使用查询参数编码将 `+` 编码为 `%2B`；禁止手拼未编码 URL。日期末尾不能使用 `23:59:59`，否则漏掉小数秒；前端直接构造微秒字符串，不能经 JavaScript Date 序列化而丢失精度。显示使用专用 formatter，固定 Asia/Shanghai、`YYYY-MM-DD HH:mm:ss`，标注“北京时间”。
+
+#### 返回与展示
+
+响应仍为 `{items,total,offset,limit}`，每项保留历史原字段，新增由注册表计算的 `table_name`，没有逐条查询资产记录。`total` 是字段变更行数，不是操作次数。返回示例（items 中仅列出部分字段，其余旧字段仍返回）：
+
+```json
+{
+  "items": [{
+    "id": 100, "system_id": 12, "system_name": "操作时系统名称",
+    "review_domain": "B", "table_code": "middleware", "table_name": "中间件清单",
+    "record_id": 41, "field_code": "listen_port", "field_label": "端口",
+    "old_value": "8080", "new_value": "8081", "source_type": "api", "operation": "api_update",
+    "operator": "张三", "source_system": "CMDB", "reason": "核实端口",
+    "request_id": "cmdb-update-41", "version": 8, "created_at": "2026-10-25T02:30:00Z"
+  }],
+  "total": 1, "offset": 0, "limit": 100
+}
+```
+
+历史不可由普通接口修改或删除。当前接口按字段行分页，页内可用 `request_id + table_code + record_id + version + operation` 分组，仅作展示组合键，不保证唯一操作标识；不承诺跨页完整合并。排序保持 `created_at DESC,id DESC`，并发新增历史时 offset 分页可能漂移。
+
+#### 历史查询错误结构
+
+非法来源/操作、时间格式错误、请求编号过长、分页参数越界返回 FastAPI 标准 422：
+
+```json
+{"detail":[{"type":"string_too_long","loc":["query","request_id"],"msg":"String should have at most 200 characters"}]}
+```
+
+上述为简化示例，实际参数错误还可能含 `input`、`ctx`。业务错误保持 `detail` 对象，例如：
+
+```json
+{"detail":{"code":"ASSET_TABLE_NOT_ALLOWED","message":"未知清单代码或清单不适用于该材料域。"}}
+```
+
+域/清单不匹配为 422；非 PostgreSQL 为 `503 ASSET_LEDGER_REQUIRES_POSTGRESQL`；未升级台账结构为 `503 ASSET_LEDGER_SCHEMA_NOT_READY`。前端必须同时兼容 `detail` 数组与对象，不改变全应用错误格式。
+
+#### 验证记录（2026-10-25）
+
+台账专项测试共23项通过，包含实际材料同步/HTTP写入/数据库直连生成历史、查询兼容、多值筛选、分页、12个操作值、编号长度、naive/aware/混合时间、末秒微秒边界、会话时区变更和两种503。外部测试角色具有 asset schema USAGE 和约定业务表授权，直接 INSERT 历史表仍返回 SQLSTATE `42501`，错误指向 `asset_change_history`。该断言只验证交接手册的约定授权方案，不覆盖管理员另行授予历史表写权限的情况。
+
+查询性能在独立临时 PostgreSQL 库中使用10万条合成字段历史（5个系统、每系统2万条、多个域/清单/来源）验证，执行 ANALYZE 后分别对 COUNT 与首个100条分页运行 EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)。本机一次运行如下，单位毫秒，仅数据库执行时间，不含网络/API序列化，不是生产性能保证：
+
+| 查询范围 | COUNT | 首100条 |
+|---|---:|---:|
+| 系统全部域 | 6.259 | 8.206 |
+| 系统+域+api/direct | 1.431 | 2.039 |
+| 系统全部域+api/direct | 3.795 | 5.691 |
+| 系统+域+清单 | 0.521 | 0.055 |
+
+当前规模未发现需要新增索引的证据，本次不新增 migration、依赖或索引，沿用现有历史索引。生产数据增长、较大 offset、长文本/更大字段值或不同数据分布时需重新验证，不把以上数据当成任意负载下的延迟承诺。性能造数与末秒时间造数仅直接 INSERT 隔离测试库；实际触发器审计仍通过业务表写入单独验证，未写入真实业务数据库。
 
 ### 5.5 同步任务状态
 

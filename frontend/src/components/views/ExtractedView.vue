@@ -27,6 +27,10 @@
       <p class="mx-auto mt-1 max-w-md text-xs text-slate-400">
         本功能自动提取 B/M/S 应用系统模板中的《接口清单》《系统资产表》（均可另含可选的《容器K8S资产表》），以及 S 域 OS 纳管模板中的《交维设备清单》《主机账号清单》。当前查看范围下尚未检测到匹配的标准 Excel 文件。
       </p>
+      <button type="button" class="btn btn-soft mt-4 h-8 px-3 text-xs" @click="ledgerOpen = true">
+        <History :size="13" />
+        修改历史
+      </button>
     </div>
 
     <template v-else>
@@ -167,6 +171,12 @@
 
         <template #actions>
           <div class="flex flex-wrap items-center gap-2.5">
+            <!-- 正式台账修改历史：只读抽屉，与当前审核轮次的材料差异无关 -->
+            <button type="button" class="btn h-8 px-3 text-xs text-slate-700" @click="ledgerOpen = true">
+              <History :size="13" />
+              修改历史
+            </button>
+
             <!-- 提取快照 Excel：概览加各来源工作簿/Sheet，保留原字段与原值 -->
             <button
               type="button"
@@ -457,13 +467,22 @@
         <p v-else class="mt-2 text-slate-400">本轮没有可用的来源工作簿。</p>
       </div>
     </Teleport>
+
+    <LedgerHistoryDrawer
+      :open="ledgerOpen"
+      :system-id="systemId"
+      :review-domain="reviewDomain"
+      :review-domains="ledgerDomains"
+      @close="ledgerOpen = false"
+    />
   </div>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { AlertCircle, Download, FileSpreadsheet, RotateCw, Search, Sparkles } from 'lucide-vue-next'
+import { AlertCircle, Download, FileSpreadsheet, History, RotateCw, Search, Sparkles } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
+import LedgerHistoryDrawer from '../assets/LedgerHistoryDrawer.vue'
 import { downloadSystemExtractionsXlsx, fetchAssetSummary, fetchExtractionMetadata, fetchExtractionRows, retryAssetSummary, scopeParams } from '../../api'
 import { readBlobError, readError, reviewDomainLabel, reviewDomainOf, saveBlob } from '../../lib/format'
 
@@ -472,7 +491,25 @@ const props = defineProps({
   runId: { type: [Number, String], default: null },
   // 'all' 为各域最新快照合并，其余为单个材料域；聚合模式由上层把 runId 传成 null。
   reviewDomain: { type: String, default: 'all' },
+  // 系统实际存在的材料域；历史抽屉据此决定材料域能否切换，只有单域时直接锁定。
+  reviewDomains: { type: Array, default: () => [] },
   rounds: { type: Array, default: () => [] },
+})
+
+// 优先用系统登记的材料域；旧数据没有该集合时，退回到已有轮次里的域。
+const ledgerDomains = computed(() => {
+  const domains = new Set()
+  ;(props.reviewDomains || []).forEach((value) => {
+    const domain = reviewDomainOf(value)
+    if (domain && domain !== 'all') domains.add(domain)
+  })
+  if (!domains.size) {
+    ;(props.rounds || []).forEach((run) => {
+      const domain = reviewDomainOf(run.review_domain || run.domain)
+      if (domain && domain !== 'all') domains.add(domain)
+    })
+  }
+  return [...domains]
 })
 
 const loading = ref(false)
@@ -501,8 +538,14 @@ function hideSourceTip() {
 }
 const downloadingXlsx = ref(false)
 const downloadError = ref('')
+const ledgerOpen = ref(false)
 const selectedCategory = ref('all') // 'all' 或 WORKBOOK_LABELS 中的工作簿类型
 const activeIdx = ref(0)
+// 只由【示例】填表说明行组成的工作表：屏蔽后没有任何真实数据，直接不展示页签。
+const sampleOnlySheets = ref(new Set())
+const SAMPLE_PROBE_MAX_ROWS = 20
+let probeControllers = []
+let probeTimer = null
 const searchQuery = ref('')
 const appliedSearch = ref('')
 const sourceDomainFilter = ref('all')
@@ -663,13 +706,20 @@ const allSheets = computed(() => {
   return list
 })
 
+const visibleSheets = computed(() => allSheets.value.filter((sheet) => !sampleOnlySheets.value.has(sheetKey(sheet))))
+
 const displaySheets = computed(() => {
-  if (selectedCategory.value === 'all') return allSheets.value
-  return allSheets.value.filter((s) => s.sourceType === selectedCategory.value)
+  if (selectedCategory.value === 'all') return visibleSheets.value
+  return visibleSheets.value.filter((s) => s.sourceType === selectedCategory.value)
 })
 
 watch(selectedCategory, () => {
   activeIdx.value = 0
+})
+
+// 隐藏工作表后页签数量可能变少，把选中位置收回到有效范围。
+watch(() => displaySheets.value.length, (length) => {
+  if (activeIdx.value > length - 1) activeIdx.value = Math.max(0, length - 1)
 })
 
 // 换轮次或换范围后某些工作簿可能不再返回，回落到全部表格，避免停在空分类。
@@ -722,6 +772,56 @@ function isSampleRow(row) {
   })
 }
 
+function sheetKey(sheet) {
+  return `${sheet?.sourceType || ''}\u0000${sheet?.name || ''}`
+}
+
+function hideSampleOnlySheet(sheet) {
+  const key = sheetKey(sheet)
+  if (!key || sampleOnlySheets.value.has(key)) return
+  const next = new Set(sampleOnlySheets.value)
+  next.add(key)
+  sampleOnlySheets.value = next
+}
+
+function resetSampleProbes() {
+  clearTimeout(probeTimer)
+  probeTimer = null
+  probeControllers.forEach((controller) => controller.abort())
+  probeControllers = []
+  if (sampleOnlySheets.value.size) sampleOnlySheets.value = new Set()
+}
+
+// 只探测行数很少的工作表：整表只有【示例】说明行时，页签直接不显示。
+// 行数较多的表一定有真实数据，不必额外请求；探测失败就保留页签，打开时再按实际行判断。
+async function probeSampleOnlySheets() {
+  if (!props.systemId) return
+  const scopeValue = scope.value
+  const targets = allSheets.value.filter((sheet) => {
+    const count = Number(sheet.row_count)
+    return count > 0 && count <= SAMPLE_PROBE_MAX_ROWS && !sampleOnlySheets.value.has(sheetKey(sheet))
+  })
+  for (const sheet of targets) {
+    const controller = new AbortController()
+    probeControllers.push(controller)
+    try {
+      const result = await fetchExtractionRows(props.systemId, {
+        ...scopeValue,
+        workbook_type: sheet.sourceType,
+        sheet_name: sheet.name,
+        offset: 0,
+        limit: 100,
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      const rows = result.rows || []
+      const total = Number(result.total ?? rows.length)
+      if (rows.length && total <= rows.length && rows.every(isSampleRow)) hideSampleOnlySheet(sheet)
+    } catch (_error) {
+      if (controller.signal.aborted) return
+    }
+  }
+}
+
 const filteredRows = computed(() => pageRows.value.filter((row) => !isSampleRow(row)))
 
 const emptyRowHint = computed(() => {
@@ -758,6 +858,18 @@ async function loadRows() {
       source_review_domain: sourceDomainFilter.value,
     }, controller.signal)
     if (controller.signal.aborted) return
+    // 打开的工作表如果整表都是被屏蔽的【示例】行，就不再保留这个页签，直接切到相邻工作表。
+    const rows = result.rows || []
+    const onlySamples = !appliedSearch.value
+      && sourceDomainFilter.value === 'all'
+      && page.value === 0
+      && rows.length > 0
+      && Number(result.total ?? rows.length) <= rows.length
+      && rows.every(isSampleRow)
+    if (onlySamples) {
+      hideSampleOnlySheet(sheet)
+      return
+    }
     pageRows.value = result.rows
     totalRows.value = result.total
   } catch (err) {
@@ -908,6 +1020,8 @@ async function loadData(resetPoll = true) {
     loading.value = false
     return
   }
+  // 换轮次/范围后重新判断哪些工作表只有示例行，避免沿用上一轮的结论。
+  resetSampleProbes()
   const controller = new AbortController()
   dataController = controller
   if (resetPoll) {
@@ -919,6 +1033,9 @@ async function loadData(resetPoll = true) {
     const res = await fetchExtractionMetadata(props.systemId, scope.value, controller.signal)
     if (controller.signal.aborted) return
     extractions.value = res
+    // 稍后再探测示例表，先让当前工作表的数据请求拿到队列，避免首屏被探测请求拖慢。
+    clearTimeout(probeTimer)
+    probeTimer = setTimeout(probeSampleOnlySheets, 1200)
     schedulePoll()
   } catch (err) {
     if (!controller.signal.aborted) error.value = readError(err, '读取标准清单提取数据失败。')
@@ -1019,5 +1136,7 @@ onBeforeUnmount(() => {
   clearTimeout(searchTimer)
   dataController?.abort()
   rowsController?.abort()
+  clearTimeout(probeTimer)
+  probeControllers.forEach((controller) => controller.abort())
 })
 </script>

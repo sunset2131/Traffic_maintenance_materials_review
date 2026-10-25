@@ -1,5 +1,14 @@
 # 后端接口清单
 
+## 2026-10-25 台账历史查询增量
+
+`GET /api/asset-ledger/history` 新增重复参数 `source_type=api&source_type=direct`、`operation=api_update&operation=direct_update`，同参数 OR、不同条件 AND；新增 `request_id` 单值精确匹配（最长200，超过为FastAPI 422 detail数组）。每个 items 项新增 `table_name`；total仍为字段行数，排序及分页不变。完整12个操作值、3种来源标签、请求响应与错误示例见 [台账接口手册 §5.4](asset-ledger-integration.md#54-字段修改历史)。
+
+旧参数保持可选，不强制 record_id/field_code 配对 table_code，不改变系统不存在返回空列表的行为。无时区 from/to 在解析层显式按UTC解释，带时区输入保留原偏移，边界仍为 >=/<=；created_at响应为UTC ISO8601。新页面使用北京时间自然日（微秒末尾），固定北京时间展示。HTTP写入request_id仍最长128，直连历史为TEXT，超过200的编号不能通过查询参数精确筛选，不得截断匹配。
+
+本次没有新增写入口、依赖或预设数据库迁移；不实现历史UI、回滚、导出、record_label或操作级分页。业务错误detail对象、参数错误detail数组保留；台账未迁移/非PostgreSQL仍为明确503。性能实测和专项测试结论见台账手册。
+
+
 资产问答语义升级不新增HTTP路径：模型读取真实字段目录、按字段编号查询，支持自然段落引用及按需表格；内部新增vendor精确匹配真实厂商/维保字段。全局交维按各域最新审核分通过/未通过，不依赖资产索引；原作用域限制保留。正式台账新增 `/api/asset-ledger` 查询、同步状态、历史、版本控制写入接口，详见 `docs/asset-ledger-integration.md`。数据库 revision为 `20261023_01`。
 
 2026-10-21 资产问答：原问题/轮询接口不变；result.answer 按语义说明，tables 可为空，新增可选 presentation（mode=text|text_and_tables、values_verified=true）；GET `/api/asset-search` 的 kind 增加 system。系统基本信息从已有工作簿快照进入投影版本4，后台重建，无新增 schema revision或依赖。详见资产检索 API 指南。
@@ -8,7 +17,7 @@
 
 共享历史新增 GET `/api/asset-qa/conversations`（分页元数据）及 DELETE `/api/asset-qa/conversations/{id}`（整段人工删除，204；活动问题为409）。会话 GET 支持 `metadata_only=true`。所有人共享查看、续聊与删除，不要求令牌、不自动过期；历史回答含 `source_state`，来源变化/删除不隐藏快照。部署需先显式升级至 revision `20261020_02`，详见上述指南。
 
-更新时间：2026-10-20
+更新时间：2026-10-25
 
 数据库升级补充：现支持 PostgreSQL 15 / SQLite，接口 URL、请求参数、响应字段和前端轮询方式均不变，前端无需为数据库切换修改调用。PostgreSQL 需停服、显式 schema 初始化及历史导入，详见 [PostgreSQL 部署与迁移](postgresql-migration.md)。仍保持单 API 协调器及单审核任务，不因换库增加 Uvicorn workers。下文 SQLite WAL 自动补列描述仅适用于 SQLite；PostgreSQL 启动校验 Alembic revision，不自动补列。
 

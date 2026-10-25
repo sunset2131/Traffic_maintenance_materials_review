@@ -255,6 +255,23 @@ export function retryAssetSummary(systemId, runId) {
   return api.post(`/systems/${systemId}/runs/${runId}/extractions/assets-summary/retry`).then((response) => response.data)
 }
 
+// ---- 正式资产台账修改历史（docs/asset-ledger-integration.md §5.4） ----
+// FastAPI 的 list 查询参数要求重复同名参数（source_type=api&source_type=direct）。
+// Axios 默认会序列化成 source_type[]=api，后端只会当作未知参数忽略，因此这里单独指定
+// indexes: null；不要改全局拦截器，其他接口仍按各自约定序列化。
+export function fetchAssetLedgerHistory(systemId, params = {}, signal) {
+  return api.get('/asset-ledger/history', {
+    params: { system_id: systemId, ...params },
+    paramsSerializer: { indexes: null },
+    signal,
+  }).then((response) => response.data)
+}
+
+// 清单目录按材料域区分；B/M/S 共用一套，S-OS 一套。调用方按域缓存即可。
+export function fetchAssetLedgerTableCatalog(domain, signal) {
+  return api.get('/asset-ledger/table-catalog', { params: { domain }, signal }).then((response) => response.data)
+}
+
 // ---- 资产检索与有据问答（docs/asset-search-api-guide.md） ----
 // 返回的是已保存的材料登记，不是实时探测；问答令牌只走请求头，不放进 URL、日志或埋点。
 function assetAuthHeaders(token) {

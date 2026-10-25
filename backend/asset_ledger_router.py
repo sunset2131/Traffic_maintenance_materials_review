@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -18,6 +19,20 @@ from services.asset_ledger.sync import enqueue_sync
 from services.domain_catalog import normalize_review_domain
 
 router = APIRouter(prefix="/asset-ledger", tags=["资产台账"])
+
+HistorySource = Literal["import", "api", "direct"]
+HistoryOperation = Literal[
+    "import_insert", "import_update", "import_inactivate", "import_delete",
+    "api_insert", "api_update", "api_inactivate", "api_delete",
+    "direct_insert", "direct_update", "direct_inactivate", "direct_delete",
+]
+
+
+def _history_time(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+HistoryTime = Annotated[datetime, AfterValidator(_history_time)]
 
 
 class WriteInput(BaseModel):
@@ -127,14 +142,36 @@ def records(system_id: int, review_domain: str, table_code: str, offset: int = Q
 
 
 @router.get("/history")
-def history(system_id: int | None = None, review_domain: str | None = None, table_code: str | None = None, record_id: int | None = None, field_code: str | None = None, operator: str | None = Query(None, max_length=200), from_time: datetime | None = Query(None, alias="from"), to_time: datetime | None = Query(None, alias="to"), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500)):
+def history(
+    system_id: int | None = None,
+    review_domain: str | None = None,
+    table_code: str | None = None,
+    record_id: int | None = None,
+    field_code: str | None = None,
+    operator: str | None = Query(None, max_length=200),
+    from_time: HistoryTime | None = Query(None, alias="from"),
+    to_time: HistoryTime | None = Query(None, alias="to"),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    source_type: list[HistorySource] | None = Query(None),
+    operation: list[HistoryOperation] | None = Query(None),
+    request_id: str | None = Query(None, max_length=200),
+):
     if table_code and (table_code not in TABLES or (review_domain and table_code not in allowed_tables(_domain(review_domain)))):
         _error(422, "ASSET_TABLE_NOT_ALLOWED", "未知清单代码或清单不适用于该材料域。")
     clauses, params = [], {"offset": offset, "limit": limit}
-    for key, value in (("system_id", system_id), ("review_domain", _domain(review_domain) if review_domain else None), ("table_code", table_code), ("record_id", record_id), ("field_code", field_code), ("operator", operator)):
+    for key, value in (("system_id", system_id), ("review_domain", _domain(review_domain) if review_domain else None), ("table_code", table_code), ("record_id", record_id), ("field_code", field_code), ("operator", operator), ("request_id", request_id)):
         if value is not None:
             clauses.append(f'"{key}"=:{key}')
             params[key] = value
+    for key, values in (("source_type", source_type), ("operation", operation)):
+        if values:
+            placeholders = []
+            for index, value in enumerate(dict.fromkeys(values)):
+                parameter = f"{key}_{index}"
+                placeholders.append(":" + parameter)
+                params[parameter] = value
+            clauses.append(f'"{key}" IN ({",".join(placeholders)})')
     if from_time:
         clauses.append("created_at>=:from_time")
         params["from_time"] = from_time
@@ -146,7 +183,13 @@ def history(system_id: int | None = None, review_domain: str | None = None, tabl
         _postgres(db)
         total = db.execute(text("SELECT count(*) FROM asset.asset_change_history" + where), params).scalar_one()
         rows = db.execute(text("SELECT * FROM asset.asset_change_history" + where + " ORDER BY created_at DESC,id DESC LIMIT :limit OFFSET :offset"), params).mappings().all()
-        return {"items": [dict(row) for row in rows], "total": total, "offset": offset, "limit": limit}
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["table_name"] = TABLES.get(row["table_code"], {}).get("label", row["table_code"])
+            item["created_at"] = _history_time(row["created_at"]).astimezone(timezone.utc)
+            items.append(item)
+        return {"items": items, "total": total, "offset": offset, "limit": limit}
 
 
 @router.get("/sync-status/{system_id}/{review_domain}")

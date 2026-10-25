@@ -384,6 +384,37 @@ export function formatFullDate(value) {
   })
 }
 
+// 审计历史的时间展示：固定北京时间并显示到秒，不受浏览器本地时区影响。
+// 不要复用 formatFullDate（它按浏览器本地时区、只到分钟），避免筛选自然日与显示日期错位。
+const AUDIT_TIME_FORMAT = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+  hourCycle: 'h23',
+})
+
+export function formatAuditTime(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  const parts = Object.fromEntries(AUDIT_TIME_FORMAT.formatToParts(date).map((part) => [part.type, part.value]))
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
+}
+
+const LEDGER_SOURCE_LABELS = { import: '材料导入', api: '接口写入', direct: '数据库直连' }
+
+export function ledgerSourceLabel(value) {
+  return LEDGER_SOURCE_LABELS[value] || value || '未知来源'
+}
+
+// operation 是 {source_type}_{动作}；展示只取动作部分，来源另用徽章标识。
+const LEDGER_ACTION_LABELS = { insert: '新增', update: '修改', inactivate: '失效', delete: '删除' }
+
+export function ledgerActionText(operation) {
+  const kind = String(operation || '').split('_').pop()
+  return LEDGER_ACTION_LABELS[kind] || operation || '—'
+}
+
 export function formatBytes(value) {
   const size = Number(value)
   if (!Number.isFinite(size) || size <= 0) return '—'

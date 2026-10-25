@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -11,6 +12,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -46,7 +48,32 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(client.get("/api/asset-ledger/systems/1/domains/B/tables").status_code, 503)
             self.assertEqual(client.get("/api/asset-ledger/table-catalog?domain=bad").status_code, 422)
             self.assertEqual(client.get("/api/asset-ledger/table-catalog?domain=S-OS").status_code, 200)
+            response = client.get("/api/asset-ledger/history", params={"system_id": 1})
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["detail"]["code"], "ASSET_LEDGER_REQUIRES_POSTGRESQL")
         engine.dispose()
+
+    def test_history_parameter_validation_without_database(self):
+        app = FastAPI()
+        app.include_router(api.router, prefix="/api")
+        with patch.object(api, "SessionLocal") as factory, TestClient(app) as client:
+            for params in (
+                {"source_type": "api,direct"}, {"source_type": "unknown"},
+                {"operation": "update"}, {"operation": "api_delete;DROP TABLE"},
+                {"request_id": "a" * 201}, {"limit": 501}, {"offset": -1},
+                {"from": "invalid"},
+            ):
+                with self.subTest(params=params):
+                    response = client.get("/api/asset-ledger/history", params=params)
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertIsInstance(response.json()["detail"], list)
+            factory.assert_not_called()
+
+    def test_history_time_normalization(self):
+        naive = datetime(2026, 10, 25, 12)
+        aware = naive.replace(tzinfo=timezone(timedelta(hours=8)))
+        self.assertEqual(api._history_time(naive), naive.replace(tzinfo=timezone.utc))
+        self.assertIs(api._history_time(aware), aware)
 
 
 @unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
@@ -113,6 +140,154 @@ class LedgerPostgreSQLTests(unittest.TestCase):
             result = sync_run(db, run_id)
             db.commit()
             return result
+
+    def seed_history(self, entries):
+        defaults = {
+            "system_id": self.system.id, "system_name": "操作时系统名", "review_domain": "B",
+            "table_code": "middleware", "record_id": 41, "record_key": "test-key",
+            "operation": "api_update", "field_code": "listen_port", "field_label": "端口",
+            "old_value": "80", "new_value": "8080", "source_type": "api",
+            "operator": "张三", "source_system": "测试平台", "reason": "隔离测试",
+            "database_role": "fixture", "request_id": uuid4().hex, "version": 2,
+            "created_at": datetime(2026, 10, 25, 12, tzinfo=timezone.utc),
+        }
+        columns = ",".join(defaults)
+        values = ",".join(":" + column for column in defaults)
+        with self.engine.begin() as connection:
+            connection.execute(text(f"INSERT INTO asset.asset_change_history ({columns}) VALUES ({values})"), [{**defaults, **entry} for entry in entries])
+
+    def test_history_filters_pagination_and_legacy_scope(self):
+        long_request = "直连" + "x" * 198
+        self.seed_history([
+            {"request_id": "first", "source_type": "import", "operation": "import_insert"},
+            {"request_id": long_request, "source_type": "direct", "operation": "direct_update"},
+            {"request_id": "third", "source_type": "api", "operation": "api_update", "field_code": "log_path"},
+            {"request_id": "other-domain", "review_domain": "S"},
+            {"request_id": "other-table", "table_code": "cloud_host", "field_code": "host_name"},
+            {"request_id": "other-system", "system_id": self.system.id + 100000},
+        ])
+        path = "/api/asset-ledger/history"
+        base = [("system_id", self.system.id), ("review_domain", "B"), ("table_code", "middleware")]
+        response = self.client.get(path, params=base + [("source_type", "api"), ("source_type", "direct"), ("limit", 1)]).json()
+        self.assertEqual(response["total"], 2)
+        self.assertEqual(len(response["items"]), 1)
+        self.assertEqual(response["items"][0]["request_id"], "third")
+        self.assertEqual(response["items"][0]["table_name"], "中间件清单")
+        second = self.client.get(path, params=base + [("source_type", "api"), ("source_type", "direct"), ("limit", 1), ("offset", 1)]).json()
+        self.assertEqual(second["total"], 2)
+        self.assertEqual(second["items"][0]["request_id"], long_request)
+        combined = self.client.get(path, params=base + [("source_type", "api"), ("source_type", "direct"), ("operation", "api_update"), ("operation", "direct_update"), ("request_id", long_request)]).json()
+        self.assertEqual(combined["total"], 1)
+        for extra in ([('source_type', 'api'), ('operation', 'import_update')], [('operator', '张')], [('request_id', "' OR 1=1 --")]):
+            self.assertEqual(self.client.get(path, params=base + extra).json()["total"], 0)
+        self.assertEqual(self.client.get(path, params=base + [("source_type", "direct"), ("source_type", "direct")]).json()["total"], 1)
+        self.assertEqual(self.client.get(path, params={"system_id": self.system.id, "field_code": "listen_port"}).status_code, 200)
+        self.assertEqual(self.client.get(path, params={"system_id": self.system.id + 999999}).json()["total"], 0)
+        self.assertEqual(self.client.get(path, params={"request_id": long_request}).json()["total"], 1)
+        for params in ({"review_domain": "bad"}, {"table_code": "bad"}, {"review_domain": "S-OS", "table_code": "middleware"}):
+            response = self.client.get(path, params=params)
+            self.assertEqual(response.status_code, 422)
+            self.assertIsInstance(response.json()["detail"], dict)
+
+    def test_history_all_operations_and_request_limits(self):
+        from typing import get_args
+        operations = get_args(api.HistoryOperation)
+        self.assertEqual(len(operations), 12)
+        self.seed_history([{"operation": operation, "source_type": operation.split("_", 1)[0], "request_id": operation} for operation in operations])
+        self.seed_history([{"request_id": "z" * 201}])
+        for operation in operations:
+            result = self.client.get("/api/asset-ledger/history", params={"system_id": self.system.id, "operation": operation}).json()
+            self.assertEqual(result["total"], 2 if operation == "api_update" else 1)
+            self.assertEqual(result["items"][0]["operation"], operation)
+        self.assertEqual(self.client.get("/api/asset-ledger/history", params={"system_id": self.system.id}).json()["total"], 13)
+        self.assertEqual(self.client.get("/api/asset-ledger/history", params={"request_id": "z" * 201}).status_code, 422)
+        self.assertEqual(self.client.post(self.path, json=self.payload({"listen_port": "80"}, request="z" * 129)).status_code, 422)
+
+    def test_history_time_boundaries_independent_of_session_timezone(self):
+        self.seed_history([
+            {"request_id": "before", "created_at": "2026-10-24T15:59:59.999999Z"},
+            {"request_id": "start", "created_at": "2026-10-24T16:00:00Z"},
+            {"request_id": "last", "created_at": "2026-10-25T15:59:59.999500Z"},
+            {"request_id": "end", "created_at": "2026-10-25T15:59:59.999999Z"},
+            {"request_id": "after", "created_at": "2026-10-25T16:00:00Z"},
+        ])
+        def non_utc_session():
+            db = self.Session()
+            db.execute(text("SET LOCAL TIME ZONE 'America/New_York'"))
+            return db
+        with patch.object(api, "SessionLocal", non_utc_session):
+            for lower, upper in (
+                ("2026-10-24T16:00:00", "2026-10-25T15:59:59.999999"),
+                ("2026-10-25T00:00:00+08:00", "2026-10-25T23:59:59.999999+08:00"),
+                ("2026-10-24T16:00:00", "2026-10-25T23:59:59.999999+08:00"),
+                ("2026-10-25T00:00:00+08:00", "2026-10-25T15:59:59.999999"),
+            ):
+                result = self.client.get("/api/asset-ledger/history", params={"system_id": self.system.id, "from": lower, "to": upper}).json()
+                self.assertEqual([row["request_id"] for row in result["items"]], ["end", "last", "start"], result)
+                self.assertTrue(all(row["created_at"].endswith(("Z", "+00:00")) for row in result["items"]))
+
+    def test_history_schema_not_ready(self):
+        connection = self.engine.connect()
+        transaction = connection.begin()
+        try:
+            connection.execute(text("ALTER TABLE asset.asset_ledger_workbook_instances RENAME TO test_missing_instances"))
+            factory = sessionmaker(bind=connection, join_transaction_mode="create_savepoint")
+            with patch.object(api, "SessionLocal", factory):
+                response = self.client.get("/api/asset-ledger/history")
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json()["detail"]["code"], "ASSET_LEDGER_SCHEMA_NOT_READY")
+        finally:
+            transaction.rollback()
+            connection.close()
+
+    def test_history_filters_actual_import_api_and_direct_changes(self):
+        row = self.insert()
+        run_id = self.make_run([["Nginx", "1.24", None, "80", None, None, None, None, "host01"]])
+        self.sync(run_id)
+        current = self.client.get(self.path).json()["items"][0]
+        changed = self.client.patch(self.path + f'/{row["id"]}', json=self.payload({"listen_port": "8080", "log_path": "/var/log/nginx"}, current["version"]))
+        self.assertEqual(changed.status_code, 200)
+        with self.engine.begin() as connection:
+            for key, value in {"app.operator": "直连维护", "app.source_system": "外部平台", "app.reason": "清理测试登记", "app.expected_version": str(changed.json()["version"]), "app.source_type": "direct"}.items():
+                connection.execute(text("SELECT set_config(:key,:value,true)"), {"key": key, "value": value})
+            connection.execute(text("DELETE FROM asset.asset_middlewares WHERE id=:id"), {"id": row["id"]})
+        for source, operation in (("import", "import_update"), ("api", "api_update"), ("direct", "direct_delete")):
+            result = self.client.get("/api/asset-ledger/history", params={"system_id": self.system.id, "table_code": "middleware", "record_id": row["id"], "source_type": source, "operation": operation}).json()
+            self.assertGreater(result["total"], 0, result)
+            self.assertTrue(all(item["source_type"] == source and item["operation"] == operation for item in result["items"]))
+            self.assertTrue(all(item["table_name"] == "中间件清单" for item in result["items"]))
+            if source == "direct":
+                self.assertTrue(all(item["new_value"] is None for item in result["items"]))
+
+    def test_history_query_plans_at_scale(self):
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO asset.asset_change_history
+                (system_id,system_name,review_domain,table_code,record_id,record_key,operation,
+                 field_code,field_label,old_value,new_value,source_type,operator,source_system,
+                 reason,database_role,request_id,version,created_at)
+                SELECT :system + ((entry-1)/20000), '性能测试',
+                  (ARRAY['B','M','S','S-OS'])[(entry%4)+1],
+                  (ARRAY['middleware','cloud_host','os_device'])[(entry%3)+1],
+                  entry,'fixture','api_update','listen_port','端口','80','81',
+                  (ARRAY['import','api','direct'])[((entry/4)%3)+1],
+                  '测试人','性能测试','隔离造数','fixture','load-' || entry,2,
+                  timestamptz '2026-01-01 00:00:00Z' + entry * interval '1 second'
+                FROM generate_series(1,100000) entry
+            """), {"system": self.system.id + 200000})
+            connection.execute(text("ANALYZE asset.asset_change_history"))
+            predicates = {
+                "system_all_domains": "system_id=:system",
+                "system_domain_sources": "system_id=:system AND review_domain='B' AND source_type IN ('api','direct')",
+                "system_sources": "system_id=:system AND source_type IN ('api','direct')",
+                "system_domain_table": "system_id=:system AND review_domain='B' AND table_code='middleware'",
+            }
+            for label, predicate in predicates.items():
+                for kind, query in (("count", "SELECT count(*)"), ("page", "SELECT *")):
+                    suffix = "" if kind == "count" else " ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET 0"
+                    plan = connection.execute(text(f"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) {query} FROM asset.asset_change_history WHERE {predicate}{suffix}"), {"system": self.system.id + 200000}).scalar_one()[0]
+                    self.assertGreater(plan["Plan"]["Actual Rows"], 0)
+                    print(f'ledger_history_plan case={label} query={kind} rows=100000 execution_ms={plan["Execution Time"]} node={plan["Plan"]["Node Type"]}')
 
     def test_api_history_version_idempotency(self):
         request = self.payload({"middleware_name": "Nginx", "server_name": "host01", "listen_port": "80"})
@@ -267,6 +442,12 @@ class LedgerPostgreSQLTests(unittest.TestCase):
             connection.exec_driver_sql(f'GRANT USAGE,SELECT ON SEQUENCE asset.asset_middlewares_id_seq TO "{role}"')
         external_engine = create_engine(self.admin.url.set(database=self.name, username=role, password=password), hide_parameters=True)
         try:
+            with self.assertRaises(DBAPIError) as rejected:
+                with external_engine.begin() as connection:
+                    self.assertTrue(connection.execute(text("SELECT has_schema_privilege(current_user,'asset','USAGE')")).scalar_one())
+                    connection.execute(text("INSERT INTO asset.asset_change_history DEFAULT VALUES"))
+            self.assertEqual(rejected.exception.orig.sqlstate, "42501")
+            self.assertIn("asset_change_history", str(rejected.exception.orig))
             with self.assertRaises(Exception), external_engine.begin() as connection:
                 for key, value in {"app.operator": "外部用户", "app.source_system": "外部系统", "app.reason": "测试伪造", "app.source_type": "import"}.items():
                     connection.execute(text("SELECT set_config(:key,:value,true)"), {"key": key, "value": value})

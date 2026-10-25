@@ -1,12 +1,37 @@
 # 前端接口调用指南
 
+## 2026-10-25 正式台账修改历史（后端契约与前端接入）
+
+历史接口 `GET /api/asset-ledger/history` 新增 `source_type`、`operation` 重复参数及 `request_id` 单值精确匹配。来源/操作各自多选为 OR，不同条件为 AND；返回每项增加 `table_name`。保留旧接口参数可选规则，页面必须始终传 system_id。完整枚举、返回示例和错误契约见 [资产台账手册 §5.4](asset-ledger-integration.md#54-字段修改历史)。
+
+前端首版已按本节说明接入：信息提取页操作区只有一个“修改历史”按钮，打开系统级只读抽屉 `LedgerHistoryDrawer`；不提供记录级入口、编辑、删除、回滚或导出。入口默认携带当前 system_id，材料域取当前查看范围（全部域或单域）。
+
+```js
+const params = new URLSearchParams({ system_id: String(systemId), offset: '0', limit: '100' })
+params.append('source_type', 'api')
+params.append('source_type', 'direct')
+if (reviewDomain !== 'all') params.set('review_domain', reviewDomain)
+await api.get('/asset-ledger/history', { params, signal })
+```
+
+也可以只在此 Axios 请求设置 `paramsSerializer: { indexes: null }`，不要全局修改数组序列化。不得发送 `source_type[]` 或逗号列表。来源标签：import=材料导入、api=接口写入、direct=数据库直连；操作值使用三种来源前缀与 insert/update/inactivate/delete 组成的 12 个完整值。历史值不代表 HTTP 入口，不提供删除/回滚按钮。
+
+- 默认 api + direct，不设隐藏时间窗；空列表提供切换全部来源。全部域不传 review_domain，并清除 table_code；选定域后才显示适用清单目录。operator 为精确匹配。系统只有一个材料域时材料域固定为该域且不可切换，多域时只列实际存在的域。
+- 日期筛选按北京时间自然日，直接构造 `YYYY-MM-DDT00:00:00.000000+08:00` 与 `YYYY-MM-DDT23:59:59.999999+08:00`；交给 params 编码，不经 Date 序列化。旧无时区参数按 UTC，新前端发送 +08:00。响应时间统一 UTC，显示使用独立 formatAuditTime，固定 Asia/Shanghai、完整年月日时分秒，标注“北京时间”，不要修改共用 formatFullDate。
+- 查询 request_id 最长200，超长为422数组；写入上限仍128；直连审计编号为TEXT。首版不展示编号筛选框，详情可完整复制，禁止截断匹配、禁止根据编号格式判断生成方式。
+- 页内可按 request_id + table_code + record_id + version + operation 分组。total 是字段行数，显示“共 N 条字段变更 · 第 X/Y 页”；跨页不合并，提示“同一操作可能跨页，当前仅合并本页”。卡片只预览前 2 项，“查看新增/修改/失效/删除 N 项”与“查看详情”并排；全部字段在上层“本页字段变更”弹窗查看，点击遮罩、ESC 或关闭按钮退出。
+- 底栏提供上一页、下一页、页码（页数多时首尾与当前页附近保留，中间用省略号）和“跳至页码”；页码按钮与跳转都按 total/limit 换算 offset。
+- 系统名称、来源系统、原因、请求编号、数据库角色、版本和材料来源放在上层详情弹窗；纯文本显示，点击遮罩、ESC 或关闭按钮退出。提示“正式台账修改历史，与当前查看的审核轮次无关”，不要替换 changes_json。
+- 业务错误 `detail:{code,message}` 与 FastAPI 参数错误 `detail:[...]` 都需解析。明确处理422、两种503、空数据、加载、重试。系统不存在返回空列表。取消旧请求或忽略过期响应，不持久化历史正文。
+
+
 资产助手字段语义升级：后端向 AI 提供真实字段编号、原名、工作表和样例，允许自然段落带引用；不要求用户使用原字段名称。问答接口及轮询不变，表格可为空，warnings仍需展示。全局交维状态直接来自所选范围各域最新审核，不能解读为完整历史未通过；厂商/维保商按实际字段区分。厂商索引投影自动升至5，无新增 schema revision，详见资产 API 指南文首。
 
 2026-10-21 资产问答：AI 按问题语义选择文字说明和表格，接口调用不变；`result.tables=[]` 代表正常纯文字回答，仍展示 answer、sources、warnings，不据此判断“无结果”。可选 `result.presentation.mode=text|text_and_tables`、`values_verified=true` 表示使用引用取值方案。系统基本信息纳入后台投影版本4，不新增数据库 revision；旧回答不自动重写，详见资产 API 指南。
 
 资产检索/有据问答的完整流程、共享会话、轮询、候选确认、分页、引用及异常处理见 [资产检索与问答接入指南](asset-search-api-guide.md)。正式资产展示应优先读取 `/api/asset-ledger`，而不是继续渲染 XLSX 快照；修改前读取 `version`，提交 `expected_version`，409 时重新读取并提示合并。台账为 PostgreSQL 独立模块，完整契约和字段目录见 `docs/asset-ledger-integration.md`。
 
-更新时间：2026-10-16
+更新时间：2026-10-25
 
 2026-10-20 数据库升级说明：后端新增 PostgreSQL 15 支持，不改变接口路径、请求/响应结构、上传及任务轮询方式，前端无需为数据库替换调整调用。部署/历史迁移与并发限制见 [PostgreSQL 部署与迁移](postgresql-migration.md)；下文 SQLite 自动补表说明只适用于旧 SQLite。
 
