@@ -75,42 +75,7 @@
           <p class="text-xs font-semibold text-slate-600">{{ tableTitle(table, index) }}</p>
           <p class="text-[0.68rem] text-slate-400">已显示 {{ rowsOf(table).length }} / {{ table.total ?? rowsOf(table).length }} 条</p>
         </div>
-        <div class="overflow-x-auto">
-          <table class="w-full border-separate border-spacing-0 text-left text-xs">
-            <thead>
-              <tr>
-                <th
-                  v-for="column in table.columns || []"
-                  :key="column.key"
-                  class="whitespace-nowrap border-b border-r border-slate-200/70 bg-slate-50/50 px-3 py-2 font-semibold text-slate-500 last:border-r-0"
-                >
-                  {{ column.label }}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(row, rowIndex) in rowsOf(table)" :key="rowIndex" class="hover:bg-blue-50/30" :class="rowIndex % 2 === 1 ? 'bg-slate-50/40' : ''">
-                <td
-                  v-for="column in table.columns || []"
-                  :key="column.key"
-                  class="border-b border-r border-slate-100 px-3 py-2 align-top text-slate-700 last:border-r-0"
-                >
-                  <span v-if="isCommandColumn(column.label)" class="flex items-start gap-1.5">
-                    <code class="block max-w-[420px] whitespace-pre-wrap break-words font-mono text-[0.72rem]">{{ cellText(row[column.key]) }}</code>
-                    <button type="button" class="shrink-0 text-slate-400 transition-colors hover:text-slate-600" title="复制原文（不会执行）" @click="copy(row[column.key], `t-${table.id}-${rowIndex}-${column.key}`)">
-                      <Copy :size="12" />
-                    </button>
-                    <span v-if="copiedKey === `t-${table.id}-${rowIndex}-${column.key}`" class="shrink-0 text-[0.68rem] text-emerald-600">已复制</span>
-                  </span>
-                  <span v-else class="block max-w-[380px] whitespace-pre-wrap break-words">{{ cellText(row[column.key]) }}</span>
-                </td>
-              </tr>
-              <tr v-if="!rowsOf(table).length">
-                <td :colspan="(table.columns || []).length || 1" class="px-3 py-6 text-center text-slate-400">无记录</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <AssetResultTable :table="table" :rows="rowsOf(table)" />
         <div v-if="hasMoreRows(table) || tableError[table.id]" class="border-t border-slate-200/70 px-3 py-2 text-center">
           <button type="button" class="btn btn-ghost h-7 px-2 text-xs" :disabled="tableLoading[table.id]" @click="loadMoreRows(table)">
             {{ tableLoading[table.id] ? '加载中…' : '加载更多' }}
@@ -237,8 +202,8 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { ChevronRight, Copy, FileText, LoaderCircle } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, h, ref, watch } from 'vue'
+import { ChevronRight, FileText, LoaderCircle } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
 import AssetProcessingTrace from './AssetProcessingTrace.vue'
 import AssetAnswerText from './AssetAnswerText.vue'
@@ -252,6 +217,17 @@ import {
   reviewDomainLabel,
   toneClass,
 } from '../../lib/format'
+
+// 资产检索结果表也用 vxe-table，但按需加载，避免把表格依赖打进首屏主包。
+const AssetTableLoading = {
+  render: () => h('div', { class: 'px-3 py-6 text-center text-xs text-slate-400' }, '表格加载中…'),
+}
+const AssetResultTable = defineAsyncComponent({
+  loader: () => import('./AssetResultTable.vue'),
+  loadingComponent: AssetTableLoading,
+  delay: 120,
+  timeout: 20000,
+})
 
 const props = defineProps({
   message: { type: Object, required: true },
@@ -273,7 +249,6 @@ const sourceOpen = ref(false)
 const sourceLoading = ref(false)
 const sourceError = ref('')
 const sourceDetail = ref(null)
-const copiedKey = ref('')
 
 const result = computed(() => props.message.result || null)
 const isActive = computed(() => ACTIVE_STATUSES.has(props.message.status))
@@ -368,10 +343,6 @@ function cellText(value) {
     try { return JSON.stringify(value) } catch (_error) { return '—' }
   }
   return String(value)
-}
-
-function isCommandColumn(label) {
-  return /命令/.test(String(label || ''))
 }
 
 function tableTitle(table, index) {
@@ -488,15 +459,4 @@ async function openSource(source) {
   }
 }
 
-async function copy(value, key) {
-  const text = value === null || value === undefined ? '' : String(value)
-  if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    copiedKey.value = key
-    setTimeout(() => { if (copiedKey.value === key) copiedKey.value = '' }, 1600)
-  } catch (_error) {
-    copiedKey.value = ''
-  }
-}
 </script>

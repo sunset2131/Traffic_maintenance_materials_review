@@ -607,3 +607,24 @@
     transform: none;
   }
 }
+
+/* 提取台账 / 资产检索：vxe-table 局部主题对齐现有设计令牌（变量名取自 vxe-table 4.23） */
+.extract-grid,
+.asset-result-grid {
+  --vxe-ui-font-family: var(--font-sans);
+  --vxe-ui-font-size-small: 12px;
+  --vxe-ui-font-size-mini: 12px;
+  --vxe-ui-table-border-color: rgba(226, 232, 240, 0.8);
+  --vxe-ui-table-header-background-color: #f1f5f9;
+  --vxe-ui-table-header-font-color: #334155;
+  --vxe-ui-table-header-font-weight: 600;
+  /* 固定列会盖在滚动内容上，行背景必须不透明，否则会透出下层的单元格文字。 */
+  --vxe-ui-table-row-hover-background-color: #eff6ff;
+  --vxe-ui-table-row-striped-background-color: #f8fafc;
+  --vxe-ui-table-row-current-background-color: #e3edfd;
+  --vxe-ui-table-row-line-height: 1.5;
+}
+
+.extract-grid .vxe-header--column.extract-key-header {
+  background-color: #eff6ff;
+}

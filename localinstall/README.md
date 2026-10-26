@@ -22,7 +22,7 @@ localinstall\export-dependencies.bat
 - `npm-cache`：与 `package-lock.json` 匹配的 npm 离线缓存。
 - `manifests`：与便携包绑定的依赖清单。
 
-`runtime`、`python-packages` 和 `npm-cache` 是本机生成的较大二进制/缓存文件，不提交到 Git。新检出项目后，需在可联网的 Windows x64 制包机运行导出脚本，再将生成的便携包与整个项目目录一起迁移。
+`runtime`、`python-packages` 和 `npm-cache` 是本机生成的较大二进制/缓存文件，不提交到 Git。新检出项目后，需在可联网的 Windows x64 制包机运行导出脚本，再将生成的便携包与整个项目目录一起迁移。前端新增依赖时，必须重新导出 `npm-cache`，不能只复制 `frontend/package.json`；当前包含 `@vxe-ui/core`、`vxe-table` 和 `xe-utils`。
 
 ## 在内网机器安装
 
@@ -36,7 +36,7 @@ localinstall\export-dependencies.bat
 
 安装脚本无论成功还是失败都会停留在窗口中，并在 `localinstall/install-offline.log` 写入最终结果。
 
-异步上传接口沿用现有 FastAPI/AnyIO 和 SQLAlchemy，无需新增离线依赖。前端已接入上传进度、收起弹窗继续上传、取消与会话恢复提示。增量升级时停止服务，更新 `backend`、前端代码和接口文档，重新构建前端或替换完整的 `frontend/dist` 构建产物，再通过 `project.bat` 启动；后端自动创建 `review_uploads` 表。保留服务器 `.env`、`data` 和 `uploads`，不需要替换生产数据库。默认同时接收 2 个文件，每个 ZIP 最多 200 MiB，上传完成自动排队审核；详见 `docs/frontend-api-guide.md` 的异步上传调用示例。
+异步上传接口沿用现有 FastAPI/AnyIO 和 SQLAlchemy，无需新增后端离线依赖。前端已接入上传进度、收起弹窗继续上传、取消与会话恢复提示，并使用 VXE 表格展示部分提取数据。增量升级时停止服务，更新 `backend`、前端代码、`frontend/package.json`、`frontend/package-lock.json`、`localinstall/manifests/package.json`、`localinstall/manifests/package-lock.json` 和接口文档；若服务器使用离线安装包，还必须同步重新导出的 `localinstall/npm-cache`，再通过 `project.bat` 启动。保留服务器 `.env`、`data` 和 `uploads`，不需要替换生产数据库。默认同时接收 2 个文件，每个 ZIP 最多 200 MiB，上传完成自动排队审核；详见 `docs/frontend-api-guide.md` 的异步上传调用示例。
 
 ## 内网放通
 

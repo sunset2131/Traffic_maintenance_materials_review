@@ -183,10 +183,12 @@
               修改历史
             </button>
 
-            <!-- 提取快照 Excel：概览加各来源工作簿/Sheet，保留原字段与原值 -->
+            <!-- 提取快照 Excel 走后端接口：包含当前范围全部工作簿/Sheet 与原始值。
+                 不使用 vxe 客户端导出：它只能导当前页数据，还需额外 xlsx 插件。 -->
             <button
               type="button"
               class="btn h-8 px-3 text-xs text-slate-700"
+              title="导出当前范围的全部工作簿与工作表，不受当前分页、搜索和列宽影响"
               :disabled="downloadingXlsx || !hasAnyWorkbookData"
               @click="downloadXlsx"
             >
@@ -308,103 +310,88 @@
           </div>
         </div>
 
-        <!-- 表格内容：首列名称/标识与行号突出，长表头支持折行展示主标题与括号说明 -->
-        <div v-if="currentSheet" class="max-h-[680px] overflow-auto">
-          <table class="w-full border-separate border-spacing-0 text-left text-xs sm:text-[0.8125rem]">
-            <thead>
-              <tr class="sticky top-0 z-20 font-semibold text-slate-700">
-                <th class="sticky left-0 z-30 w-14 border-b border-r border-slate-200/80 bg-slate-100 px-3 py-2.5 text-center font-mono text-xs text-slate-500">
-                  #
-                </th>
-                <th
-                  v-if="isMerged"
-                  class="border-b border-r border-slate-200/70 bg-slate-100 px-3.5 py-2.5 align-top min-w-[104px]"
-                >
-                  <div class="font-semibold leading-snug text-slate-800 whitespace-nowrap">来源域</div>
-                </th>
-                <th
-                  v-for="(header, hIdx) in currentSheet.headers"
-                  :key="hIdx + '-' + header"
-                  class="border-b border-r border-slate-200/70 bg-slate-100 px-3.5 py-2.5 align-top last:border-r-0"
-                  :class="isKeyColumn(header, hIdx) ? 'bg-blue-50 text-slate-900 min-w-[128px]' : 'min-w-[88px]'"
-                >
-                  <div class="font-semibold leading-snug text-slate-800 whitespace-nowrap">
-                    {{ splitHeader(header).title }}
-                  </div>
-                  <div
-                    v-if="splitHeader(header).sub"
-                    class="mt-0.5 text-[0.68rem] font-normal leading-tight text-slate-400 whitespace-normal max-w-[180px]"
-                  >
-                    {{ splitHeader(header).sub }}
-                  </div>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="(row, rIdx) in filteredRows"
-                :key="rIdx"
-                class="group transition-colors hover:bg-blue-50/40"
-                :class="rIdx % 2 === 1 ? 'bg-slate-50/45' : 'bg-white'"
-              >
-                <td
-                  class="sticky left-0 z-10 border-b border-r border-slate-100 px-3 py-2.5 text-center font-mono text-xs text-slate-400 group-hover:bg-blue-50"
-                  :class="rIdx % 2 === 1 ? 'bg-slate-50' : 'bg-white'"
-                >
-                  {{ row.row_number || (rIdx + 1) }}
-                </td>
-                <td
-                  v-if="isMerged"
-                  class="border-b border-r border-slate-100/90 px-3 py-2.5 align-top"
-                >
-                  <span
-                    class="inline-block rounded bg-slate-100/90 px-2 py-0.5 text-xs font-medium text-slate-700 border border-slate-200/70 whitespace-nowrap"
-                    :title="rowSourceTitle(row)"
-                  >
-                    {{ reviewDomainLabel(row.source_review_domain) }}
-                  </span>
-                  <span v-if="row.source_extraction_status === 'stale'" class="mt-1 block text-[0.68rem] text-amber-600">已陈旧</span>
-                </td>
-                <td
-                  v-for="(header, cIdx) in currentSheet.headers"
-                  :key="cIdx + '-' + header"
-                  class="border-b border-r border-slate-100/90 px-3.5 py-2.5 align-top leading-relaxed last:border-r-0"
-                  :class="cellClass(header, cIdx)"
-                >
-                  <template v-if="isFormula(row.values[cIdx])">
-                    <span class="rounded bg-amber-50 px-2 py-0.5 font-mono text-xs text-amber-700 border border-amber-200">
-                      {{ row.values[cIdx].formula }}
-                    </span>
-                  </template>
-                  <template v-else-if="hasCellValue(row.values[cIdx])">
-                    <span
-                      v-if="isAddressColumn(header)"
-                      class="inline-block rounded bg-slate-100/90 px-2 py-0.5 font-mono text-xs font-medium text-slate-800 border border-slate-200/70 break-all"
-                    >
-                      {{ renderCell(row.values[cIdx]) }}
-                    </span>
-                    <div
-                      v-else
-                      class="max-w-[380px] whitespace-pre-wrap break-words"
-                    >
-                      {{ renderCell(row.values[cIdx]) }}
-                    </div>
-                  </template>
-                  <span v-else class="text-slate-300 select-none">—</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <!-- 表格内容：vxe-table 提供固定表头/固定列、列宽拖拽与溢出提示 -->
+        <div v-if="currentSheet" ref="gridWrap" class="extract-grid-wrap">
+          <vxe-table
+            :key="gridKey"
+            class="extract-grid"
+            :data="gridRows"
+            :max-height="gridMaxHeight"
+            border
+            stripe
+            :size="gridSize"
+            show-overflow="title"
+            show-header-overflow="title"
+            :row-config="{ isHover: true, keyField: 'row_key' }"
+            :column-config="{ resizable: true }"
+            :keyboard-config="{ isArrow: true, isEnter: false }"
+          >
+            <vxe-column field="row_number" title="#" width="64" fixed="left" align="center" :resizable="false" />
 
-          <!-- 无记录或无搜索匹配 -->
-          <div v-if="rowLoading" class="py-6 text-center text-sm text-slate-400">正在读取记录…</div>
-          <div v-else-if="rowError" class="py-6 text-center text-sm text-rose-600">{{ rowError }} <button type="button" class="ml-2 text-blue-600" @click="loadRows">重试</button></div>
-          <div v-else-if="filteredRows.length === 0" class="py-12 text-center">
-            <p class="text-sm sm:text-base font-semibold text-slate-600">{{ emptyRowTitle }}</p>
-            <p class="mt-1 text-xs sm:text-sm text-slate-400">
-              {{ emptyRowHint }}
-            </p>
-          </div>
+            <vxe-column v-if="isMerged" field="source_review_domain" title="来源域" width="110" fixed="left">
+              <template #default="{ row }">
+                <span
+                  class="inline-block rounded bg-slate-100/90 px-2 py-0.5 text-xs font-medium text-slate-700 border border-slate-200/70 whitespace-nowrap"
+                  :title="rowSourceTitle(row)"
+                >
+                  {{ reviewDomainLabel(row.source_review_domain) }}
+                </span>
+                <span v-if="row.source_extraction_status === 'stale'" class="mt-1 block text-[0.68rem] text-amber-600">已陈旧</span>
+              </template>
+            </vxe-column>
+
+            <vxe-column
+              v-for="(header, cIdx) in currentSheet.headers"
+              :key="cIdx + '-' + header"
+              :field="`c${cIdx}`"
+              :min-width="gridColumnWidth(header, cIdx)"
+              :class-name="cellClass(header, cIdx)"
+              :header-class-name="isKeyColumn(header, cIdx) ? 'extract-key-header' : ''"
+            >
+              <template #header>
+                <div class="whitespace-normal text-left leading-snug font-semibold text-slate-800">
+                  {{ splitHeader(header).title }}
+                </div>
+                <div
+                  v-if="splitHeader(header).sub"
+                  class="mt-0.5 max-w-[180px] text-left text-[0.68rem] font-normal leading-tight text-slate-400"
+                >
+                  {{ splitHeader(header).sub }}
+                </div>
+              </template>
+              <template #default="{ row }">
+                <span v-if="row[`f${cIdx}`]" class="inline-block max-w-full truncate rounded bg-amber-50 px-2 py-0.5 align-bottom font-mono text-xs text-amber-700 border border-amber-200">
+                  {{ row[`c${cIdx}`] }}
+                </span>
+                <span v-else-if="row[`e${cIdx}`]" class="select-none text-slate-300">—</span>
+                <span
+                  v-else-if="isAddressColumn(header)"
+                  class="inline-block max-w-full truncate rounded bg-slate-100/90 px-2 py-0.5 align-bottom font-mono text-xs font-medium text-slate-800 border border-slate-200/70"
+                >
+                  {{ row[`c${cIdx}`] }}
+                </span>
+                <span v-else class="block truncate">{{ row[`c${cIdx}`] }}</span>
+              </template>
+            </vxe-column>
+
+            <!-- 无记录、无匹配或读取失败；加载中也走这里，避免 vxe 的 loading 覆盖层压住表头 -->
+            <template #empty>
+              <div class="py-12 text-center">
+                <div v-if="rowLoading" class="flex items-center justify-center gap-2 text-xs text-slate-400">
+                  <RotateCw :size="14" class="animate-spin text-blue-500" />
+                  <span>正在读取工作表数据…</span>
+                </div>
+                <template v-else-if="rowError">
+                  <p class="text-sm font-semibold text-rose-600">{{ rowError }}</p>
+                  <button type="button" class="mt-2 text-xs text-blue-600" @click="loadRows">重试</button>
+                </template>
+                <template v-else>
+                  <p class="text-sm sm:text-base font-semibold text-slate-600">{{ emptyRowTitle }}</p>
+                  <p class="mt-1 text-xs sm:text-sm text-slate-400">{{ emptyRowHint }}</p>
+                </template>
+              </div>
+            </template>
+          </vxe-table>
         </div>
         <div v-if="currentSheet" class="flex items-center justify-end gap-3 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
           <span>第 {{ page + 1 }} / {{ Math.max(1, Math.ceil(totalRows / PAGE_SIZE)) }} 页 · 每页 {{ PAGE_SIZE }} 条</span>
@@ -485,12 +472,17 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertCircle, Download, FileSpreadsheet, History, RotateCw, Search, Sparkles } from 'lucide-vue-next'
+// 只按需引入表格与列，避免整包注册（vxe-grid/toolbar 等）把首屏体积翻倍。
+import VxeTable from 'vxe-table/es/table/index.js'
+import VxeColumn from 'vxe-table/es/column/index.js'
 import AppCard from '../ui/AppCard.vue'
 import LedgerHistoryDrawer from '../assets/LedgerHistoryDrawer.vue'
 import { downloadSystemExtractionsXlsx, fetchAssetSummary, fetchExtractionMetadata, fetchExtractionRows, retryAssetSummary, scopeParams } from '../../api'
 import { readBlobError, readError, reviewDomainLabel, reviewDomainOf, saveBlob } from '../../lib/format'
+// 语言包与完整 CSS 由共享模块安装；提取台账和资产检索表格复用同一份。
+import '../../lib/vxe'
 
 const props = defineProps({
   systemId: { type: [Number, String], default: null },
@@ -839,6 +831,119 @@ async function probeSampleOnlySheets() {
 
 const filteredRows = computed(() => pageRows.value.filter((row) => !isSampleRow(row)))
 
+// 表格容器实测宽度决定列宽与行密度：窄屏/浏览器放大时收窄列、改用 mini 行高，
+// 宽屏再恢复完整默认列宽。用容器宽度而不是 window.innerWidth，避免侧边栏折叠时判断失真。
+const gridWrap = ref(null)
+const gridWidth = ref(0)
+const gridMaxHeight = ref(680)
+let gridObserver = null
+
+const GRID_WIDTH_PRESETS = {
+  compact: { url: 180, address: 132, key: 136, base: 88 },
+  medium: { url: 200, address: 142, key: 144, base: 94 },
+  regular: { url: 220, address: 150, key: 150, base: 100 },
+}
+
+const gridDensity = computed(() => {
+  if (!gridWidth.value) return 'regular'
+  if (gridWidth.value < 760) return 'compact'
+  if (gridWidth.value < 1040) return 'medium'
+  return 'regular'
+})
+
+const gridSize = computed(() => (gridDensity.value === 'compact' ? 'mini' : 'small'))
+const gridWidths = computed(() => GRID_WIDTH_PRESETS[gridDensity.value])
+
+function updateGridMaxHeight() {
+  if (typeof window === 'undefined') return
+  const next = Math.max(400, Math.min(680, window.innerHeight - 300))
+  if (next !== gridMaxHeight.value) gridMaxHeight.value = next
+}
+
+function measureGridWidth() {
+  const next = Math.round(gridWrap.value?.clientWidth || 0)
+  if (next && next !== gridWidth.value) gridWidth.value = next
+}
+
+function bindGridObserver() {
+  gridObserver?.disconnect()
+  gridObserver = null
+  if (!gridWrap.value) return
+  if (typeof ResizeObserver !== 'undefined') {
+    gridObserver = new ResizeObserver((entries) => {
+      const next = Math.round(entries[0]?.contentRect?.width || 0)
+      if (next && next !== gridWidth.value) gridWidth.value = next
+    })
+    gridObserver.observe(gridWrap.value)
+  }
+  measureGridWidth()
+}
+
+function handleGridResize() {
+  updateGridMaxHeight()
+  measureGridWidth()
+}
+
+// 切换系统/轮次/工作表时强制重建表格列，避免上一张表的拖拽宽度与列状态残留。
+// 宽度断点也纳入 key：缩放或侧栏折叠跨档时重新套用该档默认列宽。
+const gridKey = computed(() => [
+  props.systemId,
+  props.runId,
+  props.reviewDomain,
+  currentSheet.value ? sheetKey(currentSheet.value) : '',
+  isMerged.value ? 'merged' : 'single',
+  gridDensity.value,
+].join('|'))
+
+watch(currentSheet, async (sheet) => {
+  if (!sheet) {
+    gridObserver?.disconnect()
+    gridObserver = null
+    return
+  }
+  await nextTick()
+  bindGridObserver()
+})
+
+// vxe-table 按 field 取值：把 values 数组摊平成 c{idx}，并预计算公式/空值标记，
+// 这样列宽拖拽、溢出提示和后续复制拿到的都是单元格实际文本。
+const gridRows = computed(() => filteredRows.value.map((row, index) => {
+  const flat = {
+    ...row,
+    row_key: `${row.source_review_domain || ''}-${row.row_number || index}-${index}`,
+    // 行号按当前页连续编号：源 Excel 行号会因屏蔽【示例】行而跳号，和表内「序号」列对不上。
+    row_number: page.value * PAGE_SIZE + index + 1,
+  }
+  ;(currentSheet.value?.headers || []).forEach((_header, cIdx) => {
+    const value = row.values?.[cIdx]
+    flat[`c${cIdx}`] = cellText(value)
+    flat[`f${cIdx}`] = isFormula(value)
+    flat[`e${cIdx}`] = !isFormula(value) && !hasCellValue(value)
+  })
+  return flat
+}))
+
+// 公式展示为公式文本（不当作有效值），其余沿用表格单元格的显示规则。
+function cellText(value) {
+  if (isFormula(value)) return String(value.formula || '')
+  if (!hasCellValue(value)) return ''
+  return renderCell(value)
+}
+
+// URL 往往很长，单独给更宽的初始列；关键实体、地址列次之，其余列保持统一最小宽度。
+// 列宽只是默认值，用户仍可拖拽调整。
+function isUrlColumn(header) {
+  return /URL|URI|链接/i.test(String(header || ''))
+}
+
+function gridColumnWidth(header, idx) {
+  const widths = gridWidths.value
+  if (isUrlColumn(header)) return widths.url
+  if (isAddressColumn(header)) return widths.address
+  if (isKeyColumn(header, idx)) return widths.key
+  return widths.base
+}
+
 const emptyRowHint = computed(() => {
   // 这一页取到了记录却一条都不剩，说明整页都是被屏蔽的示例行。
   if (pageRows.value.length) return '当前工作表只有【示例】填表说明行，已在前端屏蔽'
@@ -1178,6 +1283,11 @@ watch(
   { immediate: true },
 )
 
+onMounted(() => {
+  updateGridMaxHeight()
+  window.addEventListener('resize', handleGridResize)
+})
+
 onBeforeUnmount(() => {
   clearTimeout(pollTimer)
   clearTimeout(searchTimer)
@@ -1185,5 +1295,8 @@ onBeforeUnmount(() => {
   rowsController?.abort()
   clearTimeout(probeTimer)
   probeControllers.forEach((controller) => controller.abort())
+  gridObserver?.disconnect()
+  gridObserver = null
+  window.removeEventListener('resize', handleGridResize)
 })
 </script>

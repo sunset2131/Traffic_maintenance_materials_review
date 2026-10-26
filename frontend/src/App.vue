@@ -395,7 +395,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
   ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Database,
@@ -410,7 +410,6 @@ import RoundStrip from './components/systems/RoundStrip.vue'
 import AggregateReportView from './components/report/AggregateReportView.vue'
 import ReportView from './components/views/ReportView.vue'
 import MonitorCommandsView from './components/views/MonitorCommandsView.vue'
-import ExtractedView from './components/views/ExtractedView.vue'
 import RectificationView from './components/views/RectificationView.vue'
 import ContactsView from './components/views/ContactsView.vue'
 import MilestoneView from './components/views/MilestoneView.vue'
@@ -433,6 +432,9 @@ import {
 } from './api'
 import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDomainLabel, taskDomainText, toneClass } from './lib/format'
 import { rememberUploadSession, readUploadSession, forgetUploadSession } from './lib/uploadSession'
+
+// 提取台账引入了 vxe-table，体积较大；按需加载，避免拖慢首屏与其它页签。
+const ExtractedView = defineAsyncComponent(() => import('./components/views/ExtractedView.vue'))
 
 const {
   systems, runs, report, systemId, runId,
