@@ -1,5 +1,9 @@
 # 前端接口调用指南
 
+## 2026-10-26 仅接口表概述
+
+B/M/S 无资产表但有有效接口记录时，原 `workbooks.assets.summary` 和 `/extractions/assets-summary` 也返回异步生成的接口概述，结尾由后端追加资产信息不足说明。`assets.status` 仍保持 `missing/failed/ambiguous`，不可因概述就绪而显示资产表已提交；不要按 `assets.status` 隐藏概述。原轮询、重试及 `review_domain=all` 聚合方式不变，段落按 `\n\n` 渲染。历史缺失概述由现有后台消费者分批补生成，不覆盖已生成内容，详见 [提取数据指南](workbook-extraction-integration.md#仅有接口表时的系统概述2026-10-26)。
+
 ## 2026-10-25 正式台账修改历史（后端契约与前端接入）
 
 历史接口 `GET /api/asset-ledger/history` 新增 `source_type`、`operation` 重复参数及 `request_id` 单值精确匹配。来源/操作各自多选为 OR，不同条件为 AND；返回每项增加 `table_name`。保留旧接口参数可选规则，页面必须始终传 system_id。完整枚举、返回示例和错误契约见 [资产台账手册 §5.4](asset-ledger-integration.md#54-字段修改历史)。
@@ -746,3 +750,8 @@ await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, {
 - 下载先判断 `response.ok`，再读取 `blob` 和 `Content-Disposition`。
 - 429 按 `Retry-After` 延迟重试；不要并发提交同一份材料。
 - 生产联调完成后检查后端根路径 `/` 健康状态、上传、任务轮询、报告下载和历史轮次读取；不要把前端首页或 `/api/` 当作后端健康接口。
+# 2026-10-26：重新完整审核支持显式切换域
+
+后端已新增 `material_domain_action`、`source_review_domain`、`source_base_run_id`；前端本次未改。已有域更新、新增域材料与切换域不能混用，切换成功删除源域历史；必须上传目标域完整材料。JSON 上传会话和 multipart 完整审核均支持。
+
+完整接入步骤、请求/返回示例、错误码、刷新范围及完整审核项数说明见 [域材料操作接口](review-domain-replacement-integration.md)。切换以 `task.status=succeeded && domain_switch_applied=true` 判断，不能要求审核结论通过，也不能把全局最新轮次当成所选源/目标域基准。

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from db.models import ReviewRun, System
@@ -237,8 +237,16 @@ def _write(system_id, domain, code, record_id, payload, operation):
                 if old.request_hash != fingerprint:
                     _error(409, "ASSET_REQUEST_ID_REUSED", "同一 request_id 不能用于不同请求。")
                 return json.loads(old.response_json)
+            from services.review_domain_lock import lock_domain
+            from services.review_domain_state import run_domain_condition
+            lock_domain(db, system_id, category)
             if db.get(System, system_id) is None:
                 _error(404, "SYSTEM_NOT_FOUND", "系统不存在。")
+            any_run = db.scalar(select(ReviewRun.id).where(ReviewRun.system_id == system_id).limit(1))
+            if any_run is not None and db.scalar(select(ReviewRun.id).where(
+                ReviewRun.system_id == system_id, run_domain_condition(category),
+            ).limit(1)) is None:
+                _error(409, "ASSET_REVIEW_DOMAIN_INACTIVE", "该系统已无此材料域，请刷新域列表后重新操作。")
             payload.request_id = request_id
             _audit(db, payload)
             data = dict(payload.changes)

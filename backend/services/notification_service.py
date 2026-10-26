@@ -37,6 +37,18 @@ def list_review_run_notifications(db: Session, run_id: int) -> dict | None:
 
 
 def send_review_run_notification(db: Session, run_id: int) -> dict:
+    from services.review_domain_lock import notification_domain_guard
+    run = db.get(ReviewRun, run_id)
+    if run is None:
+        return {"status": "skipped", "reason": "run_not_found", "run_id": run_id}
+    with notification_domain_guard(db, run) as acquired:
+        if not acquired:
+            return {"status": "skipped", "reason": "domain_busy", "run_id": run_id}
+        db.expire_all()
+        return _send_review_run_notification(db, run_id)
+
+
+def _send_review_run_notification(db: Session, run_id: int) -> dict:
     """
     Send review completion emails for one review run.
 

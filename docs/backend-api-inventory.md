@@ -1,5 +1,9 @@
 # 后端接口清单
 
+## 2026-10-26 仅接口表概述
+
+没有新增 HTTP 路径。B/M/S 缺少资产表或资产表解析失败、但接口表有有效数据时，原概述/重试接口支持基于接口清单生成说明，并由程序追加资产信息不足提示；清单状态仍如实保留。完整/元数据返回 `workbooks.assets.summary`，轻量 `/api/systems/{system_id}/extractions/assets-summary` 返回 `summary`。历史未生成概述按批次后台补入队列，不改审核结论或正式台账。详见 [提取数据对接指南](workbook-extraction-integration.md)。
+
 ## 2026-10-25 台账历史查询增量
 
 `GET /api/asset-ledger/history` 新增重复参数 `source_type=api&source_type=direct`、`operation=api_update&operation=direct_update`，同参数 OR、不同条件 AND；新增 `request_id` 单值精确匹配（最长200，超过为FastAPI 422 detail数组）。每个 items 项新增 `table_name`；total仍为字段行数，排序及分页不变。完整12个操作值、3种来源标签、请求响应与错误示例见 [台账接口手册 §5.4](asset-ledger-integration.md#54-字段修改历史)。
@@ -596,7 +600,7 @@ Summary 字段：`total`、`passed`（通过项目数，含预警项）、`warni
 
 `score_distribution` 为 `{"excellent":0,"pass":0,"warning":0,"fail":0,"unknown":0}`；各值是检查项数量。
 
-CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`pass_threshold`、`score_level`、`score_detail`、`reason`、`deductions`、`missing_fields`、`critical_missing_fields`、`optional_missing_fields`、`semantic_findings`、`critical_semantic_findings`、`suggestions`、`fields`，以及实际可获取的时间元数据。`review_status` 为 `passed|warning|failed`；预警项 `pass=true`。普通项默认适用，每个确认缺失普通项扣 1 分，每检查项最多扣 10 分；只有材料或模板明确标注不适用才跳过。关键缺失或关键语义问题直接阻断通过。证据来源缺失、解析失败或 AI 不可用时采用规则降级，并在规则通过时标为预警；规则不通过仍标为未通过。`optional_missing_fields` 列出普通缺项；`semantic_findings` 是有材料原文证据支持的语义不足项，每项包含 `field`、`issue`、`evidence`、`source`。保存后可能有 `evidence_run_id`、`review_item_id`。RectificationItem 同样包含缺失字段、语义问题及整改建议。
+CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`pass_threshold`、`score_level`、`score_detail`、`reason`、`deductions`、`missing_fields`、`critical_missing_fields`、`optional_missing_fields`、`semantic_findings`、`critical_semantic_findings`、`suggestions`、`fields`，以及实际可获取的时间元数据。`review_status` 为 `passed|warning|failed`；预警项 `pass=true`。普通项默认适用，每个确认缺失普通项扣 1 分，每检查项最多扣 10 分；只有材料或模板明确标注不适用才跳过。关键字段缺失仍直接阻断；关键语义问题还必须同时具备原文证据、`certainty=confirmed` 和明确的 `impact`，才能阻断。疑似测试地址、数字 URL 路径、待核实描述等不确定问题仅作预警，数字路径本身不代表地址无效。旧版 AI 结果没有 `certainty` 或 `impact` 时按预警兼容处理。证据来源缺失、解析失败或 AI 不可用时采用规则降级，并在规则通过时标为预警；规则不通过仍标为未通过。`optional_missing_fields` 列出普通缺项；`semantic_findings` 是有材料原文证据支持的语义不足项，每项包含 `field`、`issue`、`evidence`、`source`、`certainty`、`impact`。保存后可能有 `evidence_run_id`、`review_item_id`。RectificationItem 同样包含缺失字段、语义问题及整改建议。
 
 检查规则按 BM/S/OS 模板分别配置关键项、普通项和语义检查标准。OS 独立检查 11 类目录，不要求 BM/S 专有材料。普通项缺失每项扣 1 分（每检查项最多 10 分），并形成预警；关键项缺失阻断通过。检查项的语义审查用于检查内容是否清楚、具体、可执行，不能仅凭关键词命中判定合格；语义问题区分普通提醒与关键阻断。AI 评分失败时采用规则降级。缺少整项材料目录会生成明确的失败检查结果，不再静默跳过。
 
@@ -648,3 +652,8 @@ curl http://localhost:8000/api/systems/1/contacts
 ```
 
 前端创建审核任务后先保存 `task.id`，轮询成功后读取 `task.review_run_id`，通过审核详情展示检查项、评分、证据和整改建议。信息提取页面使用独立标准清单接口，不再读取旧 `report.extracted_information`。
+# 2026-10-26：域材料操作接口增量
+
+- `POST /api/review-uploads`、`POST /api/systems/{system_id}/review/full` 增加显式 `update_domain/add_domain/switch_domain` 及切换源域/源基准参数。
+- 上传、任务及轮次返回操作来源；任务/轮次提供 `domain_switch_applied`，完整审核保存前校验执行规则集合，返回 `review_scope/expected_item_count/completed_item_count`。
+- 不增加独立删除/切换入口，不修改前端。契约、错误码、前端步骤及结构升级见 [域材料操作接口](review-domain-replacement-integration.md)。

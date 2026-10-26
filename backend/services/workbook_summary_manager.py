@@ -4,7 +4,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from services.workbook_extraction_service import claim_summary, process_summary, upgrade_legacy_summaries
+from services.workbook_extraction_service import backfill_interface_summaries, claim_summary, process_summary, upgrade_legacy_summaries
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +38,14 @@ class WorkbookSummaryManager:
 
     def _consume(self):
         maintenance_at = 0.0
+        backfill_cursor = 0
         try:
             while not self._stop.is_set():
                 self._wake.clear()
                 try:
                     if time.monotonic() >= maintenance_at:
                         upgrade_legacy_summaries(self._session_factory)
+                        backfill_cursor = backfill_interface_summaries(self._session_factory, backfill_cursor)
                         maintenance_at = time.monotonic() + 60
                     extraction_id = claim_summary(self._session_factory)
                     if extraction_id is not None:

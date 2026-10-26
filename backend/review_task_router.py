@@ -93,6 +93,9 @@ async def create_review_upload(payload: dict, request: Request):
             contacts,
             domain,
             system_name,
+            payload.get("material_domain_action"),
+            payload.get("source_review_domain"),
+            payload.get("source_base_run_id"),
         )
     except ReviewUploadError as exc:
         _raise_upload_error(exc)
@@ -203,6 +206,9 @@ async def submit_new_full_review(
     contacts_json: str = Form(...),
     domain: str | None = Form(default=None),
     system_name: str | None = Form(default=None),
+    material_domain_action: str | None = Form(default=None),
+    source_review_domain: str | None = Form(default=None),
+    source_base_run_id: int | None = Form(default=None),
 ):
     try:
         contacts = validate_contacts_payload(json.loads(contacts_json))
@@ -217,11 +223,20 @@ async def submit_new_full_review(
         request_payload={"contacts": contacts},
         requested_domain=domain,
         system_name=system_name,
+        material_domain_action=material_domain_action,
+        source_review_domain=source_review_domain,
+        source_base_run_id=source_base_run_id,
     )
 
 
 @router.post("/systems/{system_id}/review/full")
-async def submit_existing_full_review(system_id: int, request: Request, file: UploadFile = File(...), domain: str | None = Form(default=None), base_run_id: int | None = Form(default=None)):
+async def submit_existing_full_review(
+    system_id: int, request: Request, file: UploadFile = File(...),
+    domain: str | None = Form(default=None), base_run_id: int | None = Form(default=None),
+    material_domain_action: str | None = Form(default=None),
+    source_review_domain: str | None = Form(default=None),
+    source_base_run_id: int | None = Form(default=None),
+):
     return await _submit_task(
         request=request,
         file=file,
@@ -229,11 +244,20 @@ async def submit_existing_full_review(system_id: int, request: Request, file: Up
         system_id=system_id,
         base_run_id=base_run_id,
         requested_domain=domain,
+        material_domain_action=material_domain_action,
+        source_review_domain=source_review_domain,
+        source_base_run_id=source_base_run_id,
     )
 
 
 @router.post("/systems/{system_id}/recheck")
-async def submit_recheck(system_id: int, request: Request, file: UploadFile = File(...), review_domain: str | None = Query(default=None)):
+async def submit_recheck(
+    system_id: int, request: Request, file: UploadFile = File(...), review_domain: str | None = Query(default=None),
+    material_domain_action: str | None = Form(default=None), source_review_domain: str | None = Form(default=None),
+    source_base_run_id: int | None = Form(default=None),
+):
+    if any(value is not None for value in (material_domain_action, source_review_domain, source_base_run_id)):
+        raise HTTPException(400, detail={"code": "REVIEW_DOMAIN_ACTION_INVALID", "message": "域操作参数仅适用于已有系统的重新完整审核。", "context": {}})
     manager = _manager(request)
     _require_manager(manager)
     try:
@@ -289,7 +313,12 @@ async def _submit_task(
     request_payload: dict | None = None,
     requested_domain: str | None = None,
     system_name: str | None = None,
+    material_domain_action: str | None = None,
+    source_review_domain: str | None = None,
+    source_base_run_id: int | None = None,
 ):
+    if task_type != "existing_full" and any(value is not None for value in (material_domain_action, source_review_domain, source_base_run_id)):
+        raise HTTPException(400, detail={"code": "REVIEW_DOMAIN_ACTION_INVALID", "message": "域操作参数仅适用于已有系统的重新完整审核。", "context": {}})
     manager = _manager(request)
     _require_manager(manager)
     filename = Path(file.filename or "").name
@@ -324,6 +353,9 @@ async def _submit_task(
             request_payload,
             requested_domain,
             system_name,
+            material_domain_action,
+            source_review_domain,
+            source_base_run_id,
         )
     except ReviewTaskError as exc:
         await run_in_threadpool(_unlink_if_exists, temp_path)
@@ -368,7 +400,8 @@ def _manager(request: Request):
     return getattr(request.app.state, "review_task_manager", None)
 
 
-def _create_upload(task_type, system_id, base_run_id, file_name, file_size, contacts, domain=None, system_name=None):
+def _create_upload(task_type, system_id, base_run_id, file_name, file_size, contacts, domain=None, system_name=None,
+                   material_domain_action=None, source_review_domain=None, source_base_run_id=None):
     with SessionLocal() as db:
         return create_upload(
             db,
@@ -380,6 +413,9 @@ def _create_upload(task_type, system_id, base_run_id, file_name, file_size, cont
             contacts=contacts,
             domain=domain,
             system_name=system_name,
+            material_domain_action=material_domain_action,
+            source_review_domain=source_review_domain,
+            source_base_run_id=source_base_run_id,
         )
 
 
@@ -491,6 +527,9 @@ def _create_task(
     request_payload: dict | None,
     requested_domain: str | None = None,
     system_name: str | None = None,
+    material_domain_action: str | None = None,
+    source_review_domain: str | None = None,
+    source_base_run_id: int | None = None,
 ):
     with SessionLocal() as db:
         return create_review_task(
@@ -505,6 +544,9 @@ def _create_task(
             requested_domain=requested_domain,
             requested_review_domain=requested_domain,
             system_name=system_name,
+            material_domain_action=material_domain_action,
+            source_review_domain=source_review_domain,
+            source_base_run_id=source_base_run_id,
         )
 
 

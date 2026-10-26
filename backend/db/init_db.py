@@ -31,6 +31,7 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _migrate_review_progress()
     _migrate_review_domains()
+    _migrate_domain_replacement()
     _migrate_upload_names()
     _migrate_milestone_requested_version()
     _migrate_workbook_extractions()
@@ -45,6 +46,18 @@ def init_db() -> None:
             index.create(bind=engine, checkfirst=True)
     if DATABASE_PATH is not None:
         logger.info("数据库文件: %s", DATABASE_PATH)
+
+
+def _migrate_domain_replacement() -> None:
+    with engine.begin() as connection:
+        for table in ("review_uploads", "review_tasks", "review_runs"):
+            columns = {column["name"] for column in inspect(connection).get_columns(table)}
+            additions = {"material_domain_action": "VARCHAR(24)", "source_review_domain": "VARCHAR(8)", "source_base_run_id": "INTEGER"}
+            if table != "review_uploads":
+                additions["domain_switch_applied"] = "BOOLEAN NOT NULL DEFAULT 0"
+            for name, definition in additions.items():
+                if name not in columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {definition}')
 
 
 def _migrate_review_progress() -> None:

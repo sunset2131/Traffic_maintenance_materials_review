@@ -17,10 +17,21 @@ from db.models import AssetIndex, AssetQuestion, ReviewRun, System
 from services.asset_answer import answer_question
 from services.asset_documents import source_archives
 from services.asset_index import INDEX_VERSION, build_assets, publish_documents
+from services.review_domain_lock import lock_domain
 from services.asset_qa_service import RUNNING, begin_asset_write, claim_question, finish_question, maintain_questions, recover_questions
 from services.process_control import OwnedProcess
 
 logger = logging.getLogger(__name__)
+
+
+def _locked_index(db, identifier, token=None):
+    index = db.get(AssetIndex, identifier)
+    if index is None:
+        return None
+    lock_domain(db, index.system_id, index.review_domain)
+    db.expire_all()
+    index = db.get(AssetIndex, identifier)
+    return index if index is not None and (token is None or index.lease_token == token) else None
 
 
 class AssetRuntime:
@@ -126,7 +137,11 @@ class AssetRuntime:
                     begin_asset_write(db)
                     outdated = db.scalar(select(AssetIndex).where(~AssetIndex.coverage_json.contains(f'"projection_version":{INDEX_VERSION}'), AssetIndex.status != "building").order_by(AssetIndex.run_id.desc()).limit(1))
                     if outdated is not None:
+                        outdated_id = outdated.id
                         db.commit()
+                        outdated = _locked_index(db, outdated_id)
+                        if outdated is None:
+                            continue
                         outdated.version += 1
                         build_assets(db, outdated)
                         db.commit()
@@ -161,7 +176,7 @@ class AssetRuntime:
     def run_index(self, identifier, token):
         logger.info("asset_index_started index_id=%s", identifier)
         with self.factory() as db:
-            index = db.get(AssetIndex, identifier)
+            index = _locked_index(db, identifier, token)
             if index is None:
                 return
             if index.assets_status != "pending":
@@ -196,7 +211,7 @@ class AssetRuntime:
                     with self.guard:
                         self.processes.discard(process)
         with self.factory() as db:
-            index = db.get(AssetIndex, identifier)
+            index = _locked_index(db, identifier, token)
             if index and index.lease_token == token:
                 publish_documents(db, index, payload["blocks"], payload["coverage"])
                 index.lease_token = None

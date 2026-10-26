@@ -6,6 +6,7 @@ from sqlalchemy import delete, select, text
 from db.models import AssetFact, AssetIndex, AssetKey, ReviewRun
 from services.asset_common import decode, encode, field
 from services.asset_ledger.registry import allowed_tables
+from services.review_domain_lock import lock_domain
 
 KINDS = {"system_profile": "system", "system_operations": "owner", "physical_host": "host", "cloud_host": "host", "os_device": "host", "database_server": "database", "filesystem_plan": "disk", "user_plan": "user", "os_host_account": "user", "middleware": "middleware", "interface": "interface", "k8s_service": "container"}
 
@@ -53,7 +54,11 @@ def build_current_ledger_assets(db, index):
 def refresh_projection(session_factory):
     from services.asset_index import build_assets, ensure_indexes
     with session_factory() as db:
-        job = db.execute(text("SELECT system_id,review_domain,updated_at FROM asset.asset_projection_jobs ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED")).first()
+        job = db.execute(text("SELECT system_id,review_domain,updated_at FROM asset.asset_projection_jobs ORDER BY updated_at LIMIT 1")).first()
+        if job is None:
+            return False
+        lock_domain(db, job.system_id, job.review_domain)
+        job = db.execute(text("SELECT system_id,review_domain,updated_at FROM asset.asset_projection_jobs WHERE system_id=:system AND review_domain=:domain FOR UPDATE SKIP LOCKED"), {"system": job.system_id, "domain": job.review_domain}).first()
         if job is None:
             return False
         run_id = db.execute(text("SELECT id FROM review_runs WHERE system_id=:system AND coalesce(review_domain,domain)=:domain ORDER BY run_no DESC,id DESC LIMIT 1"), {"system": job.system_id, "domain": job.review_domain}).scalar_one_or_none()

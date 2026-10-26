@@ -15,6 +15,7 @@ from services.domain_catalog import ReviewDomainError, business_domain, category
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
 from services.system_service import normalize_system_name
 from services.review_domain_state import run_domain_condition
+from services.material_domain_action import validate_action
 
 
 TASK_TYPES = {"new_full", "existing_full", "recheck"}
@@ -71,6 +72,9 @@ def create_review_task(
     requested_review_domain: str | None = None,
     previous_review_domain: str | None = None,
     system_name: str | None = None,
+    material_domain_action: str | None = None,
+    source_review_domain: str | None = None,
+    source_base_run_id: int | None = None,
 ) -> ReviewTask:
     """Atomically validate and create a queued review task."""
     _validate_task_identity(task_type, system_id, base_run_id)
@@ -90,6 +94,12 @@ def create_review_task(
         except ReviewDomainError as exc:
             raise ReviewTaskError(400, "REVIEW_DOMAIN_INVALID", str(exc)) from exc
         requested_domain = business_domain(selected_review) if selected_review else None
+        material_domain_action, source_review_domain, source_base_run_id = validate_action(
+            db, task_type=task_type, system_id=system_id, target_domain=selected_review,
+            base_run_id=base_run_id, action=material_domain_action,
+            source_domain=source_review_domain, source_base_run_id=source_base_run_id,
+            error_type=ReviewTaskError,
+        )
         domain_was_explicit = selected_review is not None
         if task_type in {"existing_full", "recheck"} and selected_review is None:
             system = db.get(System, system_id)
@@ -156,6 +166,9 @@ def create_review_task(
             previous_domain=previous_domain,
             requested_review_domain=selected_review,
             previous_review_domain=previous_review_domain,
+            material_domain_action=material_domain_action or ("update_domain" if base_run_id is not None else "add_domain") if task_type == "existing_full" else material_domain_action,
+            source_review_domain=source_review_domain,
+            source_base_run_id=source_base_run_id,
             requested_system_name=system_name,
             requested_normalized_name=normalize_system_name(system_name) if system_name else None,
             source_file_name=str(source_file_name or "材料.zip")[:512],
@@ -359,6 +372,12 @@ def review_task_to_dict(
         ),
         "requested_system_name": task.requested_system_name,
         "material_domain_action": material_action["action"],
+        "source_review_domain": task.source_review_domain,
+        "source_base_run_id": task.source_base_run_id,
+        "domain_switch_applied": bool(task.domain_switch_applied),
+        "review_scope": "partial" if task.task_type == "recheck" else "full",
+        "expected_item_count": run.total if run is not None else task.total_items,
+        "completed_item_count": (len(json.loads(run.target_item_names_json or "[]")) if task.task_type == "recheck" else run.total) if run is not None else task.completed_items,
         "material_domain_exists": material_action["exists"],
         "material_domain_latest_run_id": material_action["latest_run_id"],
         "base_run_id": task.base_run_id,
@@ -402,6 +421,8 @@ def _material_action(run: ReviewRun | None, task: ReviewTask, system: System | N
         requested = stored_review_domain(requested, None)
     if task.task_type == "new_full":
         return {"action": "new_system", "exists": False, "latest_run_id": None}
+    if task.material_domain_action:
+        return {"action": task.material_domain_action, "exists": task.base_run_id is not None, "latest_run_id": task.base_run_id}
     if system is None or not requested:
         return {"action": "new_system" if task.task_type == "new_full" else "unknown", "exists": False, "latest_run_id": None}
     return {"action": "update_domain" if task.base_run_id is not None else "add_domain", "exists": task.base_run_id is not None, "latest_run_id": task.base_run_id}

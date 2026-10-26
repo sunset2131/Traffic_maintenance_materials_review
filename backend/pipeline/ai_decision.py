@@ -192,11 +192,12 @@ def _request_ai_score(
         "你是交维材料 AI 评分决策模块。请基于证据评分，不要臆测。\n"
         "程序已负责总分汇总、pass 判定和 score_level 判定，你不要输出 pass 或总分。\n"
         "你可以对缺失字段做语义复核：如果材料中存在等价表达，请在 semantic_matches 中说明，必须给出 source/evidence/reason。\n"
-        "必须逐条按 semantic_criteria 检查内容是否清楚、具体、完整、可执行，不能因关键词出现就判合格。输出 semantic_findings；不足时引用原文并说明缺少什么，材料未提供时明确标记 adequate=false。semantic_findings.field 必须使用检查项配置中的字段原名。只有 field 属于 semantic_critical_fields 的问题才是阻断项；其余问题是普通提醒。\n"
+        "必须逐条按 semantic_criteria 检查内容是否清楚、具体、完整、可执行，不能因关键词出现就判合格。输出 semantic_findings；不足时引用原文并说明缺少什么，材料未提供时明确标记 adequate=false。semantic_findings.field 必须使用检查项配置中的字段原名。\n"
+        "关键字段必须提供，但关键字段存在疑点不等于关键语义问题。只有字段属于 semantic_critical_fields、证据能明确证明问题且实际影响交维时，才可阻断。每条不足须输出 certainty（confirmed或uncertain）和 impact（基于所引原文说明具体交维影响，无法确认则为空）。疑似、可能、建议核实等推测只能标为uncertain并预警；不得把数字URL路径、陌生命名、描述简略直接当作无效或测试数据。完整URL中的数字路径可以合法；地址单元格只有数字且无法识别主机或服务地址时，应基于该事实说明地址信息不足，不能推断生产服务不可用。明确空白、模板占位、不可识别地址或材料明确说明配置未完成，可按实际影响判断。不得进行联网探测或假定生产环境。\n"
         "请只返回 JSON 对象，结构如下：\n"
         "{\n"
         '  "semantic_matches": [{"required_field": "字段名", "matched": true, "original_field": "材料字段或表达", "value": "值", "source": "来源", "evidence": "证据", "confidence": "high/medium/low", "reason": "匹配理由"}],\n'
-        '  "semantic_findings": [{"field": "检查维度", "adequate": true, "source": "来源", "evidence": "原文证据", "issue": "不足说明"}],\n'
+        '  "semantic_findings": [{"field": "检查维度", "adequate": true, "source": "来源", "evidence": "原文证据", "issue": "不足说明", "certainty": "confirmed|uncertain", "impact": "证据明确支持的交维影响"}],\n'
         '  "score_detail": {"compliance": 0-30, "evidence_quality": 0-15, "defect_risk": 0-15},\n'
         '  "deductions": [{"dimension": "compliance|evidence_quality|defect_risk|completeness", "points": 0, "reason": "扣分原因"}],\n'
         '  "reason": "审核说明",\n'
@@ -204,6 +205,7 @@ def _request_ai_score(
         '  "suggestions": ["整改或优化建议"]\n'
         "}\n"
         "评分约束：合规性最高 30，证据可信度最高 15，历史缺陷风险最高 15；分数越高表示越好。普通项缺失只作提醒，不得仅因普通项缺失扣成不合格，也不要因此降低合规性或证据可信度分数。\n"
+        "语义疑点、待核实事项及普通提醒同样不得作为重大风险扣分或间接把分数压到不通过；扣分须有明确证据。reason只描述证据与不足，不自行宣布通过或不通过，由程序统一生成最终结论。\n"
         "若发现未关闭故障、遗留问题、安全风险、重大缺陷，应降低 defect_risk 分数并写入 deductions。\n\n"
         "【结构化输入】\n"
         f"{json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -438,15 +440,26 @@ def _finalize_decision(
     semantic_warnings = [finding for finding in semantic_findings if finding.get("blocking") is not True]
     has_warning = bool(optional_missing or semantic_warnings or review_warnings)
     passed = score >= PASS_THRESHOLD and not critical_missing and not blocking_semantic_findings
+    if semantic_findings:
+        reason = ""
+        if semantic_warnings:
+            issues = "；".join(f"{item['field']}：{item['issue']}" for item in semantic_warnings)
+            reason = f"语义检查预警（不单独阻断）：{issues}。"
     if critical_missing:
         reason = f"关键项缺失：{'、'.join(critical_missing)}。{reason or ''}".strip()
     if blocking_semantic_findings:
         issues = "；".join(f"{item['field']}：{item['issue']}" for item in blocking_semantic_findings)
-        reason = f"内容语义检查发现问题：{issues}。{reason or ''}".strip()
+        reason = f"存在明确影响交维的关键语义问题：{issues}。{reason or ''}".strip()
     if has_warning:
-        reason = f"存在普通项预警：缺失 {len(optional_missing)} 项，扣 {optional_deduction} 分。" + (reason or "")
+        if optional_missing:
+            reason = f"存在普通项预警：缺失 {len(optional_missing)} 项，扣 {optional_deduction} 分。" + (reason or "")
         if review_warnings:
             reason = "；".join(review_warnings) + "。" + reason
+    if semantic_findings:
+        conclusion = "本项通过（有预警）。" if passed and has_warning else "本项通过。" if passed else "本项未通过。"
+        if score < PASS_THRESHOLD:
+            conclusion += f"得分 {score}，低于通过线 {PASS_THRESHOLD}。"
+        reason = conclusion + (reason or "")
     return {
         "score": score,
         "pass_threshold": PASS_THRESHOLD,
@@ -487,12 +500,19 @@ def _verified_semantic_findings(
             continue
         if _norm(evidence) not in normalized_source:
             continue
+        certainty = _to_text(finding.get("certainty"))
+        impact = _to_text(finding.get("impact")) or ""
+        speculative = bool(re.search(r"疑似|可能|或许|推测|猜测|建议核实|建议确认|尚待确认|待核实|无法确认|不能确认|不确定|\b(?:suspected|possibly|uncertain)\b", issue + impact, re.IGNORECASE))
+        has_impact = bool(impact) and impact.lower() not in {"无", "无影响", "不影响交维", "无明确影响", "未知", "未提供", "none", "unknown", "n/a"}
+        blocking = field in semantic_critical_fields and certainty == "confirmed" and has_impact and not speculative
         verified.append({
             "field": field,
             "issue": issue,
             "evidence": evidence,
             "source": source,
-            "blocking": field in semantic_critical_fields,
+            "certainty": "confirmed" if certainty == "confirmed" and not speculative else "uncertain",
+            "impact": impact,
+            "blocking": blocking,
         })
     return verified
 

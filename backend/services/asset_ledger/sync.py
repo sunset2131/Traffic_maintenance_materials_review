@@ -13,6 +13,7 @@ from sqlalchemy import select, text
 from db.models import K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
 from services.asset_ledger.registry import HEADER_VARIANTS, REGISTRY_VERSION, TABLES, WORKBOOK_TABLES, normalize_header
 from services.domain_catalog import stored_review_domain
+from services.review_domain_lock import lock_domain
 from services.workbook_extraction_service import TEMPLATES, _template_match_path
 
 logger = logging.getLogger(__name__)
@@ -122,7 +123,14 @@ def sync_run(db, run_id: int):
     system = db.get(System, run.system_id)
     if system is None:
         raise LedgerSyncError("SYSTEM_NOT_FOUND")
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"), {"scope": f"ledger:{system.id}:{category}"})
+    lock_domain(db, system.id, category)
+    db.expire_all()
+    run = db.get(ReviewRun, run_id)
+    if run is None:
+        raise LedgerSyncError("REVIEW_RUN_NOT_FOUND")
+    system = db.get(System, run.system_id)
+    if system is None:
+        raise LedgerSyncError("SYSTEM_NOT_FOUND")
     _audit(db, run)
     workbook_rows = db.scalars(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run.id)).all()
     by_kind = {row.workbook_type: row for row in workbook_rows}

@@ -25,6 +25,7 @@ from services.review_task_service import ReviewTaskError, claim_next_task, creat
 from services.review_upload_service import ReviewUploadError, create_upload
 from services.workbook_extraction_service import _merge_workbook_sheets, list_run_extractions, stage_run_extractions
 import workbook_extraction_router
+from review_report_fixture import scoped_report
 
 
 class MultiDomainMaterialsTest(unittest.TestCase):
@@ -49,7 +50,8 @@ class MultiDomainMaterialsTest(unittest.TestCase):
             task_input = TaskInput(task.id, task.task_type, system_id, task.base_run_id, "材料.zip", 3, Path("材料.zip"),
                                    {"contacts": [{"email": "owner@example.com"}]}, requested_domain=task.requested_domain,
                                    previous_domain=task.previous_domain, requested_review_domain=task.requested_review_domain,
-                                   previous_review_domain=task.previous_review_domain, requested_system_name=task.requested_system_name)
+                                   previous_review_domain=task.previous_review_domain, requested_system_name=task.requested_system_name,
+                                   material_domain_action=task.material_domain_action)
         report = {"system_name": "ZIP中不同的名称", **category_fields(category),
                   "summary": {"total": 1, "passed": int(passed), "failed": int(not passed), "average_score": 100 if passed else 50, "coverage_rate": 1},
                   "check_results": [{"item_name": "资产配置管理", "pass": passed, "score": 100 if passed else 50}]}
@@ -277,9 +279,9 @@ class MultiDomainMaterialsTest(unittest.TestCase):
         (uploads / "材料.zip").write_bytes(b"fixture")
         def pipeline(_content, **kwargs):
             category = kwargs["requested_domain"]
-            return {"system_name": "ZIP不同的名称", **category_fields(category),
+            return scoped_report({"system_name": "ZIP不同的名称", **category_fields(category),
                     "summary": {"total": 1, "passed": 1, "failed": 0},
-                    "check_results": [{"item_name": "资产配置管理", "pass": True, "score": 100}]}
+                    "check_results": [{"item_name": "资产配置管理", "pass": True, "score": 100}]})
         for task_type, category, base in (("existing_full", "S", None), ("recheck", "B", first)):
             with self.Session() as db:
                 task = create_review_task(db, task_type=task_type, system_id=system_id, base_run_id=base,

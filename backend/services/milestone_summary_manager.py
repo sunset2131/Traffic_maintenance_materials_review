@@ -114,7 +114,14 @@ class MilestoneSummaryManager:
             db.commit()
         try:
             with self._session_factory() as db:
-                send_review_run_notification(db, run_id)
+                outcome = send_review_run_notification(db, run_id)
+            if isinstance(outcome, dict) and outcome.get("reason") == "domain_busy":
+                with self._session_factory() as db:
+                    begin_write(db)
+                    summary = db.get(ReviewMilestoneSummary, summary_id)
+                    if summary is not None:
+                        summary.notification_dispatched = False
+                        db.commit()
         except Exception:
             with self._session_factory() as db:
                 begin_write(db)

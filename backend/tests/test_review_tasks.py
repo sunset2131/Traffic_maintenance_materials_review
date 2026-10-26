@@ -24,6 +24,7 @@ from services.review_task_service import (
     recover_interrupted_tasks,
 )
 import review_task_router as review_task_router_module
+from review_report_fixture import scoped_report
 
 
 class ReviewTaskTest(unittest.TestCase):
@@ -90,12 +91,12 @@ class ReviewTaskTest(unittest.TestCase):
         first_id = self._create_new_task("first-unknown.zip")
         second_id = self._create_new_task("second-unknown.zip")
 
-        unknown_pipeline = lambda *_args, **_kwargs: {
+        unknown_pipeline = lambda *_args, **_kwargs: scoped_report({
             "system_name": "未知系统",
             "domain": "未知",
             "summary": {"total": 1, "passed": 0, "failed": 1, "pass_rate": 0},
             "check_results": [{"item_name": "材料完整性", "pass": False, "score": 0}],
-        }
+        })
         with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir):
             self.assertEqual(claim_next_task(self.Session), first_id)
             run_review_task(self.Session, first_id, pipeline_runner=unknown_pipeline)
@@ -114,12 +115,12 @@ class ReviewTaskTest(unittest.TestCase):
 
     def test_unknown_name_recheck_stays_on_original_system(self):
         initial_id = self._create_new_task("unknown-initial.zip")
-        unknown_pipeline = lambda *_args, **_kwargs: {
+        unknown_pipeline = lambda *_args, **_kwargs: scoped_report({
             "system_name": "未知系统",
             "domain": "未知",
             "summary": {"total": 1, "passed": 0, "failed": 1, "pass_rate": 0},
             "check_results": [{"item_name": "材料完整性", "pass": False, "score": 0}],
-        }
+        })
         with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir):
             self.assertEqual(claim_next_task(self.Session), initial_id)
             run_review_task(self.Session, initial_id, pipeline_runner=unknown_pipeline)
@@ -412,7 +413,7 @@ class ReviewTaskTest(unittest.TestCase):
 
     @staticmethod
     def _passing_pipeline(*_args, **_kwargs) -> dict:
-        return {
+        return scoped_report({
             "system_name": "新任务系统",
             "domain": "S",
             "summary": {
@@ -424,7 +425,7 @@ class ReviewTaskTest(unittest.TestCase):
             },
             "check_results": [{"item_name": "监控服务", "pass": True, "score": 100}],
             "coverage": {},
-        }
+        })
 
 
 if __name__ == "__main__":

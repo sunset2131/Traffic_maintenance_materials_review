@@ -37,6 +37,10 @@ from services.system_identity import SystemIdentityError, ensure_new_name
 from services.review_observability import progress
 from services.domain_catalog import business_domain, category_fields, normalize_review_domain, rule_family, stored_review_domain
 from services.review_domain_state import run_domain_condition
+from services.material_domain_action import validate_action
+from services.review_domain_lock import lock_domain
+from services.review_scope import validate_full_report
+from services.review_domain_replacement import cleanup_source_files, remove_source_domain
 
 
 logger = logging.getLogger(__name__)
@@ -57,6 +61,9 @@ class TaskInput:
     requested_review_domain: str | None = None
     previous_review_domain: str | None = None
     requested_system_name: str | None = None
+    material_domain_action: str | None = None
+    source_review_domain: str | None = None
+    source_base_run_id: int | None = None
 
 
 class ReviewTaskRunError(Exception):
@@ -144,6 +151,9 @@ def _load_task_input(
             requested_review_domain=task.requested_review_domain,
             previous_review_domain=task.previous_review_domain,
             requested_system_name=task.requested_system_name,
+            material_domain_action=task.material_domain_action,
+            source_review_domain=task.source_review_domain,
+            source_base_run_id=task.source_base_run_id,
             source_file_name=task.source_file_name,
             source_file_size=task.source_file_size,
             source_path=source_path,
@@ -157,6 +167,7 @@ def _calculate(
     pipeline_runner: Callable[..., dict],
 ) -> dict:
     with session_factory() as db:
+        _validate_action(db, task)
         if task.task_type != "new_full" and task.base_run_id is not None:
             system = db.get(System, task.system_id)
             base_run = db.get(ReviewRun, task.base_run_id)
@@ -185,8 +196,9 @@ def _calculate(
         if task.task_type != "recheck":
             review_domain = task.requested_review_domain or task.requested_domain
             report = pipeline_runner(zip_bytes, requested_domain=review_domain) if review_domain else pipeline_runner(zip_bytes)
+            validate_full_report(report, review_domain)
             category = report.get("review_domain") or review_domain or report.get("domain")
-            return {"report": report, "extractions": _extract_workbooks(zip_bytes, category)}
+            return {"report": report, "extractions": _extract_workbooks(zip_bytes, category, strict=task.material_domain_action == "switch_domain")}
 
         with session_factory() as db:
             basis = get_recheck_basis(
@@ -248,6 +260,12 @@ def _persist_result(
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核域参数已发生变化。")
             if task.requested_system_name != task_input.requested_system_name:
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "系统名称参数已发生变化。")
+            if (task.material_domain_action, task.source_review_domain, task.source_base_run_id) != (task_input.material_domain_action, task_input.source_review_domain, task_input.source_base_run_id):
+                raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "域操作参数已发生变化。")
+            _validate_action(db, task_input)
+            if task_input.material_domain_action == "switch_domain":
+                for category in sorted((task_input.source_review_domain, task_input.requested_review_domain)):
+                    lock_domain(db, task_input.system_id, category)
             _validate_baseline(db, task_input, prepared, baseline)
 
             if task_input.task_type == "new_full":
@@ -287,7 +305,8 @@ def _persist_result(
                 if staged is None:
                     raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "目标系统不存在。")
                 system, run = staged
-                _stage_extractions(db, run, result.get("extractions"), prepared=extractions)
+                _stage_extractions(db, run, result.get("extractions"), prepared=extractions,
+                                   strict=task_input.material_domain_action == "switch_domain")
             elif task_input.task_type == "recheck":
                 system = db.get(System, task_input.system_id)
                 selected = task_input.requested_review_domain or task_input.requested_domain
@@ -312,6 +331,15 @@ def _persist_result(
             else:
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务类型不正确。")
 
+            run.material_domain_action = task.material_domain_action
+            run.source_review_domain = task.source_review_domain
+            run.source_base_run_id = task.source_base_run_id
+            cleanup_paths = set()
+            if task_input.material_domain_action == "switch_domain":
+                cleanup_paths = remove_source_domain(db, system, task_input.source_review_domain,
+                                                     current_task_id=task.id, error_type=ReviewTaskRunError)
+                run.domain_switch_applied = True
+                task.domain_switch_applied = True
             task.status = "succeeded"
             task.phase = "completed"
             task.phase_label = "审核完成"
@@ -341,6 +369,11 @@ def _persist_result(
                 except Exception as exc:
                     logger.warning("asset_index_enqueue_failed run_id=%s error_type=%s", run.id, type(exc).__name__)
             db.commit()
+            if cleanup_paths:
+                try:
+                    cleanup_source_files(session_factory, cleanup_paths, UPLOAD_DIR)
+                except Exception as error:
+                    logger.warning("domain_switch_cleanup_deferred task_id=%s error_type=%s", task.id, type(error).__name__)
             return run.id, run.run_no, system.id
         except ReviewTaskRunError:
             db.rollback()
@@ -348,6 +381,18 @@ def _persist_result(
         except Exception as exc:
             db.rollback()
             raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "审核结果保存失败，请重新提交。") from exc
+
+
+def _validate_action(db, task):
+    from services.review_task_service import ReviewTaskError
+    try:
+        validate_action(db, task_type=task.task_type, system_id=task.system_id,
+                        target_domain=task.requested_review_domain or task.requested_domain,
+                        base_run_id=task.base_run_id, action=task.material_domain_action,
+                        source_domain=task.source_review_domain, source_base_run_id=task.source_base_run_id,
+                        error_type=ReviewTaskError)
+    except ReviewTaskError as error:
+        raise ReviewTaskRunError(error.code, error.message) from error
 
 
 def _find_target_system(db, task_input, prepared):
@@ -439,6 +484,8 @@ def _prepare_result(session_factory, task_input, result):
             extractions = prepare_run_extractions(db, run, result.get("extractions"), inherit_from)
         except Exception as exc:
             logger.error("标准清单准备失败: task_id=%s error_type=%s", task_input.id, type(exc).__name__)
+            if task_input.material_domain_action == "switch_domain":
+                raise ReviewTaskRunError("EXTRACTION_PERSIST_FAILED", "目标材料域的清单准备失败，原材料域已保留。") from exc
             kinds = TEMPLATES.get(rule_family(run.review_domain), {"interfaces": None, "assets": None})
             failed = {kind: {"status": "failed", "error_code": "EXTRACTION_PERSIST_FAILED", "error_message": "清单保存失败，审核结果已保留。"} for kind in kinds}
             extractions = prepare_run_extractions(db, run, failed, inherit_from)
@@ -457,23 +504,27 @@ def _resolve_source_path(relative_path: str) -> Path:
     return path
 
 
-def _extract_workbooks(zip_bytes: bytes, domain: str) -> dict:
+def _extract_workbooks(zip_bytes: bytes, domain: str, *, strict=False) -> dict:
     progress("extracting_workbooks", current_file=None)
     try:
         return extract_workbooks(zip_bytes, domain)
     except Exception as exc:
         logger.error("标准清单提取失败: error_type=%s", type(exc).__name__)
+        if strict:
+            raise ReviewTaskRunError("EXTRACTION_FAILED", "目标材料域清单提取异常，原材料域已保留。") from exc
         kinds = TEMPLATES.get(rule_family(domain), {"interfaces": None, "assets": None})
         return {kind: {"status": "failed", "error_code": "EXTRACTION_FAILED", "error_message": "清单提取失败，不影响审核结果。"} for kind in kinds}
 
 
-def _stage_extractions(db, run, parsed, inherit_from_run_id=None, *, prepared=None):
+def _stage_extractions(db, run, parsed, inherit_from_run_id=None, *, prepared=None, strict=False):
     try:
         with db.begin_nested():
             stage_run_extractions(db, run, parsed, inherit_from_run_id, prepared=prepared)
             db.flush()
     except Exception as exc:
         logger.error("标准清单保存失败: run_id=%s error_type=%s", run.id, type(exc).__name__)
+        if strict:
+            raise ReviewTaskRunError("EXTRACTION_PERSIST_FAILED", "目标材料域清单保存失败，原材料域已保留。") from exc
         kinds = TEMPLATES.get(rule_family(run.review_domain or run.domain), {"interfaces": None, "assets": None})
         failed = {kind: {"status": "failed", "error_code": "EXTRACTION_PERSIST_FAILED", "error_message": "清单保存失败，审核结果已保留。"} for kind in kinds}
         stage_run_extractions(db, run, failed, inherit_from_run_id)

@@ -401,7 +401,7 @@ class MilestoneSummaryTest(unittest.TestCase):
 
         root = Path(self.temp_dir.name)
         app = FastAPI()
-        disposable = SimpleNamespace(dispose=lambda: None)
+        disposable = SimpleNamespace(dispose=lambda: None, dialect=self.engine.dialect)
 
         async def run_lifespan():
             with patch.object(main_module, "UPLOAD_DIR", root / "uploads"), patch.object(
@@ -445,6 +445,26 @@ class MilestoneSummaryTest(unittest.TestCase):
         with self.Session() as db:
             self.assertTrue(db.get(ReviewMilestoneSummary, requested_summary_id).notification_dispatched)
             self.assertFalse(db.get(ReviewMilestoneSummary, historical_summary_id).notification_dispatched)
+
+    def test_busy_domain_notification_remains_pending_until_retried(self):
+        run_id = self._run()
+        with self.Session() as db:
+            row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id), notification_requested=True)
+            row.status = "ready"
+            db.commit()
+            summary_id = row.id
+        manager = MilestoneSummaryManager(self.Session)
+        with patch("services.milestone_summary_manager.NOTIFICATION_ENABLED", True), patch(
+            "services.milestone_summary_manager.send_review_run_notification",
+            side_effect=[{"status": "skipped", "reason": "domain_busy"}, {"status": "sent"}],
+        ) as sender:
+            manager._dispatch_terminal_notification(summary_id)
+            with self.Session() as db:
+                self.assertFalse(db.get(ReviewMilestoneSummary, summary_id).notification_dispatched)
+            manager._dispatch_pending_notifications()
+            self.assertEqual(sender.call_count, 2)
+        with self.Session() as db:
+            self.assertTrue(db.get(ReviewMilestoneSummary, summary_id).notification_dispatched)
 
     def test_retry_after_delivery_failure_reenables_one_notification_attempt(self):
         run_id = self._run()

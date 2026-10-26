@@ -15,7 +15,7 @@ from pipeline import orchestrator
 
 def _item(name: str) -> dict:
     return {
-        "rule": {"name": name, "required_fields": ["系统名称"]},
+        "rule": {"name": name, "domains": ["BM"], "required_fields": ["系统名称"]},
         "dir": {"name": name, "path": f"/tmp/extract/{name}"},
     }
 

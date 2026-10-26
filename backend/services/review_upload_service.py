@@ -25,6 +25,7 @@ from services.domain_catalog import ReviewDomainError, business_domain, normaliz
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
 from services.system_service import normalize_system_name
 from services.review_domain_state import run_domain_condition
+from services.material_domain_action import validate_action
 
 logger = logging.getLogger(__name__)
 ACTIVE_UPLOAD_STATUSES = {"created", "uploading", "validating"}
@@ -56,6 +57,9 @@ def create_upload(
     domain: str | None = None,
     review_domain: str | None = None,
     system_name: str | None = None,
+    material_domain_action: str | None = None,
+    source_review_domain: str | None = None,
+    source_base_run_id: int | None = None,
 ) -> ReviewUpload:
     if type(file_size) is not int or file_size <= 0:
         raise ReviewUploadError(400, "REVIEW_UPLOAD_SIZE_INVALID", "文件大小必须为正整数。")
@@ -82,6 +86,12 @@ def create_upload(
     begin_write(db)
     try:
         _validate_upload_identity(db, task_type, system_id, base_run_id, review_domain=selected_review)
+        material_domain_action, source_review_domain, source_base_run_id = validate_action(
+            db, task_type=task_type, system_id=system_id, target_domain=selected_review,
+            base_run_id=base_run_id, action=material_domain_action,
+            source_domain=source_review_domain, source_base_run_id=source_base_run_id,
+            error_type=ReviewUploadError,
+        )
         if system_name is not None:
             ensure_new_name(db, system_name)
         system = db.get(System, system_id) if system_id is not None else None
@@ -104,7 +114,9 @@ def create_upload(
                 raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "该材料域已有更新轮次，请刷新后重新提交。", {"base_run_id": base_run_id, "latest_run_id": latest_domain_run})
         if task_type == "existing_full" and base_run_id is None and system is not None:
             if selected_review is None:
-                base_run_id = system.latest_run_id
+                base_run_id = system.latest_run_id or db.scalar(select(ReviewRun.id).where(
+                    ReviewRun.system_id == system.id,
+                ).order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc()).limit(1))
             else:
                 base_run_id = db.execute(
                     select(ReviewRun.id)
@@ -145,6 +157,9 @@ def create_upload(
         previous_domain=previous_domain,
         requested_review_domain=selected_review,
         previous_review_domain=previous_review,
+        material_domain_action=material_domain_action or ("update_domain" if base_run_id is not None else "add_domain") if task_type == "existing_full" and selected_review else material_domain_action,
+        source_review_domain=source_review_domain,
+        source_base_run_id=source_base_run_id,
         requested_system_name=system_name,
         requested_normalized_name=normalize_system_name(system_name) if system_name else None,
         status="created",
@@ -331,6 +346,9 @@ def queue_review_task(db: Session, upload_id: str, source_file_path: str, actual
             previous_domain=upload.previous_domain,
             requested_review_domain=upload.requested_review_domain,
             previous_review_domain=upload.previous_review_domain,
+            material_domain_action=upload.material_domain_action,
+            source_review_domain=upload.source_review_domain,
+            source_base_run_id=upload.source_base_run_id,
             requested_system_name=upload.requested_system_name,
             requested_normalized_name=upload.requested_normalized_name,
             source_file_name=upload.file_name,
@@ -372,6 +390,9 @@ def upload_to_dict(upload: ReviewUpload) -> dict:
         "system_id": upload.system_id,
         "requested_system_name": upload.requested_system_name,
         "base_run_id": upload.base_run_id,
+        "material_domain_action": upload.material_domain_action,
+        "source_review_domain": upload.source_review_domain,
+        "source_base_run_id": upload.source_base_run_id,
         "requested_domain": requested_domain,
         "previous_domain": previous_domain,
         "requested_review_domain": requested_review,
@@ -408,6 +429,13 @@ def _validate_upload_identity(
     _ensure_system_exists(db, task_type, system_id)
     upload = db.get(ReviewUpload, exclude_upload_id) if exclude_upload_id else None
     selected = upload.requested_review_domain if upload else review_domain
+    if upload is not None:
+        validate_action(
+            db, task_type=task_type, system_id=system_id, target_domain=selected,
+            base_run_id=base_run_id, action=upload.material_domain_action,
+            source_domain=upload.source_review_domain, source_base_run_id=upload.source_base_run_id,
+            error_type=ReviewUploadError,
+        )
     if task_type == "recheck":
         base_run = db.get(ReviewRun, base_run_id)
         system = db.get(System, system_id)

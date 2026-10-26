@@ -34,6 +34,7 @@ from utils.time_utils import select_check_item_time
 logger = logging.getLogger(__name__)
 from services.review_observability import progress
 from services.domain_catalog import category_fields, rule_family
+from services.review_scope import attach_rule_snapshot, capture_rule_snapshot, validate_full_report
 
 
 def _owned_workspace(function):
@@ -134,6 +135,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
 
     # 3. 加载规则并匹配
     rules = load_rules()
+    rule_snapshot = capture_rule_snapshot(rules, review_domain)
     synonyms = load_synonyms()
     items = match_check_items(domain, check_dirs, rules)
     logger.info(f"匹配到 {len(items)} 个检查项")
@@ -184,13 +186,16 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
             },
         }
 
-    report.update(category_fields(review_domain))
+    attach_rule_snapshot(report, rule_snapshot, review_scope=review_scope)
     _apply_review_scope(
         report=report,
         review_scope=review_scope,
         target_item_names=normalized_targets,
         missing_target_items=missing_target_items,
     )
+    if review_scope == "full":
+        validate_full_report(report, requested_domain)
+    report.update(category_fields(review_domain))
     return report
 
 

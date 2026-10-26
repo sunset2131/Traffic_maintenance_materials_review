@@ -148,7 +148,7 @@ def retry_asset_summary(system_id: int, run_id: int, request: Request):
         if result is None:
             raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
         if isinstance(result, str):
-            raise HTTPException(status_code=409, detail={"code": "ASSET_EXTRACTION_UNAVAILABLE", "message": "该轮没有可用于生成概述的资产清单。"})
+            raise HTTPException(status_code=409, detail={"code": "ASSET_EXTRACTION_UNAVAILABLE", "message": "该轮没有可用于生成概述的资产或接口清单内容。"})
         run = db.get(ReviewRun, run_id)
         payload = {"status": result.summary_status, "system_id": system_id, "review_run_id": run_id, **category_fields(stored_review_domain(run.review_domain, run.domain))}
     if payload["status"] == "pending":

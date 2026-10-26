@@ -154,6 +154,7 @@ class PostgreSQLTests(unittest.TestCase):
             self.assertEqual("ready", db.get(WorkbookExtraction, extraction_id).summary_status)
 
     def test_review_worker_persists_result_without_real_ai(self):
+        from review_report_fixture import scoped_report
         from services.review_task_service import create_review_task
         from services.review_task_runner import run_review_task
         root = Path(self.directory.name)
@@ -165,7 +166,7 @@ class PostgreSQLTests(unittest.TestCase):
         self.assertEqual(task_id, claim_next_task(self.Session))
         report = {"system_name": "后台流程测试", "domain": "B", "review_domain": "B", "summary": {"total": 1, "passed": 1, "failed": 0, "average_score": 90}, "check_results": [{"item_name": "统一服务台", "pass": True, "score": 90}], "coverage": {}}
         with patch("services.review_task_runner.UPLOAD_DIR", root):
-            run_review_task(self.Session, task_id, pipeline_runner=lambda *args, **kwargs: report)
+            run_review_task(self.Session, task_id, pipeline_runner=lambda *args, **kwargs: scoped_report(report))
         with self.Session() as db:
             task = db.get(ReviewTask, task_id)
             self.assertEqual("succeeded", task.status)
