@@ -23,6 +23,10 @@
       </li>
     </ul>
 
+    <p v-if="isSwitch" class="mt-3 rounded-[var(--radius-ctl)] border border-rose-200/80 bg-rose-50/80 px-3.5 py-2.5 text-xs leading-5 font-medium text-rose-700">
+      源域的历史审核、提取数据、资产台账和本地邮件记录将被删除；其他材料域、系统名称、负责人和资产修改历史保留。已发送的邮件不能撤回。
+    </p>
+
     <p class="mt-3 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-slate-50/60 px-3.5 py-2.5 text-xs leading-5 text-slate-500">
       {{ note }}
     </p>
@@ -47,17 +51,27 @@ import { domainCategoryLabel } from '../../lib/format'
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   domain: { type: String, default: '' },
-  // 本次是给已有系统新增一个材料域：文案要说明新域与已有域的各自后果（域只增不换）。
-  addDomain: { type: Boolean, default: false },
+  // add_domain / switch_domain：已有系统新增域或替换域时的确认文案。
+  action: { type: String, default: '' },
+  sourceDomain: { type: String, default: '' },
 })
 
 const emit = defineEmits(['update:modelValue', 'confirm', 'open-templates'])
 
-const isAddDomain = computed(() => props.addDomain && Boolean(props.domain))
+const isSwitch = computed(() => props.action === 'switch_domain' && Boolean(props.domain))
+const isAddDomain = computed(() => props.action === 'add_domain' && Boolean(props.domain))
 
-const title = computed(() => (isAddDomain.value ? '新增材料域前确认材料' : '投递前确认材料'))
+const title = computed(() => {
+  if (isSwitch.value) return '切换材料域前确认材料'
+  if (isAddDomain.value) return '新增材料域前确认材料'
+  return '投递前确认材料'
+})
 
 const subtitle = computed(() => {
+  if (isSwitch.value) {
+    const source = props.sourceDomain ? domainCategoryLabel(props.sourceDomain) : '源域'
+    return `即将用 ${domainCategoryLabel(props.domain)} 替换 ${source}：本次需上传 ${domainCategoryLabel(props.domain)} 完整材料并执行完整审核。报告保存成功后，${source} 的历史将被删除；其他材料域不受影响。`
+  }
   if (isAddDomain.value) {
     return `即将为该系统新增 ${domainCategoryLabel(props.domain)} 材料域：本次需上传该类别完整材料并执行完整审核，报告保存后该材料域才有审核历史，原有材料域不受影响。`
   }
@@ -65,11 +79,21 @@ const subtitle = computed(() => {
   return '以下三项与所选审核类别的材料模板保持一致，审核才能正确识别材料目录和标准清单。'
 })
 
-const confirmLabel = computed(() => (isAddDomain.value ? `确认并上传 ${domainCategoryLabel(props.domain)} 完整材料` : '确认无误，去上传'))
+const confirmLabel = computed(() => {
+  if (isSwitch.value) return `确认切换为 ${domainCategoryLabel(props.domain)} 并上传`
+  if (isAddDomain.value) return `确认并上传 ${domainCategoryLabel(props.domain)} 完整材料`
+  return '确认无误，去上传'
+})
 
-const note = computed(() => (isAddDomain.value
-  ? '三项都确认无误后开始上传。上传过程中可以随时取消，材料整理好之后重新投递即可。'
-  : '三项都确认无误后再选择 ZIP 投递。上传过程中可以随时取消，材料整理好之后重新投递即可。'))
+const note = computed(() => {
+  if (isSwitch.value) {
+    return '切换在审核任务保存成功时生效，不要求审核结论通过；任务失败、取消或校验异常时原域保留。上传过程中可以随时取消，材料整理好之后重新投递即可。'
+  }
+  if (isAddDomain.value) {
+    return '三项都确认无误后开始上传。上传过程中可以随时取消，材料整理好之后重新投递即可。'
+  }
+  return '三项都确认无误后再选择 ZIP 投递。上传过程中可以随时取消，材料整理好之后重新投递即可。'
+})
 
 // 各域模板的解压目录与标准清单不同，文案按域区分，避免 OS 域材料看到资产表/接口表/K8s。
 const DIRECTORY_EXAMPLES = {

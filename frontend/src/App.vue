@@ -258,6 +258,7 @@
                         :review-domain="panelReviewDomain"
                         :review-domains="selectedSystem?.review_domains || []"
                         :rounds="runs"
+                        :refresh-key="dataEpoch"
                       />
                       <MonitorCommandsView
                         v-else-if="activeTab === 'monitor'"
@@ -265,6 +266,7 @@
                         :run-id="isAggregate ? null : runId"
                         :review-domain="panelReviewDomain"
                         :rounds="runs"
+                        :refresh-key="dataEpoch"
                       />
                       <!-- 整改项只存在于单轮报告里：聚合视图下先引导用户选一轮，避免看到空列表 -->
                       <template v-else-if="activeTab === 'rectification'">
@@ -285,6 +287,7 @@
                         :system-id="systemId"
                         :system-name="selectedSystem?.display_name || selectedSystem?.system_name || ''"
                         :review-domain="panelReviewDomain"
+                        :refresh-key="dataEpoch"
                         @open-run="openMilestoneRun"
                       />
                     </div>
@@ -307,7 +310,8 @@
     <UploadChecklistModal
       v-model="uploadChecklistOpen"
       :domain="uploadChecklistDomain"
-      :add-domain="uploadChecklistAddDomain"
+      :action="uploadChecklistAction"
+      :source-domain="uploadChecklistSourceDomain"
       @confirm="confirmUploadChecklist"
       @open-templates="uploadTemplateOpen = true"
     />
@@ -333,6 +337,8 @@
       :upload-file-size="uploadFileSize"
       :initial-domain="uploadDomain"
       :initial-system-name="uploadSystemName"
+      :initial-domain-action="uploadInitialDomainAction"
+      :initial-source-domain="uploadInitialSourceDomain"
       @submit-file="handleUpload"
       @cancel-upload="cancelUpload"
       @cancel-previous="recoverUploadSession(true)"
@@ -471,12 +477,18 @@ const navOpen = ref(false)
 const uploadOpen = ref(false)
 const uploadChecklistOpen = ref(false)
 const uploadChecklistDomain = ref('')
-// 自检弹窗的两种来因：新系统投递，或给已有系统新增一个材料域。
-const uploadChecklistAddDomain = ref(false)
+// 自检弹窗的来因：新系统投递、新增材料域，或用目标域替换一个现有域。
+const uploadChecklistAction = ref('')
+const uploadChecklistSourceDomain = ref('')
 const uploadTemplateOpen = ref(false)
 const uploadMode = ref('new')
 const uploadDomain = ref('')
 const uploadSystemName = ref('')
+// 恢复上传/重提失败任务时带回来的操作意图。
+const uploadInitialDomainAction = ref('')
+const uploadInitialSourceDomain = ref('')
+// 终端任务完成后强制子视图重新取数；聚合视图下仅靠 systemId/runId/域可能不变。
+const dataEpoch = ref(0)
 const uploadError = ref('')
 const reviewSubmitting = ref(false)
 const uploadPreparing = ref(false)
@@ -783,7 +795,8 @@ async function saveContactsHandler(contacts) {
 }
 
 // 新系统不传：材料与类别不匹配是最常见的失败原因，宁可让用户重新确认一次审核类别。
-function openUpload(mode, domain = '', name = '') {
+// options.action / options.sourceDomain 用于恢复上次上传或重提失败任务时带回操作意图。
+function openUpload(mode, domain = '', name = '', options = {}) {
   // 上传进行中再次点投递：只把弹窗弹回来展示进度，不重置状态。
   if (reviewSubmitting.value) {
     uploadOpen.value = true
@@ -791,11 +804,16 @@ function openUpload(mode, domain = '', name = '') {
   }
   uploadDomain.value = domain || ''
   uploadSystemName.value = name
+  uploadInitialDomainAction.value = options.action || ''
+  uploadInitialSourceDomain.value = options.sourceDomain || ''
   // 投递新系统材料前先让用户确认材料自检项，确认后才打开投递窗口。
   // 此时还没选审核类别，自检弹窗走通用文案。
   if (mode === 'new') {
+    uploadInitialDomainAction.value = ''
+    uploadInitialSourceDomain.value = ''
     uploadChecklistDomain.value = ''
-    uploadChecklistAddDomain.value = false
+    uploadChecklistAction.value = ''
+    uploadChecklistSourceDomain.value = ''
     uploadChecklistOpen.value = true
     return
   }
@@ -804,6 +822,10 @@ function openUpload(mode, domain = '', name = '') {
 
 function startUpload(mode) {
   uploadMode.value = mode
+  if (mode === 'new') {
+    uploadInitialDomainAction.value = ''
+    uploadInitialSourceDomain.value = ''
+  }
   uploadError.value = ''
   uploadProgress.value = 0
   uploadedBytes.value = 0
@@ -814,13 +836,14 @@ function startUpload(mode) {
   uploadOpen.value = true
 }
 
-// 确认自检：新系统进入投递窗口；新增材料域则把刚才拦下的提交按原样发出去。
+// 确认自检：新系统进入投递窗口；新增或切换材料域则把刚才拦下的提交按原样发出去。
 function confirmUploadChecklist() {
   const pending = pendingSwitchUpload
   pendingSwitchUpload = null
   uploadChecklistOpen.value = false
   uploadChecklistDomain.value = ''
-  uploadChecklistAddDomain.value = false
+  uploadChecklistAction.value = ''
+  uploadChecklistSourceDomain.value = ''
   if (pending) {
     startUploadRequest(pending)
     return
@@ -834,7 +857,8 @@ watch(uploadChecklistOpen, (open) => {
   if (open) return
   pendingSwitchUpload = null
   uploadChecklistDomain.value = ''
-  uploadChecklistAddDomain.value = false
+  uploadChecklistAction.value = ''
+  uploadChecklistSourceDomain.value = ''
 })
 
 // 上传会话的生命周期状态：这些状态下服务端还没有审核任务，可以被取消。
@@ -931,34 +955,46 @@ async function canResendContent(uploadId) {
   }
 }
 
-// 给系统新增一个材料域前的自检：新域没有历史可参照，类别选错是最常见的失败原因，
-// 拦下来先把材料三项确认一遍（更新已有域是重跑已知类别，不需要再确认一次）。
-function isNewDomainUpload({ mode, domain, system }) {
-  if (mode !== 'full' || !domain) return false
-  return !domainBasisRunId(system, domain)
+// 新增或切换材料域前的自检：目标域没有历史可参照，类别选错是最常见的失败原因；
+// 切换还会删除源域，所以要在上传前再次确认后果。更新已有域不需要再确认。
+function uploadChecklistActionFor({ mode, domain, system, domainAction }) {
+  if (mode !== 'full' || !domain) return ''
+  if (domainAction === 'switch_domain') return 'switch_domain'
+  if (domainAction === 'add_domain') return 'add_domain'
+  if (domainAction === 'update_domain') return ''
+  // 旧调用没有显式 action 时，按目标域是否已有轮次判断。
+  return domainBasisRunId(system, domain) ? '' : 'add_domain'
 }
 
 async function handleUpload(payload) {
   if (reviewSubmitting.value || uploadPreparing.value || uploadChecklistOpen.value) return
-  if (isNewDomainUpload(payload)) {
+  const checklistAction = uploadChecklistActionFor(payload)
+  if (checklistAction) {
     pendingSwitchUpload = payload
     uploadChecklistDomain.value = payload.domain
-    uploadChecklistAddDomain.value = true
+    uploadChecklistAction.value = checklistAction
+    uploadChecklistSourceDomain.value = checklistAction === 'switch_domain' ? payload.sourceDomain : ''
     uploadChecklistOpen.value = true
     return
   }
   await startUploadRequest(payload)
 }
 
-async function startUploadRequest({ file, mode, contacts, domain, system, systemName }) {
+async function startUploadRequest({ file, mode, contacts, domain, system, systemName, domainAction = '', sourceDomain = '' }) {
   if (reviewSubmitting.value || uploadPreparing.value) return
   const targetSystem = mode === 'new' ? null : system || uploadSystem.value || selectedSystem.value
   const targetSystemId = targetSystem?.id || null
   const requestedDomain = String(domain || '')
-  // 基准按所选材料域取：该域已有轮次就带上它自己的最新轮次，新增材料域则不带基准。
+  // 基准按所选材料域取：更新已有域用目标域最新轮次；新增/切换不带目标基准。
   const domainBase = domainBasisRunId(targetSystem, requestedDomain)
-  // 复审必须有基准：没指定域时回落到系统全局最新一轮，服务端会据此推导材料域。
-  const targetBaseRunId = mode === 'recheck' ? domainBase || targetSystem?.latest_run_id || null : domainBase
+  // 旧调用没有显式 action 时按目标域是否有轮次推断；新弹窗始终显式给出。
+  let requestedAction = mode === 'full' ? String(domainAction || '') : ''
+  if (mode === 'full' && !requestedAction) requestedAction = domainBase ? 'update_domain' : 'add_domain'
+  const requestedSource = requestedAction === 'switch_domain' ? String(sourceDomain || '') : ''
+  let targetBaseRunId = null
+  if (mode === 'recheck') targetBaseRunId = domainBase || targetSystem?.latest_run_id || null
+  else if (requestedAction === 'update_domain') targetBaseRunId = domainBase
+  let sourceBaseRunId = requestedAction === 'switch_domain' ? domainBasisRunId(targetSystem, requestedSource) : null
   if (targetSystem) uploadSystem.value = targetSystem
   uploadPreparing.value = true
   try {
@@ -976,9 +1012,45 @@ async function startUploadRequest({ file, mode, contacts, domain, system, system
     uploadError.value = '请先选择要提交的系统。'
     return
   }
-  if (mode === 'full' && !requestedDomain) {
-    uploadError.value = '请先选择本次材料对应的审核类别。'
-    return
+  if (mode === 'full') {
+    if (!requestedDomain) {
+      uploadError.value = '请先选择本次材料对应的审核类别。'
+      return
+    }
+    if (!['update_domain', 'add_domain', 'switch_domain'].includes(requestedAction)) {
+      uploadError.value = '请选择本次是更新已有域、新增材料域，还是切换材料域。'
+      return
+    }
+    if (requestedAction === 'update_domain' && !targetBaseRunId) {
+      uploadError.value = '目标材料域已有历史但基准缺失，正在刷新，请重新确认后再提交。'
+      await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
+      return
+    }
+    if (requestedAction === 'add_domain' && domainBase) {
+      uploadError.value = '目标材料域已存在，请改为更新该域，或选择其他目标域。'
+      await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
+      return
+    }
+    if (requestedAction === 'switch_domain') {
+      if (!requestedSource) {
+        uploadError.value = '请选择被替换的源域。'
+        return
+      }
+      if (requestedSource === requestedDomain) {
+        uploadError.value = '源域不能与目标域相同。'
+        return
+      }
+      if (domainBase) {
+        uploadError.value = '目标材料域已存在，不能切换；请改为更新该域，或选择其他目标域。'
+        await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
+        return
+      }
+      if (!sourceBaseRunId) {
+        uploadError.value = '源域没有可用的最新轮次，正在刷新，请重新确认后再提交。'
+        await refreshLatestBasis(targetSystemId, requestedSource).catch(() => null)
+        return
+      }
+    }
   }
   if (mode === 'recheck' && !targetBaseRunId) {
     uploadError.value = '该系统还没有可复审的轮次，请先投递材料完成一次完整审核。'
@@ -991,10 +1063,10 @@ async function startUploadRequest({ file, mode, contacts, domain, system, system
   uploadStatus.value = '正在创建上传会话…'
   uploadFileName.value = file.name
   uploadFileSize.value = file.size
-  const attempt = { controller: new AbortController(), id: '', systemId: targetSystemId, domain: requestedDomain, cancelRequested: false, cancelled: false, cancelling: null, retryController: null, running: true, awaitingCancellation: false, queued: false }
+  const attempt = { controller: new AbortController(), id: '', systemId: targetSystemId, domain: requestedDomain, domainAction: requestedAction, sourceDomain: requestedSource, cancelRequested: false, cancelled: false, cancelling: null, retryController: null, running: true, awaitingCancellation: false, queued: false }
   uploadAttempt = attempt
   try {
-    await runUpload(attempt, { file, mode, contacts, domain: requestedDomain, systemName, systemId: targetSystemId, baseRunId: targetBaseRunId })
+    await runUpload(attempt, { file, mode, contacts, domain: requestedDomain, systemName, systemId: targetSystemId, baseRunId: targetBaseRunId, domainAction: requestedAction, sourceDomain: requestedSource, sourceBaseRunId })
   } catch (error) {
     if (isCancelledError(error)) return
     // 取消期间内容请求必然报错，先等取消结果，只有确认取消成功才不显示上传失败。
@@ -1022,16 +1094,22 @@ async function startUploadRequest({ file, mode, contacts, domain, system, system
 
 // 创建会话 → 上传内容 → 自动入队。整个过程复用同一个 attempt，
 // 否则前一次请求的 finally 会把新一次的状态提前清掉。
-async function runUpload(attempt, { file, mode, contacts, domain, systemName, systemId: targetSystemId, baseRunId: initialBaseRunId }) {
+async function runUpload(attempt, { file, mode, contacts, domain, systemName, systemId: targetSystemId, baseRunId: initialBaseRunId, domainAction = '', sourceDomain = '', sourceBaseRunId: initialSourceBaseRunId = null }) {
   const taskType = mode === 'recheck' ? 'recheck' : mode === 'full' ? 'existing_full' : 'new_full'
   const requestedDomain = String(domain || '')
+  const requestedAction = mode === 'full' ? String(domainAction || '') : ''
+  const requestedSource = requestedAction === 'switch_domain' ? String(sourceDomain || '') : ''
   // 新系统不登记系统身份：不带 system_id，改由 system_name 决定是新建还是归入同名系统。
   const payload = { task_type: taskType, file_name: file.name, file_size: file.size }
   if (targetSystemId) payload.system_id = targetSystemId
   if (requestedDomain) payload.domain = requestedDomain
   if (mode === 'new') payload.system_name = systemName
-  // 已有系统的完整审核与复审都要冻结所选材料域的最新轮次作为基准；新增材料域与新系统没有基准。
+  // 操作意图只在已有系统的完整审核上出现；新系统与复审不能带域操作字段。
+  if (requestedAction) payload.material_domain_action = requestedAction
+  if (requestedAction === 'switch_domain' && requestedSource) payload.source_review_domain = requestedSource
+  // 更新已有域冻结目标域最新轮次；新增/切换不传目标基准。切换另带源域基准。
   let baseRunId = mode === 'new' ? null : initialBaseRunId
+  let sourceBaseRunId = requestedAction === 'switch_domain' ? initialSourceBaseRunId : null
   let basisRebuilds = mode === 'new' ? 0 : 1
   let retriesLeft = 1
 
@@ -1040,12 +1118,21 @@ async function runUpload(attempt, { file, mode, contacts, domain, systemName, sy
     assertNotCancelled(attempt)
     try {
       const body = { ...payload, contacts: mode === 'new' ? (contacts || []) : [] }
-      // 新增材料域时必须省略 base_run_id（而不是传 null），服务端据此判断这是新域。
+      // 新增/切换必须省略 base_run_id（而不是传 null），服务端据此判断这不是目标域更新。
       if (baseRunId) body.base_run_id = baseRunId
+      if (sourceBaseRunId) body.source_base_run_id = sourceBaseRunId
       session = await createReviewUpload(body)
     } catch (error) {
       const info = readErrorInfo(error)
-      if (STALE_BASIS_CODES.has(info.code) && basisRebuilds > 0) {
+      // 切换的基准在源域上：只刷新源域最新轮次，不能改用目标域基准。
+      if (requestedAction === 'switch_domain' && info.code === 'REVIEW_SOURCE_BASE_RUN_STALE' && basisRebuilds > 0) {
+        basisRebuilds -= 1
+        uploadStatus.value = '源域已有更新的一轮，正在用源域最新轮次重试…'
+        sourceBaseRunId = await refreshLatestBasis(targetSystemId, requestedSource)
+        if (!sourceBaseRunId) throw error
+        continue
+      }
+      if (requestedAction !== 'switch_domain' && STALE_BASIS_CODES.has(info.code) && basisRebuilds > 0) {
         basisRebuilds -= 1
         uploadStatus.value = '该材料域已有更新的一轮，正在用最新轮次重试…'
         baseRunId = await refreshLatestBasis(targetSystemId, requestedDomain)
@@ -1053,7 +1140,7 @@ async function runUpload(attempt, { file, mode, contacts, domain, systemName, sy
         continue
       }
       // 该域其实已有轮次却没带基准：刷新后按该域最新轮次重试一次。
-      if (BASIS_REQUIRED_CODES.has(info.code) && basisRebuilds > 0) {
+      if (requestedAction !== 'switch_domain' && BASIS_REQUIRED_CODES.has(info.code) && basisRebuilds > 0) {
         basisRebuilds -= 1
         uploadStatus.value = '该材料域已有历史轮次，正在按最新轮次重试…'
         baseRunId = await refreshLatestBasis(targetSystemId, requestedDomain)
@@ -1061,8 +1148,18 @@ async function runUpload(attempt, { file, mode, contacts, domain, systemName, sy
         continue
       }
       // 基准属于其他材料域：只刷新本地状态并交给用户重选，不自动重传整包。
-      if (BASIS_DOMAIN_CODES.has(info.code)) {
+      if (requestedAction !== 'switch_domain' && BASIS_DOMAIN_CODES.has(info.code)) {
         await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
+        throw error
+      }
+      // 目标域已存在：刷新状态让用户改选，不能自动把切换降级成更新或新增。
+      if (info.code === 'REVIEW_DOMAIN_ALREADY_EXISTS') {
+        await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
+        throw error
+      }
+      // 源域失效/被删除/基准不再命中：刷新后由用户重新确认。
+      if (info.code === 'REVIEW_DOMAIN_SOURCE_INVALID') {
+        await refreshLatestBasis(targetSystemId, requestedSource || null).catch(() => null)
         throw error
       }
       if (retriesLeft > 0 && isAdmissionError(info)) {
@@ -1082,6 +1179,8 @@ async function runUpload(attempt, { file, mode, contacts, domain, systemName, sy
     systemId: targetSystemId,
     systemName: mode === 'new' ? systemName : (uploadSystem.value?.display_name || uploadSystem.value?.system_name || ''),
     domain: requestedDomain,
+    domainAction: requestedAction,
+    sourceDomain: requestedSource,
     fileName: file.name,
     fileSize: file.size,
   })
@@ -1122,6 +1221,24 @@ async function putUploadContent(attempt, file) {
     } catch (error) {
       if (isCancelledError(error)) throw error
       const info = readErrorInfo(error)
+      // 切换在入队阶段发现源域基准变化：只刷新源域，不自动重传整包。
+      if (info.code === 'REVIEW_SOURCE_BASE_RUN_STALE' && attempt.sourceDomain) {
+        try {
+          await refreshLatestBasis(attempt.systemId, attempt.sourceDomain)
+        } catch (_error) {
+          // 刷新失败不影响展示服务端给的失败原因。
+        }
+        throw error
+      }
+      if (info.code === 'REVIEW_DOMAIN_ALREADY_EXISTS' || info.code === 'REVIEW_DOMAIN_SOURCE_INVALID') {
+        const refreshDomain = info.code === 'REVIEW_DOMAIN_SOURCE_INVALID' ? attempt.sourceDomain : attempt.domain
+        try {
+          await refreshLatestBasis(attempt.systemId, refreshDomain)
+        } catch (_error) {
+          // 刷新失败不影响展示服务端给的失败原因。
+        }
+        throw error
+      }
       if (STALE_BASIS_CODES.has(info.code) || BASIS_REQUIRED_CODES.has(info.code) || BASIS_DOMAIN_CODES.has(info.code)) {
         // 入队前才发现基准有问题：服务端已把这个会话置为失败并清掉临时文件，
         // 只能刷新轮次、由用户确认后重新提交，不自动重传整包。
@@ -1316,7 +1433,12 @@ async function resubmitTask(task) {
   if (!task?.system_id) return
   activeNav.value = 'system'
   await selectSystem(task.system_id)
-  openUpload(task.task_type === 'recheck' ? 'recheck' : 'full', domain)
+  const mode = task.task_type === 'recheck' ? 'recheck' : 'full'
+  // 失败任务保留当时的操作意图：切换失败重提时仍默认切换，源域也带回去。
+  const options = mode === 'full'
+    ? { action: task?.material_domain_action || '', sourceDomain: task?.source_review_domain || '' }
+    : {}
+  openUpload(mode, domain, '', options)
 }
 
 let uploadRecoveryPromise = null
@@ -1462,49 +1584,107 @@ async function resumeSavedUpload(saved) {
   } catch (_error) {
     // 系统已不存在时仍按原类型打开弹窗，由提交时的校验给出提示。
   }
-  openUpload(saved.mode, saved.domain)
+  // 恢复当时的操作意图；源域已不存在时弹窗会要求重新选择，不静默改成新增。
+  openUpload(saved.mode, saved.domain, '', {
+    action: saved.domainAction || '',
+    sourceDomain: saved.sourceDomain || '',
+  })
 }
 
 async function handleTaskTerminal(task) {
+  const switchApplied = task?.material_domain_action === 'switch_domain' && Boolean(task?.domain_switch_applied)
   try {
     await applySystemsRefresh(task.system_id)
     // 新轮次会改变该域的整体统计，详情页正看着这个系统时同步刷新聚合视图。
-    if (task.system_id && task.system_id === systemId.value) await ensureReviewLoaded()
+    if (task.system_id && task.system_id === systemId.value) {
+      // 聚合视图下 systemId/runId/域可能都不变，用 epoch 强制提取、监控和交维进度重新取数。
+      dataEpoch.value += 1
+      if (switchApplied) {
+        // 源域已删除：查看范围、选中轮次和筛选都回到新目标域。
+        reviewItemsStatus.value = ''
+        const targetDomain = task.requested_review_domain || task.requested_domain || ''
+        if (targetDomain) {
+          reviewMode.value = 'single'
+          await changeReviewScope(targetDomain)
+          if (task.review_run_id) await selectRun(task.review_run_id)
+        } else {
+          await ensureReviewLoaded()
+        }
+      } else {
+        await ensureReviewLoaded()
+      }
+    }
   } catch (error) {
     console.warn('refresh after task failed', error)
   }
 
-  // 材料域只增不换：任务上的域是本次提交的目标域，「新增 X 域 / 更新 X 域」说明这次意图。
+  // 任务上的域是本次提交的目标域；新增/更新/切换由 taskDomainText 说明意图。
   const domainNote = taskDomainText(task)
 
   if (task.status === 'succeeded') {
-    showToast({
-      title: '材料审核已完成',
-      message: `${task.source_file_name} 审核完成${task.average_score ? `（得分 ${task.average_score} 分）` : ''}${domainNote ? `，${domainNote}` : ''}`,
-      tone: 'ok',
-      icon: CircleCheck,
-      action: task.system_id && task.review_run_id ? {
-        label: '查看报告',
-        handler: () => {
-          toast.value = null
-          viewTaskReport(task)
-        },
-      } : null,
-    })
+    if (switchApplied) {
+      const sourceLabel = task.source_review_domain ? reviewDomainLabel(task.source_review_domain) : '原域'
+      const targetLabel = reviewDomainLabel(task.requested_review_domain || task.requested_domain)
+      const reviewNote = task.review_status === 'failed' ? '审核结论未通过，但切换已保存' : '审核已完成'
+      showToast({
+        title: '材料域切换已生效',
+        message: `${sourceLabel} → ${targetLabel} 已保存：${reviewNote}。${sourceLabel} 的历史已删除，其他域不受影响；新域索引和台账可能仍在后台处理。`,
+        tone: 'ok',
+        icon: CircleCheck,
+        action: task.system_id && task.review_run_id ? {
+          label: '查看报告',
+          handler: () => {
+            toast.value = null
+            viewTaskReport(task)
+          },
+        } : null,
+      })
+    } else {
+      showToast({
+        title: '材料审核已完成',
+        message: `${task.source_file_name} 审核完成${task.average_score ? `（得分 ${task.average_score} 分）` : ''}${domainNote ? `，${domainNote}` : ''}`,
+        tone: 'ok',
+        icon: CircleCheck,
+        action: task.system_id && task.review_run_id ? {
+          label: '查看报告',
+          handler: () => {
+            toast.value = null
+            viewTaskReport(task)
+          },
+        } : null,
+      })
+    }
   } else if (task.status === 'failed') {
-    showToast({
-      title: '材料审核未通过/失败',
-      message: `${task.source_file_name}：${task.error_message || '任务执行失败'}${domainNote ? `（${domainNote}未生效，历史轮次不受影响）` : ''}`,
-      tone: 'bad',
-      icon: CircleX,
-      action: {
-        label: '重新提交',
-        handler: () => {
-          toast.value = null
-          resubmitTask(task)
+    if (task.material_domain_action === 'switch_domain') {
+      const sourceLabel = task.source_review_domain ? reviewDomainLabel(task.source_review_domain) : '原域'
+      showToast({
+        title: '材料域切换未生效',
+        message: `${task.source_file_name}：${task.error_message || '任务执行失败'}；${sourceLabel} 的历史已保留，其他域不受影响。`,
+        tone: 'bad',
+        icon: CircleX,
+        action: {
+          label: '重新提交',
+          handler: () => {
+            toast.value = null
+            resubmitTask(task)
+          },
         },
-      },
-    })
+      })
+    } else {
+      showToast({
+        title: '材料审核未通过/失败',
+        message: `${task.source_file_name}：${task.error_message || '任务执行失败'}${domainNote ? `（${domainNote}未生效，历史轮次不受影响）` : ''}`,
+        tone: 'bad',
+        icon: CircleX,
+        action: {
+          label: '重新提交',
+          handler: () => {
+            toast.value = null
+            resubmitTask(task)
+          },
+        },
+      })
+    }
   }
 }
 

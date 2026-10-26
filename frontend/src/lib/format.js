@@ -296,8 +296,8 @@ export function taskTargetText(task) {
   return task?.system_display_name || task?.system_name || task?.requested_system_name || '已登记系统审核'
 }
 
-// 任务上的域是提交时的目标材料域。新语义下域只增不换，所以用「新增 / 更新」表达意图，
-// 不再显示「由 A 切换为 B」——那个说法在多域并存后已经不成立。
+// 任务上的域是提交时的目标材料域。正常投递用「新增 / 更新」表达意图；
+// 显式切换才显示源域与目标域，并根据 domain_switch_applied 标注是否已生效。
 export function taskDomainText(task) {
   const requested = task?.requested_review_domain || task?.requested_domain
   if (!requested) return ''
@@ -305,6 +305,13 @@ export function taskDomainText(task) {
   const action = task?.material_domain_action
   if (action === 'add_domain') return `新增 ${label}`
   if (action === 'update_domain') return `更新 ${label}`
+  if (action === 'switch_domain') {
+    const source = task?.source_review_domain ? reviewDomainLabel(task.source_review_domain) : '原域'
+    const text = `切换 ${source} → ${label}`
+    if (task?.status === 'succeeded' && task?.domain_switch_applied) return `${text}（已生效）`
+    if (task?.status === 'failed') return `${text}（未生效）`
+    return text
+  }
   return label
 }
 
@@ -491,9 +498,16 @@ export function readErrorInfo(error, fallback) {
   const timeoutMessage = ['ECONNABORTED', 'ETIMEDOUT'].includes(error?.code)
     ? '请求超时，请重试查询。提交或上传超时后请先查询状态，避免重复提交。'
     : null
-  const message = typeof detail === 'string'
-    ? detail
-    : detail?.message || timeoutMessage || error?.message || fallback
+  // FastAPI 表单/查询校验返回 detail 数组，不能只按对象读 message；否则用户只看到兜底文案。
+  let message = ''
+  if (typeof detail === 'string') message = detail
+  else if (Array.isArray(detail)) {
+    message = detail
+      .map((item) => item?.msg || item?.message || (typeof item === 'string' ? item : ''))
+      .filter(Boolean)
+      .join('；')
+  }
+  if (!message) message = detail?.message || timeoutMessage || error?.message || fallback
   const retryAfter = Number(headerValue(response, 'retry-after'))
   return {
     message,

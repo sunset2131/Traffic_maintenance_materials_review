@@ -185,6 +185,8 @@ const props = defineProps({
   isGlobal: { type: Boolean, default: false },
   // 系统级视图的查看范围：all 表示各域最新事件，单域只看该域。
   reviewDomain: { type: String, default: 'all' },
+  // 终端任务完成后由父组件递增，强制重新取数（system/域可能都没变）。
+  refreshKey: { type: Number, default: 0 },
 })
 
 const emit = defineEmits(['open-run'])
@@ -383,7 +385,7 @@ function eventIcon(event) {
 }
 
 watch(
-  () => [props.systemId, props.isGlobal, props.reviewDomain],
+  () => [props.systemId, props.isGlobal, props.reviewDomain, props.refreshKey],
   () => { load() },
   { immediate: true },
 )

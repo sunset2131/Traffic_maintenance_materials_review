@@ -43,12 +43,12 @@
             </div>
             <div>
               <div class="flex items-center gap-2">
-                <h3 class="text-sm sm:text-base font-semibold text-slate-800">系统资产概述</h3>
+                <h3 class="text-sm sm:text-base font-semibold text-slate-800">系统概述</h3>
                 <span
                   class="rounded-full px-2 py-0.5 text-xs font-medium border"
                   :class="summaryStatusBadgeClass(assetSummary.status)"
                 >
-                  {{ summaryStatusText(assetSummary.status) }}
+                  {{ summaryStatusText(assetSummary.status, assetSummary.text) }}
                 </span>
                 <span v-if="isMerged" class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500">
                   各域概述合并
@@ -90,7 +90,7 @@
                   {{ reviewDomainLabel(section.reviewDomain) }}
                 </span>
                 <span class="rounded-full px-2 py-0.5 text-xs font-medium border" :class="summaryStatusBadgeClass(section.status)">
-                  {{ summaryStatusText(section.status) }}
+                  {{ summaryStatusText(section.status, section.text) }}
                 </span>
                 <span v-if="section.runText" class="text-xs text-slate-400">{{ section.runText }}</span>
               </div>
@@ -115,6 +115,9 @@
             <p v-else-if="section.status === 'failed'" class="mt-2 text-xs text-rose-600">
               {{ section.error || '该域系统概述生成失败' }}{{ section.canRetry ? '，可单独重试该来源轮次。' : '。' }}
             </p>
+            <p v-else-if="section.status === 'unavailable'" class="mt-2 text-xs text-slate-400">
+              该域概述暂未生成，历史轮次会由后台按批次补充，稍后刷新即可查看。
+            </p>
             <p v-else class="mt-2 text-xs text-slate-400">该域暂无概述内容。</p>
           </div>
         </div>
@@ -126,10 +129,13 @@
           </p>
           <div v-else-if="assetSummary.status === 'pending' || assetSummary.status === 'generating'" class="flex items-center gap-2 py-2 text-xs text-slate-400">
             <RotateCw :size="13" class="animate-spin text-blue-500" />
-            <span>AI 正在分析资产清单并生成系统概述，稍后自动刷新…</span>
+            <span>AI 正在分析清单并生成系统概述，稍后自动刷新…</span>
           </div>
           <p v-else-if="assetSummary.status === 'failed'" class="text-xs text-rose-600">
             {{ assetSummary.error?.message || '系统概述生成失败，请稍后点击重试。' }}
+          </p>
+          <p v-else-if="assetSummary.status === 'unavailable'" class="text-xs text-slate-400">
+            概述暂未生成，历史轮次会由后台按批次补充，稍后刷新即可查看。
           </p>
           <p v-else class="text-xs text-slate-400">暂无概述内容。</p>
         </div>
@@ -494,6 +500,8 @@ const props = defineProps({
   // 系统实际存在的材料域；历史抽屉据此决定材料域能否切换，只有单域时直接锁定。
   reviewDomains: { type: Array, default: () => [] },
   rounds: { type: Array, default: () => [] },
+  // 终端任务完成后由父组件递增，强制聚合视图重新取数（system/run/域可能都没变）。
+  refreshKey: { type: Number, default: 0 },
 })
 
 // 优先用系统登记的材料域；旧数据没有该集合时，退回到已有轮次里的域。
@@ -561,7 +569,13 @@ let searchTimer = null
 
 let pollTimer = null
 let pollCount = 0
-const MAX_POLLS = 24
+// 概述生成包含 AI 排队与调用，4 秒间隔最多轮询约 3 分钟。
+const MAX_POLLS = 45
+// 历史“仅接口表、无概述”轮次由后台按批回填；summary 还不存在时做少量低频探测，
+// 避免用户必须手动刷新页面才能看到后台补入的概述。
+let probeCount = 0
+const MAX_PROBES = 6
+const PROBE_INTERVAL_MS = 15000
 
 // 后端按审核类别返回工作簿：BM/S 为接口清单与系统资产表（两域都可另含可选的容器 K8S），OS 为交维设备清单与主机账号清单。
 const WORKBOOK_LABELS = {
@@ -651,9 +665,10 @@ const metaWorkbooks = computed(() => Object.entries(WORKBOOK_LABELS)
 
 const assetSummary = computed(() => workbooks.value.assets?.summary || null)
 
+// summary.source_run_id 是生成说明所在的轮次，不代表该轮次有资产表，文案要与此区分。
 const assetSummaryRoundText = computed(() => {
   const text = roundText(assetSummary.value?.source_run_id)
-  return text ? `来自 ${text}` : ''
+  return text ? `概述生成于 ${text}` : ''
 })
 
 // 合并模式的概述分段：以 domain_summaries 为准（带各域文本与状态），
@@ -996,7 +1011,10 @@ function workbookStatusClass(status) {
   return 'bg-slate-100 text-slate-600 border-slate-200'
 }
 
-function summaryStatusText(status) {
+function summaryStatusText(status, text = '') {
+  // unavailable 既可能是“材料不足”（带说明正文），也可能是历史轮次尚未回填（无正文），
+  // 两者共用状态，按有无正文区分文案，避免把待补数据误报成材料不足。
+  if (status === 'unavailable') return text ? '材料不足' : '暂未生成'
   const map = {
     ready: '已生成',
     pending: '排队中',
@@ -1026,6 +1044,7 @@ async function loadData(resetPoll = true) {
   dataController = controller
   if (resetPoll) {
     pollCount = 0
+    probeCount = 0
     loading.value = true
   }
   error.value = ''
@@ -1054,8 +1073,11 @@ async function pollSummary() {
     // 聚合模式同样只取轻量的 assets-summary，参数与 metadata 保持同一范围。
     const result = await fetchAssetSummary(systemId, scopeParams({ reviewDomain: props.reviewDomain, runId: props.runId }), controller.signal)
     if (controller.signal.aborted || dataController !== controller) return
-    if (result?.summary && extractions.value?.workbooks.assets) {
-      extractions.value.workbooks.assets.summary = result.summary
+    if (result?.summary && extractions.value?.workbooks) {
+      const assets = extractions.value.workbooks.assets
+      if (assets) assets.summary = result.summary
+      // 历史轮次可能还没有 assets 行；后台回填后轻量接口会先返回 summary。
+      else extractions.value.workbooks.assets = { status: 'missing', source_run_id: null, source_file: null, sheets: [], changes: null, error: null, summary: result.summary }
     }
     rowError.value = ''
   } catch (err) {
@@ -1064,14 +1086,38 @@ async function pollSummary() {
   if (!controller.signal.aborted) schedulePoll()
 }
 
+// 历史轮次由后台按批回填接口清单概述：assets 行可能还不存在，summary 也可能为空；
+// 序列化会把“尚未生成”表达成无正文的 unavailable，同样值得继续探测。
+// 只在接口清单有数据、资产表缺失/解析失败时探测，避免对正常系统发无意义请求。
+function summaryAwaitingBackfill() {
+  const wb = workbooks.value
+  if (!wb.interfaces?.sheets?.length) return false
+  const assets = wb.assets
+  if (!assets) return true
+  if (!['missing', 'failed', 'ambiguous'].includes(assets.status)) return false
+  const summary = assets.summary
+  if (!summary) return true
+  return summary.status === 'unavailable' && !summary.text
+}
+
 function schedulePoll() {
   clearTimeout(pollTimer)
   const status = assetSummary.value?.status
-  if ((status === 'pending' || status === 'generating') && pollCount < MAX_POLLS) {
-    pollCount += 1
+  if (status === 'pending' || status === 'generating') {
+    if (pollCount < MAX_POLLS) {
+      pollCount += 1
+      pollTimer = setTimeout(() => {
+        pollSummary()
+      }, 4000)
+    }
+    return
+  }
+  // 有正文的 unavailable 是最终结论（材料不足），不再探测。
+  if (summaryAwaitingBackfill() && probeCount < MAX_PROBES) {
+    probeCount += 1
     pollTimer = setTimeout(() => {
       pollSummary()
-    }, 4000)
+    }, PROBE_INTERVAL_MS)
   }
 }
 
@@ -1107,6 +1153,7 @@ async function handleRetrySummary(retryRunId = null) {
     if (entry) entry.status = 'pending'
     else if (assetSummary.value) assetSummary.value.status = 'pending'
     pollCount = 0
+    probeCount = 0
     await pollSummary()
   } catch (err) {
     if (!controller?.signal.aborted && dataController === controller) error.value = readError(err, '重试生成概述失败。')
@@ -1116,7 +1163,7 @@ async function handleRetrySummary(retryRunId = null) {
 }
 
 watch(
-  () => [props.systemId, props.runId, props.reviewDomain],
+  () => [props.systemId, props.runId, props.reviewDomain, props.refreshKey],
   () => {
     rowsController?.abort()
     extractions.value = null

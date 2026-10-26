@@ -1,6 +1,6 @@
 <template>
   <span :class="['chip shadow-2xs', sizeClass, toneClass(tone)]">
-    <component :is="icon" v-if="icon" :size="iconSize" :stroke-width="2" />
+    <component :is="icon" v-if="icon" :size="iconSize" :stroke-width="2" :class="spin && 'animate-spin'" />
     <slot v-else />
   </span>
 </template>
@@ -13,6 +13,9 @@ const props = defineProps({
   icon: { type: [Object, Function], default: null },
   tone: { type: String, default: 'primary' },
   size: { type: String, default: 'md' }, // sm | md | lg
+  // 旋转必须落在内层 SVG 上：chip 根节点上的 animation 会被 .radar-running 覆盖，
+  // 且整块底色一起旋转的观感也不对。
+  spin: { type: Boolean, default: false },
 })
 
 const sizeClass = computed(() => ({

@@ -7,7 +7,7 @@
       </div>
       <ul v-else class="divide-hair">
         <li v-for="task in activeRows" :key="task.id" class="row">
-          <IconChip :icon="LoaderCircle" tone="primary" size="sm" class="radar-running animate-spin" />
+          <IconChip :icon="LoaderCircle" tone="primary" size="sm" spin class="radar-running" />
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
               <p class="truncate text-sm font-semibold text-slate-900" :title="taskTargetText(task)">{{ taskTargetText(task) }}</p>

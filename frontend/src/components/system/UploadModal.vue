@@ -98,6 +98,84 @@
         <p class="mt-2.5 text-xs leading-5 text-slate-500">{{ domainHint }}</p>
       </section>
 
+      <!-- 目标域不存在时才需要选择操作方式：保留现有域新增，或用目标域替换一个现有域。 -->
+      <section
+        v-if="showMaterialAction"
+        class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+      >
+        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3 class="label">操作方式</h3>
+          <span class="text-xs text-[color:var(--color-muted)]">{{ domainCategoryLabel(domain) }} 尚无可审核历史</span>
+        </div>
+
+        <div class="mt-2.5 grid gap-1.5 sm:grid-cols-2">
+          <button
+            type="button"
+            class="relative flex flex-col items-start rounded-[var(--radius-ctl)] border px-3 py-2.5 pr-7 text-left transition-[border-color,background-color,box-shadow]"
+            :class="materialAction === 'add_domain'
+              ? 'border-blue-400 bg-blue-50/60 shadow-[0_0_0_1px_rgba(59,130,246,0.35)]'
+              : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'"
+            @click="setMaterialAction('add_domain')"
+          >
+            <span class="text-xs font-semibold" :class="materialAction === 'add_domain' ? 'text-blue-800' : 'text-slate-700'">新增域材料</span>
+            <span class="mt-1 text-[0.68rem] leading-4" :class="materialAction === 'add_domain' ? 'text-blue-600/90' : 'text-slate-400'">
+              保留 {{ registeredDomainValues.length ? registeredDomains : '现有材料域' }}，新增 {{ domainCategoryLabel(domain) }}
+            </span>
+            <CircleCheck v-if="materialAction === 'add_domain'" :size="14" class="absolute top-2.5 right-2.5 shrink-0 text-blue-600" />
+          </button>
+
+          <button
+            v-if="canSwitch"
+            type="button"
+            class="relative flex flex-col items-start rounded-[var(--radius-ctl)] border px-3 py-2.5 pr-7 text-left transition-[border-color,background-color,box-shadow]"
+            :class="materialAction === 'switch_domain'
+              ? 'border-rose-400 bg-rose-50/60 shadow-[0_0_0_1px_rgba(244,63,94,0.3)]'
+              : 'border-slate-200 bg-white hover:border-rose-200 hover:bg-rose-50/40'"
+            @click="setMaterialAction('switch_domain')"
+          >
+            <span class="text-xs font-semibold" :class="materialAction === 'switch_domain' ? 'text-rose-800' : 'text-slate-700'">切换域</span>
+            <span class="mt-1 text-[0.68rem] leading-4" :class="materialAction === 'switch_domain' ? 'text-rose-600/90' : 'text-slate-400'">
+              用 {{ domainCategoryLabel(domain) }} 替换一个现有域，并删除被替换域的历史
+            </span>
+            <CircleCheck v-if="materialAction === 'switch_domain'" :size="14" class="absolute top-2.5 right-2.5 shrink-0 text-rose-600" />
+          </button>
+        </div>
+
+        <div v-if="isSwitch" class="mt-3 rounded-[var(--radius-ctl)] border border-rose-200/80 bg-rose-50/70 p-3">
+          <p class="text-xs font-semibold text-rose-800">选择被替换的源域</p>
+          <div class="mt-2 grid gap-1.5 sm:grid-cols-2">
+            <button
+              v-for="source in switchSourceOptions"
+              :key="source"
+              type="button"
+              class="relative flex flex-col items-start rounded-[var(--radius-ctl)] border bg-white px-3 py-2 pr-7 text-left transition-[border-color,background-color,box-shadow]"
+              :class="sourceDomain === source
+                ? 'border-rose-400 shadow-[0_0_0_1px_rgba(244,63,94,0.3)]'
+                : 'border-rose-200/70 hover:border-rose-300 hover:bg-rose-50/40'"
+              @click="chooseSource(source)"
+            >
+              <span class="text-xs font-semibold text-slate-800">{{ domainCategoryLabel(source) }}</span>
+              <span class="mt-0.5 block text-[0.68rem] text-slate-500">
+                最新轮次 #{{ targetSystem?.latest_runs_by_domain?.[source] || '—' }}
+              </span>
+              <CircleCheck v-if="sourceDomain === source" :size="14" class="absolute top-2.5 right-2.5 shrink-0 text-rose-600" />
+            </button>
+          </div>
+
+          <p class="mt-2.5 text-xs leading-5 text-rose-700">
+            切换成功后，源域的审核历史、提取数据、资产台账和本地邮件记录将被删除；其他材料域、系统名称、负责人和资产修改历史保留。已发送的邮件不能撤回。
+          </p>
+          <label class="mt-2.5 flex items-start gap-2 text-xs leading-5 font-medium text-rose-800">
+            <input v-model="switchAcknowledged" type="checkbox" class="mt-1 h-3.5 w-3.5 shrink-0 accent-rose-600">
+            <span>我已知晓切换成功后源域历史将被删除，且不能恢复。</span>
+          </label>
+        </div>
+
+        <p v-if="!canSwitch" class="mt-2.5 text-xs leading-5 text-slate-500">
+          该系统没有其他已登记的材料域，只能新增，不能切换。
+        </p>
+      </section>
+
       <!-- 材料文件 -->
       <section class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -165,7 +243,7 @@
       <button v-if="recoveryRequired && !loading" type="button" class="btn" :disabled="preparing" @click="emit('cancel-previous')">取消上次上传</button>
       <button v-if="loading" type="button" class="btn" @click="emit('cancel-upload')">取消上传</button>
       <button type="button" class="btn" @click="closeModal">{{ loading ? '后台上传' : '取消' }}</button>
-      <button type="button" class="btn btn-primary" :disabled="!file || loading || preparing || checkingName" @click="submit">
+      <button type="button" class="btn btn-primary" :disabled="!file || loading || preparing || checkingName || !switchReady" @click="submit">
         {{ preparing ? '正在准备上传…' : loading ? '上传中…' : submitLabel }}
       </button>
     </template>
@@ -193,9 +271,11 @@ const props = defineProps({
   uploadFileName: { type: String, default: '' },
   uploadFileSize: { type: Number, default: 0 },
   system: { type: Object, default: null },
-  // 上次中断/失败的上传记住了目标域，重新打开时带回来，避免用户重选。
+  // 上次中断/失败的上传记住了目标域与操作意图，重新打开时带回来，避免用户重选。
   initialDomain: { type: String, default: '' },
   initialSystemName: { type: String, default: '' },
+  initialDomainAction: { type: String, default: '' },
+  initialSourceDomain: { type: String, default: '' },
 })
 
 const emit = defineEmits(['update:modelValue', 'submit-file', 'cancel-upload', 'cancel-previous'])
@@ -207,6 +287,10 @@ const dragActive = ref(false)
 const contactsRef = ref(null)
 const contacts = ref([])
 const domain = ref('')
+// 目标域不存在时的两种意图：保留现有域新增，或用目标域替换一个现有域。
+const materialAction = ref('')
+const sourceDomain = ref('')
+const switchAcknowledged = ref(false)
 const domainOptions = DOMAIN_OPTIONS
 const systemName = ref('')
 const candidates = ref([])
@@ -245,6 +329,32 @@ function domainHasRuns(value) {
   return Boolean(targetSystem.value?.latest_runs_by_domain?.[value])
 }
 
+// 系统当前登记的具体材料域；切换的源域只能从这里选，不能是「全部域」。
+const registeredDomainValues = computed(() => {
+  const domains = targetSystem.value?.review_domains
+  return Array.isArray(domains) ? domains.filter((value) => value && value !== 'all') : []
+})
+
+const domainExists = computed(() => Boolean(domain.value && domainHasRuns(domain.value)))
+
+const switchSourceOptions = computed(() => registeredDomainValues.value.filter((value) => value !== domain.value && domainHasRuns(value)))
+
+// 目标域必须尚不存在，且系统里至少还有一个可替换的源域。
+const canSwitch = computed(() => effectiveMode.value === 'full'
+  && Boolean(targetSystem.value)
+  && Boolean(domain.value)
+  && !domainExists.value
+  && switchSourceOptions.value.length > 0)
+
+const showMaterialAction = computed(() => effectiveMode.value === 'full'
+  && Boolean(targetSystem.value)
+  && Boolean(domain.value)
+  && !domainExists.value)
+
+const isSwitch = computed(() => materialAction.value === 'switch_domain')
+const switchReady = computed(() => !isSwitch.value
+  || (Boolean(sourceDomain.value) && switchAcknowledged.value))
+
 // 同名候选行的副标题：域与类型用集合字段展示，多域时补上材料域个数。
 function candidateSubtitle(candidate) {
   const count = Array.isArray(candidate.review_domains) ? candidate.review_domains.length : 0
@@ -260,7 +370,8 @@ function domainSelectable(value) {
 function domainAction(value) {
   if (!targetSystem.value) return ''
   if (effectiveMode.value === 'recheck') return domainHasRuns(value) ? '可复审' : '无轮次，不可复审'
-  return domainHasRuns(value) ? '更新已有域' : '新增材料域'
+  if (domainHasRuns(value)) return '更新已有域'
+  return registeredDomainValues.value.some((item) => item !== value) ? '可新增或切换' : '新增材料域'
 }
 
 function domainActionClass(value) {
@@ -274,6 +385,11 @@ const submitLabel = computed(() => {
   const mode = effectiveMode.value
   if (mode === 'recheck') {
     return domain.value ? `开始复审 ${domainCategoryLabel(domain.value)}` : '开始复审'
+  }
+  if (isSwitch.value) {
+    return sourceDomain.value
+      ? `切换 ${domainCategoryLabel(sourceDomain.value)} → ${domainCategoryLabel(domain.value)} 并上传`
+      : '切换域并上传'
   }
   if (mode === 'full' && domain.value) {
     return domainHasRuns(domain.value)
@@ -292,9 +408,13 @@ const domainHint = computed(() => {
       : `该系统还没有 ${domainCategoryLabel(domain.value)} 的审核轮次，无法复审；请先上传该类别完整材料执行一次完整审核。`
   }
   if (targetSystem.value && domain.value) {
-    return domainHasRuns(domain.value)
-      ? `本次为 ${domainCategoryLabel(domain.value)} 的更新：需上传该材料域的完整材料，报告保存后追加为该域新的轮次，其他材料域的历史不受影响。${option.hint}`
-      : `本次为新增材料域：${domainCategoryLabel(domain.value)} 目前没有审核历史，需上传该类别完整材料；报告保存后该系统同时拥有多个材料域。${option.hint}`
+    if (domainHasRuns(domain.value)) {
+      return `本次为 ${domainCategoryLabel(domain.value)} 的更新：需上传该材料域的完整材料，报告保存后追加为该域新的轮次，其他材料域的历史不受影响。目标域已有审核历史，只能更新，不能切换；如需替换现有域，请选择一个还不存在的目标域。${option.hint}`
+    }
+    if (canSwitch.value) {
+      return `${domainCategoryLabel(domain.value)} 目前没有审核历史：可以保留现有材料域并新增，也可以选择一个现有域切换为 ${domainCategoryLabel(domain.value)}。切换会删除被替换源域的历史，其他域不受影响。${option.hint}`
+    }
+    return `本次为新增材料域：${domainCategoryLabel(domain.value)} 目前没有审核历史，需上传该类别完整材料；报告保存后该系统同时拥有多个材料域。${option.hint}`
   }
   return option.hint
 })
@@ -319,6 +439,9 @@ watch(
       candidates.value = []
       selectedCandidate.value = null
       nameError.value = ''
+      materialAction.value = ''
+      sourceDomain.value = ''
+      switchAcknowledged.value = false
       // 新投递没有可继承的域，必须显式选择；已有系统默认沿用最近提交过的那个域。
       const preferred = reviewDomainOf(props.initialDomain || (props.mode !== 'new' ? props.system?.review_domain || props.system?.domain : ''))
       domain.value = preferred
@@ -326,6 +449,8 @@ watch(
       if (props.mode === 'recheck' && !domainHasRuns(preferred)) {
         domain.value = domainOptions.find((option) => domainHasRuns(option.value))?.value || ''
       }
+      applyInitialAction()
+      syncMaterialAction()
       if (unchangedName && props.mode === 'new' && systemName.value.trim()) checkName()
     }
   },
@@ -343,6 +468,12 @@ watch(systemName, () => {
     checkingName.value = true
     nameTimer = setTimeout(checkName, 350)
   }
+})
+
+// 选中的目标域或归入的系统变化后，重新判断本次是更新、新增还是切换。
+watch([domain, targetSystem, effectiveMode], () => {
+  if (props.loading) return
+  syncMaterialAction()
 })
 
 async function checkName() {
@@ -384,6 +515,64 @@ function blankContact() {
 // 再点一次已选中的同名系统即取消选择，回到「新建」分支，避免选中后无法反悔。
 function toggleCandidate(candidate) {
   selectedCandidate.value = selectedCandidate.value?.id === candidate.id ? null : candidate
+}
+
+function setMaterialAction(value) {
+  if (value === 'switch_domain' && !canSwitch.value) return
+  materialAction.value = value
+  if (value !== 'switch_domain') {
+    sourceDomain.value = ''
+    switchAcknowledged.value = false
+  }
+}
+
+function chooseSource(value) {
+  if (!switchSourceOptions.value.includes(value)) return
+  sourceDomain.value = value
+}
+
+// 目标域或目标系统变化后，把操作意图收敛到当前允许的选项：
+// 已有域只能更新；不存在的域默认新增，只有显式选择且仍有可替换源域时才保留切换。
+function syncMaterialAction() {
+  if (effectiveMode.value !== 'full' || !targetSystem.value || !domain.value) {
+    materialAction.value = ''
+    sourceDomain.value = ''
+    switchAcknowledged.value = false
+    return
+  }
+  if (domainHasRuns(domain.value)) {
+    materialAction.value = 'update_domain'
+    sourceDomain.value = ''
+    switchAcknowledged.value = false
+    return
+  }
+  if (materialAction.value !== 'switch_domain') materialAction.value = 'add_domain'
+  if (materialAction.value === 'switch_domain' && !canSwitch.value) {
+    materialAction.value = 'add_domain'
+    switchAcknowledged.value = false
+  }
+  if (materialAction.value !== 'switch_domain') {
+    sourceDomain.value = ''
+    switchAcknowledged.value = false
+  } else if (sourceDomain.value && !switchSourceOptions.value.includes(sourceDomain.value)) {
+    sourceDomain.value = ''
+    switchAcknowledged.value = false
+  }
+}
+
+// 恢复上次上传或失败任务时带回原来的意图；目标域已变化就退回安全默认值。
+function applyInitialAction() {
+  if (effectiveMode.value !== 'full' || !targetSystem.value || !domain.value) return
+  if (props.initialDomainAction === 'switch_domain' && !domainHasRuns(domain.value)) {
+    materialAction.value = 'switch_domain'
+    if (props.initialSourceDomain && switchSourceOptions.value.includes(props.initialSourceDomain)) {
+      sourceDomain.value = props.initialSourceDomain
+    }
+  } else if (props.initialDomainAction === 'add_domain' && !domainHasRuns(domain.value)) {
+    materialAction.value = 'add_domain'
+  } else if (props.initialDomainAction === 'update_domain' && domainHasRuns(domain.value)) {
+    materialAction.value = 'update_domain'
+  }
 }
 
 function accept(value) {
@@ -446,6 +635,31 @@ async function submit() {
     localError.value = `该系统还没有 ${domainCategoryLabel(domain.value)} 的审核轮次，无法复审，请先执行一次完整审核。`
     return
   }
+  // 只有已有系统的完整审核需要显式操作意图：更新、新增，或切换并替换源域。
+  let domainAction = ''
+  let submittedSourceDomain = ''
+  if (effectiveMode.value === 'full' && targetSystem.value) {
+    if (domainHasRuns(domain.value)) {
+      domainAction = 'update_domain'
+    } else if (canSwitch.value && materialAction.value === 'switch_domain') {
+      if (!sourceDomain.value) {
+        localError.value = '请选择被替换的源域。'
+        return
+      }
+      if (sourceDomain.value === domain.value || !switchSourceOptions.value.includes(sourceDomain.value)) {
+        localError.value = '源域已变化，请重新选择被替换的源域。'
+        return
+      }
+      if (!switchAcknowledged.value) {
+        localError.value = '请先确认已了解切换会删除源域历史。'
+        return
+      }
+      domainAction = 'switch_domain'
+      submittedSourceDomain = sourceDomain.value
+    } else {
+      domainAction = 'add_domain'
+    }
+  }
   let contactPayload = []
   if (props.mode === 'new' && !selectedCandidate.value) {
     const result = contactsRef.value?.validate()
@@ -463,6 +677,8 @@ async function submit() {
     contacts: contactPayload,
     // 复审也带上域：提交时会用该域的最新轮次做基准，两者必然一致。
     domain: domain.value,
+    domainAction,
+    sourceDomain: submittedSourceDomain,
   })
 }
 

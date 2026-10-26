@@ -369,6 +369,8 @@ const props = defineProps({
   rounds: { type: Array, default: () => [] },
   // 聚合模式（全部域）由父组件传 'all' 且 runId 为 null；单轮模式传具体 runId。
   reviewDomain: { type: String, default: 'all' },
+  // 终端任务完成后由父组件递增，强制重新取数（system/run/域可能都没变）。
+  refreshKey: { type: Number, default: 0 },
 })
 
 const loading = ref(false)
@@ -721,7 +723,7 @@ async function loadData() {
 }
 
 watch(
-  () => [props.systemId, props.runId, props.reviewDomain],
+  () => [props.systemId, props.runId, props.reviewDomain, props.refreshKey],
   () => {
     activeCategory.value = 'all'
     activeDomain.value = 'all'
