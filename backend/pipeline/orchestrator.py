@@ -11,6 +11,7 @@
 import json
 import logging
 import os
+import re
 import tempfile
 from functools import wraps
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -70,6 +71,60 @@ def load_synonyms() -> dict:
     with open(rules_path, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data.get("global_synonyms", {})
+
+
+_CERTIFICATE_HEADERS = {"序号", "域名", "证书类型", "部署组件", "服务器", "证书文件路径", "私钥文件路径", "颁发机构", "签发日期", "到期日期", "剩余天数", "续期方式", "续期负责人", "备注"}
+_CERTIFICATE_VALUE_COLUMNS = range(1, 13)
+
+
+def _certificate_sheet_record(docs: list[dict]) -> tuple[str, str] | None:
+    for doc in docs:
+        path = str(doc.get("path") or doc.get("file_name") or "").replace("\\", "/")
+        if not re.search(r"(?:^|/)(?:5|8)\.1[^/]*系统资产表\.xlsx$", path, re.I):
+            continue
+        content = str(doc.get("content") or "")
+        match = re.search(r"(?m)^===\s*证书清单\s*===$", content)
+        if not match:
+            continue
+        section = content[match.end():]
+        next_sheet = re.search(r"(?m)^===\s*.+\s*===$", section)
+        if next_sheet:
+            section = section[:next_sheet.start()]
+        lines = [line.split("\t") for line in section.splitlines() if line.strip()]
+        header_position = next((index for index, cells in enumerate(lines) if len(_CERTIFICATE_HEADERS.intersection({cell.strip() for cell in cells})) >= 10), None)
+        if header_position is None:
+            continue
+        for cells in lines[header_position + 1:]:
+            if not any(cell.strip() for cell in cells):
+                continue
+            if any("【示例】" in cell or "模板示例" in cell for cell in cells):
+                continue
+            values = [cells[index].strip() if index < len(cells) else "" for index in _CERTIFICATE_VALUE_COLUMNS]
+            if not any(value and not re.fullmatch(r"(?i)(?:x{1,}|tbd|待填写|待补充|示例|example|n/?a)", value) for value in values):
+                continue
+            return path, "\t".join(cells).strip()
+    return None
+
+
+def _set_certificate_sheet_presence(fields: dict, docs: list[dict]) -> None:
+    if "证书清单" not in fields:
+        return
+    record = _certificate_sheet_record(docs)
+    fields["证书清单"] = {
+        "found": record is not None,
+        "value": "存在实际证书记录" if record else None,
+        "source": record[0] if record else None,
+        "evidence": record[1] if record else None,
+        "confidence": "high" if record else None,
+    }
+
+
+def _certificate_review_rule(rule: dict) -> dict:
+    if "证书清单" not in rule.get("optional_fields", []):
+        return rule
+    criteria = [str(entry).replace("11 个工作表", "12 个工作表").replace("11 个固定工作表结构", "12 个固定工作表结构") for entry in rule.get("semantic_criteria", [])]
+    criteria.append("证书清单是普通项，只判断是否至少存在一条真实证书记录；忽略表头、空行、【示例】行和仅含 XX/xxx/TBD/待填写等占位内容的行。不逐字段检查完整性，缺少证书记录只能作为普通项提醒和普通项扣分，不能单独作为关键项否决条件。")
+    return {**rule, "semantic_criteria": criteria}
 
 
 def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) -> list[dict]:
@@ -247,7 +302,7 @@ def _run_check_items(items: list[dict], synonyms: dict, material_index: Material
 
 def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex | None = None) -> tuple[dict, list[dict], list[dict]]:
     """Parse, extract, score one check item. NotImplementedError becomes a placeholder."""
-    rule = item["rule"]
+    rule = _certificate_review_rule(item["rule"])
     logger.info("review_item_started task_id=%s item_name=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"))
     check_dir = item["dir"]
     docs: list[dict] = []
@@ -281,6 +336,7 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
             docs = _fallback_documents(check_dir["path"])
         coverage_docs = _collect_coverage_docs(check_dir["path"])
         extracted = extract_fields(rule, docs, synonyms=synonyms, material_index=material_index, directory=check_dir["path"])
+        _set_certificate_sheet_presence(extracted, docs)
         logger.info("review_item_extracted task_id=%s item_name=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"))
         prescreen_result = prescreen(rule, extracted)
         missing = prescreen_result.get("missing_fields", [])

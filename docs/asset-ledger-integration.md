@@ -1,6 +1,6 @@
 # 资产台账接口与数据库操作手册
 
-版本：2026-10-25
+版本：2026-11-06
 
 适用对象：前端开发人员、CMDB/资产平台开发人员、数据库管理员、运维人员
 
@@ -44,8 +44,11 @@
 | `middleware` | 中间件清单 / 中间件清单 |
 | `network_mapping` | 网络映射关系 / 网络映射关系 |
 | `database_source` | 数据库源清单 / 数据库源清单 |
+| `certificate` | 证书清单 / 证书清单 |
 | `interface` | 接口信息 / 接口信息 |
 | `k8s_service` | 容器 K8S 资产清单 / 容器K8S资产清单 |
+
+2026-11-03 起，《8.1 系统资产表.xlsx》物理主机清单和云主机清单包含“映射IP”“交维情况”，中间件清单包含“中间件路径”。2026-11-06 起，BM/S 域的 8.1/5.1 资产表增加“证书清单”，注册表版本为 `3`，对应数据库迁移为 `20261106_01`。证书记录使用 `certificate` 表代码，私钥字段仅保存文件路径，不保存或读取私钥内容。证书清单是普通审核项：至少一条真实证书记录算已填写，表头、空行、【示例】行和纯占位符行不计；不逐字段强制检查。缺少证书记录只产生普通项提醒和普通项扣分，不单独构成关键项否决。主机表的“映射IP”为可选台账信息，不代替业务网 IP/VIP；“交维情况”按普通项评分。中间件路径按关键项评分。旧版工作簿缺少证书 Sheet 时仍会完成审核和其余台账同步，证书工作表实例记录为 `absent`；新版工作簿完成审核后写入证书台账。迁移不会回灌旧轮次，也不会重写任何已有台账记录，避免覆盖审核后人工维护的数据；需要将已有材料的证书清单纳入台账时，重新提交该域材料审核。
 
 K8S 清单可选。缺少 K8S 文件时状态为 `absent`，不会生成空记录或清理已有正式数据。
 
@@ -68,18 +71,21 @@ K8S 清单可选。缺少 K8S 文件时状态为 `absent`，不会生成空记�
 | `system_profile` | `system_name` 系统名称；`business_domain` 所属域；`system_level` 系统等级；`usage_status` 使用状态；`environment` 环境；`system_overview` 系统概述；`frontend_url` 前台访问地址/域名；`console_url` 控制台地址；`remarks` 备注 |
 | `system_operations` | `operation_level` 层级；`handover_status` 转维情况；`department_owner` 主管&部门-科室；`vendor_contact` 厂商名-负责人&电话&邮箱；`first_line_owner` 运维一线负责人；`second_line_owner` 运维二线负责人；`remarks` 备注 |
 | `asset_overview` | `sequence_no` 序号；`host_name` 主机名；`inventory_name` 所在清单；`purpose` 用途；`device` 设备；`partition_name` 分区；`configuration` 配置；`remarks` 备注 |
-| `physical_host` | `host_name` 主机名；`physical_machine` 物理机；`host_type` 主机类型；`cpu_cores` CPU (颗)；`memory_gb` 内存(GB)；`internal_disk_gb` 内置盘(GB)；`vip` VIP；`business_ipv4` 业务网IPV4；`bearer_network_ip` 承载网IP；`storage_network_ip` 存储网IP；`nic_count` 网卡(块)；`hba_count` HBA卡(块)；`login_port` 登录端口；`deployed_application` 部署应用/模块；`deployment_path` 部署位置/源码位置；`room_location` 机房位置；`cabinet_location` 机柜位置；`serial_number` 序列号；`notes` 注意事项；`current_issues` 目前存在的问题 |
-| `cloud_host` | `host_name` 名称；`host_type` 主机类型；`specification` 规格；`block_storage` 块存储；`vip` VIP；`business_ipv4` 业务网IPV4；`bearer_network_ip` 承载网IP；`storage_network_ip` 存储网IP；`login_port` 登录端口；`deployed_application` 部署应用/模块；`deployment_path` 部署位置/源码位置；`room_location` 机房位置；`notes` 注意事项 |
+| `physical_host` | `host_name` 主机名；`physical_machine` 物理机；`host_type` 主机类型；`handover_status` 交维情况（普通项）；`cpu_cores` CPU (颗)；`memory_gb` 内存(GB)；`internal_disk_gb` 内置盘(GB)；`vip` VIP；`business_ipv4` 业务网IPV4；`mapped_ip` 映射IP（补充信息）；`bearer_network_ip` 承载网IP；`storage_network_ip` 存储网IP；`nic_count` 网卡(块)；`hba_count` HBA卡(块)；`login_port` 登录端口；`deployed_application` 部署应用/模块；`deployment_path` 部署位置/源码位置；`room_location` 机房位置；`cabinet_location` 机柜位置；`serial_number` 序列号；`notes` 注意事项；`current_issues` 目前存在的问题 |
+| `cloud_host` | `host_name` 名称；`host_type` 主机类型；`handover_status` 交维情况（普通项）；`specification` 规格；`block_storage` 块存储；`vip` VIP；`business_ipv4` 业务网IPV4；`mapped_ip` 映射IP（补充信息）；`bearer_network_ip` 承载网IP；`storage_network_ip` 存储网IP；`login_port` 登录端口；`deployed_application` 部署应用/模块；`deployment_path` 部署位置/源码位置；`room_location` 机房位置；`notes` 注意事项 |
 | `database_server` | `server_name` 名称；`host_type` 主机类型；`specification` 规格；`vip` VIP；`business_ipv4` 业务网IPV4；`bearer_network_ip` 承载网IP；`service_port` 端口；`instance_name` 实例名；`charset` 字符集；`login_port` 登录端口；`version_text` 版本号；`deployment_path` 部署位置/源码位置；`room_location` 机房位置；`notes` 注意事项；`current_issues` 目前存在的问题 |
 | `filesystem_plan` | `host_or_group` 主机名/主机组；`mount_path` 挂载点&目录；`is_mirrored` 是否镜像；`is_shared` 是否共享；`external_storage` 外置存储；`capacity_gb` 容量(GB)；`purpose` 用途说明；`volume_group` 所属vg；`logical_volume_name` lv名称；`remarks` 备注 |
 | `user_plan` | `host_or_group` 主机名/主机组；`account_name` 帐号名；`user_id_text` 用户ID；`primary_group` 主组名；`group_id_text` 组ID；`associated_groups` 关联组；`home_path` 路径目录；`purpose` 用途 |
-| `middleware` | `middleware_name` 中间件名称；`version_text` 版本；`function_point` 功能点；`listen_port` 端口；`jdk_version` JDK版本；`start_command` 启动命令；`stop_command` 停止命令；`log_path` 日志路径；`server_name` 服务器 |
+| `middleware` | `middleware_name` 中间件名称；`version_text` 版本；`function_point` 功能点；`listen_port` 端口；`jdk_version` JDK版本；`start_command` 启动命令；`stop_command` 停止命令；`middleware_path` 中间件路径（关键审核项）；`log_path` 日志路径；`server_name` 服务器 |
 | `network_mapping` | `ip_network` IP网段；`mdcn_mapping_address` MDCN网映射地址 |
 | `database_source` | `module_name` 模块名；`server_name` 服务器；`database_user` 数据库用户；`handler` 处理人；`handled_at_text` 处理时间；`data_source_config_path` 数据源配置文件位置 |
+| `certificate` | `sequence_no` 序号；`domain_name` 域名；`certificate_type` 证书类型；`deployed_component` 部署组件；`server_name` 服务器；`certificate_file_path` 证书文件路径；`private_key_file_path` 私钥文件路径（仅路径，不是私钥内容）；`issuer` 颁发机构；`issue_date` 签发日期；`expiry_date` 到期日期；`remaining_days` 剩余天数；`renewal_method` 续期方式；`renewal_owner` 续期负责人；`remarks` 备注 |
 | `interface` | `sequence_no` 序号；`interface_name` 接口名称；`interface_type` 接口类型；`interface_purpose` 接口用途；`provider` 提供方；`consumer` 使用方；`url_or_address` URL/地址；`request_method` 请求方法；`input_parameters` 输入参数；`output_parameters` 输出参数 |
 | `k8s_service` | `category` 分类；`cluster_name` 集群名称；`namespace_name` 命名空间；`service_name` 服务名称；`enabled_status` 是否启用；`mapped_port` 映射端口；`memory_limit_g` 内存最大配额(G)；`memory_request_g` 内存请求配额(G)；`cpu_limit_m` CPU最大配额(m)；`cpu_request_m` CPU请求配额(m)；`purpose` 功能用途；`business_domain` 所属域；`owner` 负责人；`image_name` 镜像名称；`image_registry` 镜像仓库；`deployment_method` 部署方式；`replica_count` 副本数量；`image_version` 镜像版本；`online_at` 上线时间 |
 | `os_device` | `resource_pool` 资源池；`pod_name` 主机名/所属POD；`application_module` 所属应用模块；`outage_impact_modules` 宕机影响其他应用模块；`business_department` 业务部门；`business_system_name` 业务系统名称；`device_type` 设备类型；`os_type_version` 操作系统类型及版本；`os_maintenance_vendor` OS维保厂商；`os_vendor_contact` OS维保厂商联系人/电话；`os_maintenance_end_at` OS维保结束时间；`centralized_4a_status` 是否接入集中化4A；`business_ip` 业务IP；`management_ip` 管理IP；`storage_ip` 存储IP；`mdnc_ip` MDNC IP；`nic_count` 网卡数量；`hba_count` HBA卡数量；`login_port` 登录端口；`dmz_host_status` 是否属于DMZ域主机；`external_storage_type` 外接存储类型；`external_storage_ip` 外接存储IP；`business_cluster_info` 业务集群信息；`business_system_level` 业务系统考核等级；`owner_contact` 业务局方负责人/电话；`owner_email` 业务局方负责人邮箱；`outsourced_owner_contact` 业务代维负责人/电话；`outsourced_owner_email` 业务代维负责人邮箱；`single_point_failure_impact` 单点故障是否影响业务 |
 | `os_host_account` | `host_name` 主机名；`host_ip` 主机IP；`username` 用户名；`account_type` 账号类型；`partner_contact` 责任合作方联系人；`partner_contact_phone` 责任合作方联系方式；`os_maintenance_group` OS维护组；`mobile_owner` 移动负责人；`mobile_owner_phone` 移动负责人联系方式；`purpose` 用途 |
+
+评分规则与台账字段等级对应：证书清单仅判断是否有真实记录，空表产生普通项提醒，不要求全部字段完整；物理主机和云主机“交维情况”属于普通项，缺失按普通项计分和提示，不会单独造成关键项否决；中间件“中间件路径”属于关键项，存在实际中间件记录时逐条核验，路径缺失或无法定位可能导致对应资产检查项不通过。主机表“映射IP”作为台账补充字段保存，但不替代业务 IP/VIP 的审核要求。没有实际中间件记录时，不因模板空行要求路径。
 
 ---
 

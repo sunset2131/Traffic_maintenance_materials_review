@@ -1,0 +1,59 @@
+4.1.	Snc-agent容器接入
+（一）配置agent参数
+定义环境变量
+
+          env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: SNC_SERVICE_NAME
+              value: jzjh-zpweb-backend
+            - name: SNC_SERVICE_SYSTEM
+              value: gdit-jzjh-azzx
+            - name: SNC_K8S_CLUSTER
+              value: PROD_PLAT_PLANE_CELL2
+            - name: SNC_KUBERNETES_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: spec.nodeName
+            - name: SNC_KUBERNETES_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
+            - name: SNC_KUBERNETES_POD_NAME
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.name
+            - name: SNC_KUBERNETES_POD_UID
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.uid
+            - name: SNC_KUBERNETES_HOST_IP
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: status.hostIP
+            - name: SNC_KUBERNETES_POD_IP
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: status.podIP
+            - name: SNC_SERVICE
+              value: $(SNC_SERVICE_NAME)
+            - name: SNC_TAGS
+              value: >
+                service.system:$(SNC_SERVICE_SYSTEM),host.ip:$(SNC_KUBERNETES_POD_IP),k8s.cluster.name:$(SNC_K8S_CLUSTER),k8s.namespace.name:$(SNC_KUBERNETES_NAMESPACE),k8s.node.name:$(SNC_KUBERNETES_NODE_NAME),k8s.pod.name:$(SNC_KUBERNETES_POD_NAME),k8s.pod.uid:$(SNC_KUBERNETES_POD_UID)
+            - name: SNC_TRACE_128_BIT_TRACEID_GENERATION_ENABLED
+              value: 'false'
+            - name: SNC_TRACE_AGENT_URL
+              value: http://10.108.141.165:8126
+            - name: JAVA_TOOL_OPTIONS
+              value: |
+                -javaagent:/filedata/snc-java-agent/Apm-agent/snc-java-agent.jar
+
+SNC_SERVICE_NAME:填写服务名称
+SNC_SERVICE_SYSTEM：填写系统英文ID
+Javaagent：写部署包路径

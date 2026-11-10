@@ -12,8 +12,8 @@ from services.asset_common import decode, encode, field, ip_keys, normalize, scr
 from services.domain_catalog import stored_review_domain
 from services.review_domain_state import latest_run_ids, run_domain_condition
 
-INDEX_VERSION = 5
-KINDS = {"物理主机清单": "host", "云主机清单": "host", "数据库及特殊服务器": "database", "交维设备清单": "host", "中间件清单": "middleware", "文件系统规划": "disk", "接口信息": "interface", "用户规划": "user"}
+INDEX_VERSION = 6
+KINDS = {"物理主机清单": "host", "云主机清单": "host", "数据库及特殊服务器": "database", "交维设备清单": "host", "中间件清单": "middleware", "证书清单": "certificate", "文件系统规划": "disk", "接口信息": "interface", "用户规划": "user"}
 
 
 def run_columns():
@@ -135,7 +135,7 @@ def build_assets(db, index):
                     continue
                 if any(re.search(r"示例|模板示范|api\.systema\.com|获取用户信息接口", str(value or ""), re.I) for value in data.values()):
                     continue
-                name = field(data, "帐号名", "账号名", "用户名", "账号", "帐号", "中间件名称", "主机名", "名称", "服务名称", "接口名称", "设备名称", "层级") or sheet.get("name", "资产")
+                name = field(data, "域名", "帐号名", "账号名", "用户名", "账号", "帐号", "中间件名称", "主机名", "名称", "服务名称", "接口名称", "设备名称", "层级") or sheet.get("name", "资产")
                 source = {"source_run_id": workbook.source_run_id, "review_run_id": run.id, "review_domain": index.review_domain, "source_file": workbook.source_file, "sheet": sheet.get("name"), "row_number": record.get("row_number"), "extraction_status": workbook.status, "index_version": index.version}
                 if kind == "owner":
                     source["sheet"], source["section"] = "系统信息", "运维层级（历史提取片段未保留原行号）"

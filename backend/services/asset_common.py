@@ -34,7 +34,7 @@ def vendor_name(value):
 
 def vendor_field(header):
     name = normalize(header)
-    return bool(re.search(r"厂商|制造商|生产商|供应商|manufacturer|vendor|supplier", name, re.I)) and not bool(re.search(r"联系|电话|邮箱|负责人|地址|日期|时间|期限|到期|contact|phone|email", name, re.I))
+    return bool(re.search(r"厂商|制造商|生产商|供应商|颁发机构|manufacturer|vendor|supplier|issuer", name, re.I)) and not bool(re.search(r"联系|电话|邮箱|负责人|地址|日期|时间|期限|到期|contact|phone|email", name, re.I))
 
 
 def ip_keys(value):
@@ -48,7 +48,10 @@ def ip_keys(value):
 
 
 def secret_key(value):
-    return bool(re.search(r"密码|口令|密钥|令牌|password|passwd|secret|token|credential|private.?key", str(value), re.I))
+    text = str(value)
+    if re.search(r"(?:private.?key|私钥).*(?:file|path|文件|路径)", text, re.I):
+        return False
+    return bool(re.search(r"密码|口令|密钥|令牌|password|passwd|secret|token|credential|private.?key", text, re.I))
 
 
 def scrub(value):

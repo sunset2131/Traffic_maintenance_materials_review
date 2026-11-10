@@ -8,7 +8,7 @@ from services.asset_common import decode, encode, field
 from services.asset_ledger.registry import allowed_tables
 from services.review_domain_lock import lock_domain
 
-KINDS = {"system_profile": "system", "system_operations": "owner", "physical_host": "host", "cloud_host": "host", "os_device": "host", "database_server": "database", "filesystem_plan": "disk", "user_plan": "user", "os_host_account": "user", "middleware": "middleware", "interface": "interface", "k8s_service": "container"}
+KINDS = {"system_profile": "system", "system_operations": "owner", "physical_host": "host", "cloud_host": "host", "os_device": "host", "database_server": "database", "filesystem_plan": "disk", "user_plan": "user", "os_host_account": "user", "middleware": "middleware", "interface": "interface", "k8s_service": "container", "certificate": "certificate"}
 
 
 def build_current_ledger_assets(db, index):
@@ -32,7 +32,7 @@ def build_current_ledger_assets(db, index):
                 break
             data = {label: row[column] for label, column in item["fields"]}
             kind = KINDS.get(code, "asset")
-            name = field(data, "中间件名称", "主机名", "名称", "服务名称", "接口名称", "用户名", "帐号名", "层级", "系统名称") or item["sheet"]
+            name = field(data, "域名", "中间件名称", "主机名", "名称", "服务名称", "接口名称", "用户名", "帐号名", "层级", "系统名称") or item["sheet"]
             source = {"source_run_id": row["source_run_id"], "review_run_id": index.run_id, "review_domain": index.review_domain,
                       "source_file": row["source_file"], "sheet": row["source_sheet"] or item["sheet"], "row_number": row["source_row_number"],
                       "extraction_status": "ledger", "table_code": code, "ledger_record_id": row["id"], "ledger_version": row["version"], "index_version": index.version}

@@ -641,7 +641,7 @@ class AssetTests(unittest.TestCase):
             build_assets(db, index)
             coverage = decode(index.coverage_json)
             self.assertEqual(coverage["documents"]["files"], 3)
-            self.assertEqual(coverage["projection_version"], 5)
+            self.assertEqual(coverage["projection_version"], 6)
             self.assertNotIn("truncated", coverage)
 
     def test_owner_question_requires_system_or_ip(self):

@@ -16,9 +16,9 @@ from services.asset_common import decode, normalize, secret_key, vendor_field, v
 from services.asset_index import index_states
 from services.asset_search import associated_facts, progress_result, select_scope
 
-KINDS = {"host", "middleware", "database", "disk", "interface", "container", "asset", "owner", "user", "system"}
+KINDS = {"host", "middleware", "database", "disk", "interface", "container", "certificate", "asset", "owner", "user", "system"}
 CATALOG = {
-    "fields": "查看真实字段目录field_catalog，含field_id/原字段名/工作表/类别/样例；kind可选。根据语义选字段编号而非猜字段名称。",
+    "fields": "查看真实字段目录field_catalog，含field_id/原字段名/工作表/类别/样例；kind可选。证书清单kind=certificate，可按域名、证书类型、部署组件、服务器、颁发机构、有效期等字段查询。根据语义选字段编号而非猜字段名称。",
     "search": "筛选台账。kind/name/person/vendor/ip/system_name可选。vendor精确匹配全部厂商/维保厂商字段，不含联系人字段；filters按真实原字段筛选。公司反查用vendor，不用name。",
     "related": "从input结果关联target=systems/host/middleware/database/disk/interface/user/owner；主机关联仅同系统无歧义IP/主机名。",
     "group": "对input按group_by=system/program/domain/kind或原字段分组；count为登记数，system_count为系统数。",

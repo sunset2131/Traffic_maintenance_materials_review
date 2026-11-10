@@ -7,7 +7,7 @@ import logging
 from services.asset_answer import rows_table
 from services.asset_common import secret_key
 
-KIND_LABELS = {"host": "主机", "middleware": "中间件", "database": "数据库及特殊服务器", "disk": "文件系统", "interface": "接口", "container": "容器资产", "asset": "其他资产", "owner": "运维负责人", "user": "账号", "system": "系统信息"}
+KIND_LABELS = {"host": "主机", "middleware": "中间件", "database": "数据库及特殊服务器", "disk": "文件系统", "interface": "接口", "container": "容器资产", "certificate": "证书", "asset": "其他资产", "owner": "运维负责人", "user": "账号", "system": "系统信息"}
 PRESENTATION_INSTRUCTION = (
     'finish优先返回presentation={"paragraphs":[{"text":"根据材料直接解释用户的问题，使用自然中文，不机械报登记条数。",'
     '"citations":[{"result_id":"s1","fact_id":"记录id","fields":["实际字段名"]}]}],'

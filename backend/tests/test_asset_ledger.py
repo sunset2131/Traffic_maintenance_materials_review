@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
@@ -19,8 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import asset_ledger_router as api
 from db.models import ReviewRun, System, WorkbookExtraction
 from db.schema import upgrade_schema
-from services.asset_ledger.registry import TABLES, allowed_tables, db_columns
-from services.asset_ledger.sync import _audit, _headers_match, sync_run
+from services.asset_ledger.registry import HEADER_VARIANTS, REGISTRY_VERSION, TABLES, allowed_tables, db_columns
+from services.asset_ledger.sync import _audit, _headers_match, _is_certificate_example, sync_run
 
 
 class RegistryTests(unittest.TestCase):
@@ -39,6 +40,70 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(_headers_match(["中间件名称 "] + labels[1:], fields))
         self.assertFalse(_headers_match(labels[::-1], fields))
         self.assertFalse(_headers_match(labels + [labels[-1]], fields))
+
+    def test_asset_template_headers_keep_legacy_variants(self):
+        self.assertEqual(REGISTRY_VERSION, 3)
+        for code, expected_count in (("physical_host", 4), ("cloud_host", 4), ("middleware", 2)):
+            variants = HEADER_VARIANTS[code]
+            self.assertEqual(len(variants), expected_count)
+            self.assertTrue(all(_headers_match([label for label, _ in variant], variant) for variant in variants))
+        self.assertIn(("交维情况", "handover_status"), TABLES["physical_host"]["fields"])
+        self.assertIn(("交维情况", "handover_status"), TABLES["cloud_host"]["fields"])
+        self.assertIn(("映射IP", "mapped_ip"), TABLES["physical_host"]["fields"])
+        self.assertIn(("映射IP", "mapped_ip"), TABLES["cloud_host"]["fields"])
+        self.assertIn(("中间件路径", "middleware_path"), TABLES["middleware"]["fields"])
+        template = Path(__file__).resolve().parents[2] / "resources" / "material-templates" / "8.1 系统资产表.xlsx"
+        workbook = load_workbook(template, read_only=True, data_only=True)
+        try:
+            for sheet_name, code in (("物理主机清单", "physical_host"), ("云主机清单", "cloud_host"), ("中间件清单", "middleware")):
+                headers = next(workbook[sheet_name].iter_rows(min_row=1, max_row=1, values_only=True))
+                self.assertTrue(any(_headers_match(headers, variant) for variant in HEADER_VARIANTS[code]), sheet_name)
+        finally:
+            workbook.close()
+
+    def test_certificate_sheet_registry_matches_both_templates(self):
+        item = TABLES["certificate"]
+        self.assertEqual(item["table"], "asset_certificates")
+        self.assertEqual(item["sheet"], "证书清单")
+        self.assertEqual(item["keys"], ("domain_name", "server_name", "certificate_file_path"))
+        self.assertIn(("remaining_days_number", "NUMERIC"), db_columns("certificate"))
+        self.assertIn(("expiry_date_parsed", "TIMESTAMPTZ"), db_columns("certificate"))
+        templates = Path(__file__).resolve().parents[2] / "resources" / "material-templates"
+        for template_path in sorted(templates.glob("*.xlsx")):
+            if not template_path.name.startswith(("5.1", "8.1")):
+                continue
+            workbook = load_workbook(template_path, read_only=True, data_only=True)
+            try:
+                self.assertIn("证书清单", workbook.sheetnames)
+                headers = next(workbook["证书清单"].iter_rows(min_row=1, max_row=1, values_only=True))
+                self.assertTrue(_headers_match(headers, item["fields"]))
+            finally:
+                workbook.close()
+
+    def test_asset_rule_field_severity(self):
+        rules_path = Path(__file__).resolve().parents[1] / "rules.json"
+        rules = json.loads(rules_path.read_text(encoding="utf-8"))
+        for rule in (item for item in rules["check_items"] if item["name"] == "资产配置管理"):
+            self.assertIn("中间件路径", rule["critical_fields"])
+            self.assertIn("中间件路径", rule["required_fields"])
+            self.assertNotIn("中间件路径", rule["optional_fields"])
+            self.assertIn("主机交维情况", rule["optional_fields"])
+            self.assertIn("映射IP", rule["optional_fields"])
+            self.assertNotIn("主机交维情况", rule["critical_fields"])
+            self.assertIn("证书清单", rule["optional_fields"])
+            self.assertIn("证书清单", rule["required_fields"])
+            self.assertNotIn("证书清单", rule["critical_fields"])
+
+    def test_certificate_placeholder_rows_are_not_real_records(self):
+        self.assertTrue(_is_certificate_example(["1", "xx.example.com", "TBD", None, None, None, None, None, None, None, None, None, None, None]))
+        self.assertTrue(_is_certificate_example(["2", "待填写", "待补充", None, None, None, None, None, None, None, None, None, None, None]))
+        self.assertFalse(_is_certificate_example(["3", "api.example.com", "单域名", "nginx", "10.0.0.1", "/etc/ssl/site.pem", "/etc/ssl/site.key", "DigiCert", None, "2027-03-01", None, None, None, None]))
+
+    def test_private_key_file_path_is_not_treated_as_key_material(self):
+        from services.asset_common import secret_key
+        self.assertFalse(secret_key("私钥文件路径"))
+        self.assertFalse(secret_key("private_key_file_path"))
+        self.assertTrue(secret_key("private_key"))
 
     def test_sqlite_unavailable(self):
         engine = create_engine("sqlite://")
@@ -129,7 +194,8 @@ class LedgerPostgreSQLTests(unittest.TestCase):
             run = ReviewRun(system_id=self.system.id, run_no=number, domain_run_no=number, review_type="full", status="failed", result_message="测试", domain=domain, review_domain=domain, system_name="材料原始名", merged_report_json="{}", raw_report_json="{}")
             db.add(run)
             db.flush()
-            table = {"name": "中间件清单", "headers": headers or [label for label, _ in TABLES["middleware"]["fields"]], "rows": [{"row_number": index + 2, "values": values} for index, values in enumerate(rows)]}
+            legacy_headers = [label for label, _ in HEADER_VARIANTS["middleware"][1]]
+            table = {"name": "中间件清单", "headers": headers or legacy_headers, "rows": [{"row_number": index + 2, "values": values} for index, values in enumerate(rows)]}
             snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status=status, source_run_id=run.id, source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps([table]), comparison_json=json.dumps([table]))
             db.add(snapshot)
             db.commit()
@@ -342,6 +408,130 @@ class LedgerPostgreSQLTests(unittest.TestCase):
         self.assertEqual(rows[0]["start_command"], "systemctl start nginx")
         self.sync(self.make_run([], 2))
         self.assertEqual(self.client.get(self.path).json()["total"], 0)
+
+    def test_certificate_snapshot_syncs_to_searchable_fixed_table(self):
+        headers = [label for label, _ in TABLES["certificate"]["fields"]]
+        example = ["【示例】1", "xx.example.com", "单域名", "nginx", "192.0.2.13", "/example/cert.pem", "/example/private.key", "DigiCert", "2026-03-01", "2027-03-01", 115, "手工申请", "示例负责人", None]
+        placeholder = ["2", "TBD", "待填写", "xxx", None, None, None, None, None, None, None, None, None, None]
+        actual = ["3", "api.example.com", "单域名", "nginx", "10.0.0.5", "/etc/ssl/api.pem", "/etc/ssl/api.key", "DigiCert", "2026-03-01", "2027-03-01", 115, "手工申请", "张三", None]
+        with self.Session() as db:
+            run = ReviewRun(system_id=self.system.id, run_no=1, domain_run_no=1, review_type="full", status="failed", result_message="测试", domain="B", review_domain="B", system_name="材料原始名", merged_report_json="{}", raw_report_json="{}")
+            db.add(run)
+            db.flush()
+            sheet = {"name": "证书清单", "headers": headers, "rows": [
+                {"row_number": 2, "values": example},
+                {"row_number": 3, "values": placeholder},
+                {"row_number": 4, "values": actual},
+            ]}
+            snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status="ready", source_run_id=run.id, source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps([sheet]), comparison_json=json.dumps([sheet]))
+            db.add(snapshot)
+            db.commit()
+            run_id = run.id
+        result = self.sync(run_id)
+        certificate_result = next(item for item in result["tables"] if item["table_code"] == "certificate")
+        self.assertEqual(certificate_result["status"], "ready")
+        self.assertEqual(certificate_result["row_count"], 1)
+        path = f"/api/asset-ledger/systems/{self.system.id}/domains/B/tables/certificate/records"
+        response = self.client.get(path, params={"keyword": "api.example.com"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["total"], 1)
+        record = response.json()["items"][0]
+        self.assertEqual(record["domain_name"], "api.example.com")
+        self.assertEqual(record["private_key_file_path"], "/etc/ssl/api.key")
+        catalog = self.client.get("/api/asset-ledger/table-catalog", params={"domain": "B"}).json()
+        table = next(item for item in catalog["tables"] if item["table_code"] == "certificate")
+        self.assertTrue(next(field for field in table["fields"] if field["field_code"] == "private_key_file_path")["sensitive"] is False)
+
+    def test_new_host_and_middleware_fields_sync_to_ledger(self):
+        def sheet(code, row_values):
+            fields = TABLES[code]["fields"]
+            return {"name": TABLES[code]["sheet"], "headers": [label for label, _ in fields],
+                    "rows": [{"row_number": 2, "values": [row_values.get(column) for _, column in fields]}]}
+
+        with self.Session() as db:
+            run = ReviewRun(system_id=self.system.id, run_no=1, domain_run_no=1, review_type="full", status="failed", result_message="测试", domain="B", review_domain="B", system_name="材料原始名", merged_report_json="{}", raw_report_json="{}")
+            db.add(run)
+            db.flush()
+            sheets = [
+                sheet("physical_host", {"host_name": "physical-1", "business_ipv4": "10.10.0.1", "mapped_ip": "203.0.113.1", "handover_status": "已交维"}),
+                sheet("cloud_host", {"host_name": "cloud-1", "business_ipv4": "10.10.0.2", "mapped_ip": "203.0.113.2", "handover_status": "待交维"}),
+                sheet("middleware", {"middleware_name": "Nginx", "server_name": "10.10.0.1", "listen_port": "80", "middleware_path": "/opt/nginx"}),
+            ]
+            snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status="ready", source_run_id=run.id,
+                source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps(sheets), comparison_json=json.dumps(sheets))
+            db.add(snapshot)
+            db.commit()
+            run_id = run.id
+
+        self.sync(run_id)
+        physical = self.client.get(f"/api/asset-ledger/systems/{self.system.id}/domains/B/tables/physical_host/records").json()["items"][0]
+        cloud = self.client.get(f"/api/asset-ledger/systems/{self.system.id}/domains/B/tables/cloud_host/records").json()["items"][0]
+        middleware = self.client.get(self.path).json()["items"][0]
+        self.assertEqual(physical["handover_status"], "已交维")
+        self.assertEqual(physical["mapped_ip"], "203.0.113.1")
+        self.assertEqual(cloud["handover_status"], "待交维")
+        self.assertEqual(cloud["mapped_ip"], "203.0.113.2")
+        self.assertEqual(middleware["middleware_path"], "/opt/nginx")
+        catalog = self.client.get("/api/asset-ledger/table-catalog", params={"domain": "B"}).json()
+        self.assertEqual(catalog["registry_version"], 3)
+        fields = {table["table_code"]: {field["field_code"] for field in table["fields"]} for table in catalog["tables"]}
+        self.assertIn("handover_status", fields["physical_host"])
+        self.assertIn("mapped_ip", fields["physical_host"])
+        self.assertIn("handover_status", fields["cloud_host"])
+        self.assertIn("mapped_ip", fields["cloud_host"])
+        self.assertIn("middleware_path", fields["middleware"])
+
+    def test_old_template_middleware_sheet_still_syncs_with_empty_path(self):
+        run_id = self.make_run([["Nginx", "1.2", None, "80", None, "systemctl start nginx", None, "/var/log/nginx", "host01"]])
+        result = self.sync(run_id)
+        state = next(item for item in result["tables"] if item["table_code"] == "middleware")
+        self.assertEqual(state["status"], "ready")
+        row = self.client.get(self.path).json()["items"][0]
+        self.assertIsNone(row["middleware_path"])
+        self.assertEqual(row["log_path"], "/var/log/nginx")
+
+    def test_asset_columns_and_catalog_migration(self):
+        with self.engine.begin() as connection:
+            connection.execute(text("DELETE FROM asset.asset_field_catalog WHERE (table_code,field_code) IN (('physical_host','handover_status'),('physical_host','mapped_ip'),('cloud_host','handover_status'),('cloud_host','mapped_ip'),('middleware','middleware_path'))"))
+            connection.execute(text("ALTER TABLE asset.asset_physical_hosts DROP COLUMN handover_status"))
+            connection.execute(text("ALTER TABLE asset.asset_physical_hosts DROP COLUMN mapped_ip"))
+            connection.execute(text("ALTER TABLE asset.asset_cloud_hosts DROP COLUMN handover_status"))
+            connection.execute(text("ALTER TABLE asset.asset_cloud_hosts DROP COLUMN mapped_ip"))
+            connection.execute(text("ALTER TABLE asset.asset_middlewares DROP COLUMN middleware_path"))
+            connection.execute(text("UPDATE alembic_version SET version_num='20261026_01'"))
+        upgrade_schema(self.engine)
+        with self.engine.connect() as connection:
+            columns = set(connection.execute(text("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='asset' AND table_name IN ('asset_physical_hosts','asset_cloud_hosts','asset_middlewares')")).all())
+            catalog = set(connection.execute(text("SELECT table_code,field_code,field_label FROM asset.asset_field_catalog WHERE (table_code,field_code) IN (('physical_host','handover_status'),('physical_host','mapped_ip'),('cloud_host','handover_status'),('cloud_host','mapped_ip'),('middleware','middleware_path'))")).all())
+        self.assertIn(("asset_physical_hosts", "handover_status"), columns)
+        self.assertIn(("asset_physical_hosts", "mapped_ip"), columns)
+        self.assertIn(("asset_cloud_hosts", "handover_status"), columns)
+        self.assertIn(("asset_cloud_hosts", "mapped_ip"), columns)
+        self.assertIn(("asset_middlewares", "middleware_path"), columns)
+        self.assertEqual(catalog, {("physical_host", "handover_status", "交维情况"), ("physical_host", "mapped_ip", "映射IP"), ("cloud_host", "handover_status", "交维情况"), ("cloud_host", "mapped_ip", "映射IP"), ("middleware", "middleware_path", "中间件路径")})
+
+    def test_legacy_host_headers_import_without_handover_status(self):
+        sheets = []
+        for code, name, ip in (("physical_host", "旧物理机", "10.20.0.1"), ("cloud_host", "旧云主机", "10.20.0.2")):
+            fields = next(variant for variant in HEADER_VARIANTS[code] if all(column not in {"handover_status", "mapped_ip"} for _, column in variant))
+            data = {"host_name": name, "business_ipv4": ip}
+            sheets.append({"name": TABLES[code]["sheet"], "headers": [label for label, _ in fields],
+                           "rows": [{"row_number": 2, "values": [data.get(column) for _, column in fields]}]})
+        with self.Session() as db:
+            run = ReviewRun(system_id=self.system.id, run_no=1, domain_run_no=1, review_type="full", status="failed", result_message="测试", domain="B", review_domain="B", system_name="材料原始名", merged_report_json="{}", raw_report_json="{}")
+            db.add(run)
+            db.flush()
+            snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status="ready", source_run_id=run.id,
+                source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps(sheets), comparison_json=json.dumps(sheets))
+            db.add(snapshot)
+            db.commit()
+            run_id = run.id
+
+        self.sync(run_id)
+        for code in ("physical_host", "cloud_host"):
+            response = self.client.get(f"/api/asset-ledger/systems/{self.system.id}/domains/B/tables/{code}/records")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["items"][0]["handover_status"], None)
 
     def test_invalid_snapshots_never_clear(self):
         self.insert()

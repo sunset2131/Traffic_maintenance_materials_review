@@ -255,7 +255,7 @@ def _sync_rows(db, system, run, table_code, snapshot, sheet_name, headers, rows,
     for row in rows:
         row_number = int(row.get("row_number") or 0)
         values = list(row.get("values") or [])
-        if _is_example(values):
+        if _is_example(values) or (table_code == "certificate" and _is_certificate_example(values)):
             continue
         business = {column: None for _, column in item["fields"]}
         if any(value is not None and str(value).strip() for value in values[len(fields):]):
@@ -345,6 +345,12 @@ def _key(item, values, run, row_number, row_hash):
 
 def _is_example(values):
     return any(isinstance(value, str) and ("【示例】" in value or "模板示例" in value) for value in values)
+
+
+def _is_certificate_example(values):
+    placeholders = re.compile(r"(?i)^(?:x{1,}|tbd|待填写|待补充|示例|example|n/?a)(?:[._-].*)?$")
+    meaningful = values[1:13]
+    return not any(value is not None and str(value).strip() and not placeholders.fullmatch(str(value).strip()) for value in meaningful)
 
 
 def _credential_header(value):

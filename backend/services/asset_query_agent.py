@@ -24,7 +24,7 @@ INSTRUCTION = (
     "工具定义：" + encode(CATALOG) + "。"
     "参数：id、tool必填。target=context/all/previous，默认context；related的target另为具体关联类别。"
     "context是上次对象，all是全部允许系统，previous是上次结果集合。显式scope是硬范围，不能越界。"
-    "search可用kind(host/middleware/database/disk/interface/container/asset/owner/user/system)、name(登记名称子串)、person(负责人姓名精确)、ip、system_name(实际系统名精确)、review_domain(B/M/S/S-OS)。"
+    "search可用kind(host/middleware/database/disk/interface/container/certificate/asset/owner/user/system)；证书清单可按kind=certificate查域名、证书类型、部署组件、服务器、颁发机构和有效期；name可按登记名称子串查找。person(负责人姓名精确)、ip、system_name(实际系统名精确)、review_domain(B/M/S/S-OS)也可用。"
     'filters=[{"field_id":"字段目录编号","op":"eq/contains/empty/gte/lte","value":"值"}]；同一语义的多个字段用field_ids数组，数组内OR，不同filters项AND；兼容field原名。根据field_catalog的名称/工作表/样例理解字段语义，不要求用户说原字段名。数值比较仅纯数字，不猜单位；目录缺失先fields。'
     "group用input和group_by=system/program/domain/kind/原字段名；progress可用input、system_name，status=all/failed/passed。source用input、fact_id。"
     "陈志远是什么系统的负责人：search target=all person=陈志远，不将什么系统作为system_name，不强制kind以遗漏其他表中的负责人。"
