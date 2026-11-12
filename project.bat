@@ -16,6 +16,16 @@ if exist "%PROJECT_ROOT%localinstall\runtime\python\python.exe" (
 if /I "%~1"=="__run_backend" goto run_backend
 if /I "%~1"=="__run_frontend" goto run_frontend
 
+set "SERVICE_WINDOW_STYLE=Hidden"
+if /I "%~1"=="--help" goto usage
+if /I "%~1"=="--foreground" (
+    set "SERVICE_WINDOW_STYLE=Normal"
+) else if not "%~1"=="" (
+    echo [ERROR] Unknown argument: %~1
+    goto usage_error
+)
+if not "%~2"=="" goto usage_error
+
 call :load_config
 call :init_runtime
 if errorlevel 1 (
@@ -34,6 +44,9 @@ echo   1. Start project
 echo   2. Stop project
 echo   3. Restart project
 echo   4. Exit
+echo.
+echo   Service windows: %SERVICE_WINDOW_STYLE%
+echo   Use project.bat --foreground to show service windows.
 echo.
 choice /C 1234 /N /M "Select [1-4]: "
 
@@ -156,7 +169,7 @@ if "!BACKEND_RUNNING!"=="0" (
     echo [Logs] Backend and worker logs use LOG_DIR, default outputs\logs.
     call :launch_service "__run_backend" "%BACKEND_MARKER%" "%BACKEND_PID_FILE%" "%PROJECT_ROOT%backend"
     if errorlevel 1 (
-        echo [ERROR] Failed to create the backend process window.
+        echo [ERROR] Failed to start the backend process.
         set "START_FAILED=1"
     ) else (
         echo [Backend] Start command launched on port %BACKEND_PORT%.
@@ -175,7 +188,7 @@ if "!START_FAILED!"=="0" (
 if "!FRONTEND_RUNNING!"=="0" if "!START_FAILED!"=="0" (
     call :launch_service "__run_frontend" "%FRONTEND_MARKER%" "%FRONTEND_PID_FILE%" "%PROJECT_ROOT%backend"
     if errorlevel 1 (
-        echo [ERROR] Failed to create the frontend process window.
+        echo [ERROR] Failed to start the frontend process.
         set "START_FAILED=1"
     ) else (
         echo [Frontend] Start command launched on port %FRONTEND_PORT%.
@@ -211,7 +224,7 @@ set "LAUNCH_MARKER=%~2"
 set "PID_FILE=%~3"
 set "SERVICE_DIR=%~4"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-    "$arguments = '/d /c ""{0}"" {1} ""{2}""' -f $env:LAUNCHER_PATH, $env:LAUNCH_MODE, $env:LAUNCH_MARKER; $process = Start-Process -FilePath $env:ComSpec -ArgumentList $arguments -WorkingDirectory $env:SERVICE_DIR -PassThru; [IO.File]::WriteAllText($env:PID_FILE, [string]$process.Id, [Text.Encoding]::ASCII)" >nul 2>nul
+    "$arguments = '/d /c ""{0}" {1} "{2}""' -f $env:LAUNCHER_PATH, $env:LAUNCH_MODE, $env:LAUNCH_MARKER; $process = Start-Process -FilePath $env:ComSpec -ArgumentList $arguments -WorkingDirectory $env:SERVICE_DIR -WindowStyle $env:SERVICE_WINDOW_STYLE -PassThru; [IO.File]::WriteAllText($env:PID_FILE, [string]$process.Id, [Text.Encoding]::ASCII)" >nul 2>nul
 if errorlevel 1 exit /b 1
 exit /b 0
 
@@ -318,3 +331,17 @@ exit /b %errorlevel%
 :end
 endlocal
 exit /b 0
+
+:usage
+echo Usage: project.bat [--foreground]
+echo.
+echo Default: show the manager menu; run backend and frontend in hidden windows.
+echo --foreground: show backend and frontend console windows for diagnostics.
+echo Restart running services to apply a different window mode.
+endlocal
+exit /b 0
+
+:usage_error
+echo Usage: project.bat [--foreground]
+endlocal
+exit /b 1

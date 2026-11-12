@@ -100,6 +100,8 @@ npm run dev
 
 Windows 服务器使用根目录 `project.bat`。选择启动或重启时，它先执行前端生产构建，再通过便携 Python 启动 `backend/frontend_server.py`。静态服务只提供 `frontend/dist` 并代理 `/api`；HTML 不缓存，构建资源按文件名缓存。
 
+默认保留管理菜单，前后端服务在后台运行，不额外弹出服务窗口。排查问题时可运行 `project.bat --foreground`，显示前后端控制台；已有服务需要在菜单中选择“重启”才会切换窗口模式。后台运行时可在 `outputs/logs`（或配置的 `LOG_DIR`）查看后端日志，通过菜单停止服务。
+
 生产配置示例：
 
 ```dotenv

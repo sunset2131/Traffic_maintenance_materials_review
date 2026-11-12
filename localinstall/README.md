@@ -32,6 +32,8 @@ localinstall\export-dependencies.bat
 4. 将原项目的 `.env`、`data` 和 `uploads` 一并迁移（尤其是 `data` 中的 SQLite 数据库及上传材料）。不要在运行中的服务状态下复制数据库；先用 `project.bat` 停止服务，再复制。
 5. 确认服务器上的 `.env` 配置（AI 服务地址、端口等）后，双击根目录 `project.bat` 启动和管理前后端。
 
+启动器默认保留管理菜单，前后端隐藏运行。需要查看服务控制台时，执行 `project.bat --foreground`，再通过菜单启动或重启；窗口模式只对本次新启动的服务生效。停止服务仍使用管理菜单。
+
 `project.bat` 会在前端启动前重新构建 `frontend/dist`，使用便携 Python 提供压缩后的静态资源并代理 `/api`，不再运行 Vite 开发服务器。服务器内网访问时，设置 `FRONTEND_HOST=0.0.0.0`，放通 `FRONTEND_PORT`（例如 `9089`）；`VITE_API_PROXY_TARGET` 指向服务器本机后端。更新服务器时还需一并复制 `backend/frontend_server.py` 和根目录 `project.bat`，停止旧实例后重新启动，并在浏览器强制刷新页面。
 
 安装脚本无论成功还是失败都会停留在窗口中，并在 `localinstall/install-offline.log` 写入最终结果。
