@@ -89,6 +89,7 @@ class OfficeConversionSession:
 
     def _run_worker(self, source: Path, target: Path, identity: Path, kind: str) -> tuple[str | None, str]:
         started = time.monotonic()
+        outcome = "failed"
         logger.info("office_conversion_started task_id=%s kind=%s file=%s timeout=%s", os.environ.get("REVIEW_TASK_ID"), kind, source.name, OFFICE_AUTOMATION_TIMEOUT)
         worker = Path(__file__).with_name("office_worker.py")
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -104,17 +105,22 @@ class OfficeConversionSession:
             if result.returncode != 0 or not target.is_file():
                 detail = (result.stderr or result.stdout).decode("utf-8", "replace").strip()[:600]
                 return None, f"{kind} 转换失败（返回码 {result.returncode}）：{detail or '无详细信息'}"
+            outcome = "succeeded"
             return str(target), ""
         except subprocess.TimeoutExpired:
+            outcome = "timeout"
             return None, f"{kind} 转换超过 {OFFICE_AUTOMATION_TIMEOUT} 秒"
         except Exception as exc:
             return None, f"{kind} 转换进程不可用：{type(exc).__name__}"
         finally:
-            logger.info("office_conversion_finished task_id=%s kind=%s file=%s elapsed_ms=%s", os.environ.get("REVIEW_TASK_ID"), kind, source.name, round((time.monotonic() - started) * 1000))
+            cleanup = "failed"
             try:
-                terminate_owned_application(identity, kind)
+                cleanup = terminate_owned_application(identity, kind)
+                if cleanup == "identity_mismatch":
+                    logger.warning("Office 实例身份已变化，跳过该 PID 的清理: kind=%s", kind)
             except Exception:
                 logger.warning("未能核验或清理本次 Office 实例，不会结束其他 Office 进程。", exc_info=True)
+            logger.info("office_conversion_finished task_id=%s kind=%s file=%s outcome=%s cleanup=%s elapsed_ms=%s", os.environ.get("REVIEW_TASK_ID"), kind, source.name, outcome, cleanup, round((time.monotonic() - started) * 1000))
 
 
 @contextmanager

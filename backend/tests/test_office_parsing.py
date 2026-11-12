@@ -7,7 +7,7 @@ import unittest
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -86,17 +86,13 @@ class OfficeParsingTests(unittest.TestCase):
         self.assertEqual(worker.call_args.args[0], source)
 
     def test_worker_error_keeps_open_stage_word_message_and_com_codes(self):
-        app = MagicMock()
-        app.Documents.Count = 0
+        app = self.fake_application("word")
         error = RuntimeError("generic exception")
         error.hresult = -2147352567
         error.excepinfo = (0, "Microsoft Word", "文件格式与文件扩展名不匹配。", "help", 25776, -2146821992)
         app.Documents.Open.side_effect = error
-        fake_modules = {"win32com": MagicMock(), "win32com.client": MagicMock(), "win32process": MagicMock()}
-        fake_modules["win32com"].client = fake_modules["win32com.client"]
-        fake_modules["win32com.client"].DispatchEx.return_value = app
-        with patch.dict(sys.modules, fake_modules), patch.object(office_worker, "_register_application"), self.assertRaises(RuntimeError) as raised:
-            office_worker._convert("word", "source", "target", Path("identity"))
+        with self.assertRaises(RuntimeError) as raised:
+            office_worker._convert_document(app, "word", "source", "target", self.root / "bootstrap.docx")
         message = str(raised.exception)
         self.assertIn("open_source", message)
         self.assertIn("0x80020009", message)
@@ -106,19 +102,14 @@ class OfficeParsingTests(unittest.TestCase):
 
     def test_worker_sets_security_before_open_and_closes_its_instance(self):
         for kind in ("word", "excel"):
-            app = MagicMock()
+            app = self.fake_application(kind)
             document = MagicMock()
-            app.Documents.Count = 0
             app.Documents.Open.return_value = document
             app.Workbooks.Open.return_value = document
-            fake_modules = {"win32com": MagicMock(), "win32com.client": MagicMock(), "win32process": MagicMock()}
-            fake_modules["win32com"].client = fake_modules["win32com.client"]
-            fake_modules["win32com.client"].DispatchEx.return_value = app
-            with self.subTest(kind=kind), patch.dict(sys.modules, fake_modules), patch.object(office_worker, "_register_application") as register:
-                office_worker._convert(kind, "source", "target", Path("identity"))
+            with self.subTest(kind=kind):
+                office_worker._convert_document(app, kind, "source", "target", self.root / ("bootstrap.docx" if kind == "word" else "bootstrap.xlsx"))
             self.assertEqual(app.AutomationSecurity, 3)
             self.assertFalse(app.Visible)
-            register.assert_called_once()
             document.Close.assert_called_once_with(False)
             app.Quit.assert_called_once()
             opened = app.Documents.Open if kind == "word" else app.Workbooks.Open
@@ -129,16 +120,151 @@ class OfficeParsingTests(unittest.TestCase):
                 self.assertEqual(opened.call_args.kwargs["UpdateLinks"], 0)
                 self.assertFalse(app.EnableEvents)
 
-    def test_worker_refuses_to_open_sources_in_existing_word_instance(self):
+    def test_worker_refuses_source_when_bootstrap_does_not_match(self):
+        for kind in ("word", "excel"):
+            app = self.fake_application(kind)
+            documents = app.Documents if kind == "word" else app.Workbooks
+            documents.Item.return_value.FullName = str(self.root / "unexpected-document")
+            with self.subTest(kind=kind), self.assertRaisesRegex(RuntimeError, "verify_bootstrap"):
+                office_worker._convert_document(app, kind, "source", "target", self.root / "bootstrap")
+            documents.Open.assert_not_called()
+            documents.Item.return_value.Close.assert_not_called()
+            app.Quit.assert_called_once()
+
+    def test_bootstrap_accepts_another_path_to_the_same_file(self):
+        bootstrap = self.root / "bootstrap.docx"
+        bootstrap.write_bytes(b"bootstrap")
+        alias = self.root / "bootstrap-alias.docx"
+        alias.hardlink_to(bootstrap)
+        app = self.fake_application("word")
+        app.Documents.Item.return_value.FullName = str(alias)
+        office_worker._convert_document(app, "word", "source", "target", bootstrap)
+        app.Documents.Open.assert_called_once()
+
+    def fake_application(self, kind):
         app = MagicMock()
-        app.Documents.Count = 1
-        fake_modules = {"win32com": MagicMock(), "win32com.client": MagicMock(), "win32process": MagicMock()}
-        fake_modules["win32com"].client = fake_modules["win32com.client"]
-        fake_modules["win32com.client"].DispatchEx.return_value = app
-        with patch.dict(sys.modules, fake_modules), self.assertRaises(RuntimeError):
-            office_worker._convert("word", "source", "target", Path("identity"))
-        app.Documents.Open.assert_not_called()
-        app.Quit.assert_not_called()
+        type(app).Hwnd = PropertyMock(side_effect=AttributeError("Application.Hwnd is not available"))
+        documents = app.Documents if kind == "word" else app.Workbooks
+        documents.Count = 1
+        documents.Item.return_value.FullName = str(self.root / ("bootstrap.docx" if kind == "word" else "bootstrap.xlsx"))
+        return app
+
+    @contextmanager
+    def fake_owned_process(self):
+        process = MagicMock()
+        thread = MagicMock()
+        job = MagicMock()
+        modules = {name: MagicMock() for name in ("win32con", "win32event", "win32job", "win32process")}
+        modules["win32con"].CREATE_SUSPENDED = 4
+        modules["win32con"].CREATE_NO_WINDOW = 0x08000000
+        modules["win32event"].WAIT_OBJECT_0 = 0
+        modules["win32event"].WaitForSingleObject.return_value = 0
+        modules["win32job"].CreateJobObject.return_value = job
+        modules["win32job"].QueryInformationJobObject.return_value = {"BasicLimitInformation": {"LimitFlags": 0}}
+        modules["win32process"].CreateProcess.return_value = (process, thread, 42, 43)
+        with patch.dict(sys.modules, modules), patch.object(office_worker, "_office_executable", return_value=r"C:\Office\WINWORD.EXE"), patch.object(office_worker, "_create_bootstrap", return_value=self.root / "bootstrap.docx"), patch.object(office_worker, "_record_application") as record:
+            yield modules, process, thread, job, record
+
+    def test_office_process_is_registered_and_in_job_before_it_can_start(self):
+        order = []
+        with self.fake_owned_process() as (modules, process, thread, job, record):
+            modules["win32job"].AssignProcessToJobObject.side_effect = lambda *_args: order.append("assign")
+            record.side_effect = lambda *_args: order.append("record")
+            modules["win32process"].ResumeThread.side_effect = lambda *_args: order.append("resume")
+            with office_worker._owned_application("word", self.root / "application.json") as owned:
+                self.assertEqual(order, ["assign", "record", "resume"])
+                self.assertEqual(owned[0], 42)
+            created = modules["win32process"].CreateProcess.call_args.args
+            self.assertTrue(created[5] & 4)
+            self.assertFalse(created[4])
+            self.assertIn("/x", created[1])
+            modules["win32job"].TerminateJobObject.assert_called_once_with(job, 1)
+            process.Close.assert_called_once()
+            thread.Close.assert_called_once()
+            job.Close.assert_called_once()
+
+    def test_job_assignment_failure_terminates_only_suspended_owned_process(self):
+        with self.fake_owned_process() as (modules, process, thread, job, record):
+            modules["win32job"].AssignProcessToJobObject.side_effect = OSError("job rejected")
+            modules["win32event"].WaitForSingleObject.side_effect = [258, 0]
+            with self.assertRaisesRegex(OSError, "job rejected"):
+                with office_worker._owned_application("word", self.root / "application.json"):
+                    self.fail("unsafe Office startup")
+            modules["win32process"].ResumeThread.assert_not_called()
+            record.assert_not_called()
+            modules["win32process"].TerminateProcess.assert_called_once_with(process, 1)
+            job.Close.assert_called_once()
+            process.Close.assert_called_once()
+            thread.Close.assert_called_once()
+
+    def test_identity_recording_failure_never_resumes_office(self):
+        with self.fake_owned_process() as (modules, process, thread, job, record):
+            record.side_effect = OSError("identity write failed")
+            with self.assertRaisesRegex(OSError, "identity write failed"):
+                with office_worker._owned_application("word", self.root / "application.json"):
+                    self.fail("Office started before identity was recorded")
+            modules["win32process"].ResumeThread.assert_not_called()
+            modules["win32job"].TerminateJobObject.assert_called_once_with(job, 1)
+            job.Close.assert_called_once()
+            process.Close.assert_called_once()
+            thread.Close.assert_called_once()
+
+    def test_attribute_error_during_attach_still_cleans_owned_process(self):
+        for kind in ("word", "excel"):
+            with self.subTest(kind=kind), self.fake_owned_process() as (modules, _process, _thread, job, _record):
+                with patch.object(office_worker, "_attach_application", side_effect=AttributeError("missing Window.Hwnd")), self.assertRaisesRegex(office_worker.OfficeConversionError, "attach_owned_application.*missing Window.Hwnd"):
+                    office_worker._convert(kind, "source", "target", self.root / "application.json")
+                modules["win32job"].TerminateJobObject.assert_called_once_with(job, 1)
+                job.Close.assert_called_once()
+
+    def test_process_creation_failure_closes_job_without_com_activation(self):
+        with self.fake_owned_process() as (modules, _process, _thread, job, record):
+            modules["win32process"].CreateProcess.side_effect = OSError("start failed")
+            with self.assertRaisesRegex(OSError, "start failed"):
+                with office_worker._owned_application("word", self.root / "application.json"):
+                    self.fail("unexpected startup")
+            record.assert_not_called()
+            modules["win32process"].ResumeThread.assert_not_called()
+            job.Close.assert_called_once()
+
+    def test_attach_uses_window_object_in_owned_pid_and_never_dispatches_new_application(self):
+        modules = {name: MagicMock() for name in ("pythoncom", "pywintypes", "win32com", "win32com.client", "win32con", "win32event", "win32gui", "win32process")}
+        modules["win32com"].client = modules["win32com.client"]
+        modules["pywintypes"].error = OSError
+        modules["win32event"].WAIT_OBJECT_0 = 0
+        modules["win32event"].WaitForSingleObject.return_value = 258
+        modules["win32process"].GetWindowThreadProcessId.return_value = (1, 42)
+        modules["win32gui"].SendMessageTimeout.return_value = (1, 500)
+        window = modules["win32com.client"].Dispatch.return_value
+        window.Hwnd = 123
+        window.Application = self.fake_application("word")
+        with patch.dict(sys.modules, modules), patch.object(office_worker, "_application_windows", return_value=[123]):
+            app = office_worker._attach_application(42, MagicMock(), "word")
+        self.assertIs(app, window.Application)
+        modules["win32com.client"].DispatchEx.assert_not_called()
+        modules["win32process"].GetWindowThreadProcessId.assert_any_call(123)
+
+    def test_attach_refuses_a_native_object_from_another_process(self):
+        modules = {name: MagicMock() for name in ("pythoncom", "pywintypes", "win32com", "win32com.client", "win32con", "win32event", "win32gui", "win32process")}
+        modules["win32com"].client = modules["win32com.client"]
+        modules["pywintypes"].error = OSError
+        modules["win32event"].WAIT_OBJECT_0 = 0
+        modules["win32event"].WaitForSingleObject.return_value = 258
+        modules["win32process"].GetWindowThreadProcessId.side_effect = [(1, 42), (1, 99)]
+        modules["win32gui"].SendMessageTimeout.return_value = (1, 500)
+        window = modules["win32com.client"].Dispatch.return_value
+        window.Hwnd = 456
+        with patch.dict(sys.modules, modules), patch.object(office_worker, "_application_windows", return_value=[123]), self.assertRaisesRegex(RuntimeError, "another process"):
+            office_worker._attach_application(42, MagicMock(), "word")
+        modules["win32com.client"].DispatchEx.assert_not_called()
+
+    def test_quit_failure_does_not_prevent_job_cleanup(self):
+        app = self.fake_application("word")
+        app.Quit.side_effect = RuntimeError("Word is not responding")
+        with self.fake_owned_process() as (modules, _process, _thread, job, _record), patch.object(office_worker, "_attach_application", return_value=app):
+            office_worker._convert("word", "source", "target", self.root / "application.json")
+            modules["win32job"].TerminateJobObject.assert_called_once_with(job, 1)
+            job.Close.assert_called_once()
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -286,6 +412,18 @@ class OfficeParsingTests(unittest.TestCase):
         self.assertIsNone(result[0])
         cleanup.assert_called_once_with(self.root / "application.json", "word")
 
+    def test_conversion_log_distinguishes_success_failure_and_timeout(self):
+        target = self.root / "converted.docx"
+        target.write_bytes(b"result")
+        for outcome in ("succeeded", "failed", "timeout"):
+            with self.subTest(outcome=outcome), patch.object(office_converter.subprocess, "run") as run, patch.object(office_converter, "terminate_owned_application", return_value="already_exited"), self.assertLogs(office_converter.logger, "INFO") as logs:
+                if outcome == "timeout":
+                    run.side_effect = subprocess.TimeoutExpired("worker", 60)
+                else:
+                    run.return_value = subprocess.CompletedProcess([], 0 if outcome == "succeeded" else 1, b"", b"")
+                office_converter.OfficeConversionSession()._run_worker(self.root / "source.doc", target, self.root / "application.json", "word")
+            self.assertTrue(any(f"outcome={outcome} cleanup=already_exited" in entry for entry in logs.output))
+
     def test_process_cleanup_refuses_pid_reuse_or_wrong_executable(self):
         identity = self.root / "application.json"
         identity.write_text(json.dumps({"pid": 100, "created": 42, "executable": "winword.exe"}), encoding="utf-8")
@@ -304,7 +442,7 @@ class OfficeParsingTests(unittest.TestCase):
         identity = self.root / "application.json"
         identity.write_text(json.dumps({"pid": 100, "created": 42, "executable": "winword.exe"}), encoding="utf-8")
         kernel = MagicMock()
-        kernel.WaitForSingleObject.return_value = 258
+        kernel.WaitForSingleObject.side_effect = [258, 0]
 
         @contextmanager
         def fake_handle(_process_id):
@@ -327,6 +465,20 @@ class OfficeParsingTests(unittest.TestCase):
         with patch.object(office_worker.sys, "platform", "win32"), patch.object(office_worker, "_process_handle", side_effect=fake_handle), patch.object(office_worker, "_process_identity", side_effect=OSError("exiting")):
             office_worker.terminate_owned_application(identity, "word")
         kernel.TerminateProcess.assert_not_called()
+
+    def test_job_kill_racing_with_pid_cleanup_is_not_reported_as_failure(self):
+        identity = self.root / "application.json"
+        identity.write_text(json.dumps({"pid": 100, "created": 42, "executable": "winword.exe"}), encoding="utf-8")
+        kernel = MagicMock()
+        kernel.WaitForSingleObject.side_effect = [258, 0]
+        kernel.TerminateProcess.return_value = False
+
+        @contextmanager
+        def fake_handle(_process_id):
+            yield kernel, 1
+
+        with patch.object(office_worker.sys, "platform", "win32"), patch.object(office_worker, "_process_handle", side_effect=fake_handle), patch.object(office_worker, "_process_identity", return_value={"created": 42, "executable": "winword.exe"}):
+            self.assertEqual(office_worker.terminate_owned_application(identity, "word"), "already_exited")
 
     def test_office_disabled_and_non_windows_do_not_launch_process(self):
         session = office_converter.OfficeConversionSession()
