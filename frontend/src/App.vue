@@ -9,7 +9,7 @@
     >
       <template #footer>
         <div class="rounded-[var(--radius-card)] bg-[#f8f9fb] p-3">
-          <p class="text-xs font-semibold text-[color:var(--color-ink-soft)]">交维材料 AI 审核</p>
+          <p class="text-xs font-semibold text-[color:var(--color-ink-soft)]">纳管材料预审平台</p>
           <p class="mt-0.5 text-[0.68rem] leading-4 text-[color:var(--color-muted)]">上传 ZIP 并选择审核类别，自动识别系统，生成审核报告并归档轮次。</p>
         </div>
       </template>

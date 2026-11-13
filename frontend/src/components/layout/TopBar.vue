@@ -9,7 +9,7 @@
         <span class="chip h-8.5 w-8.5 border border-blue-500/15 bg-blue-50/80 text-[color:var(--color-primary)] shadow-xs">
           <ShieldCheck :size="18" />
         </span>
-        <span class="text-[15px] font-bold tracking-tight text-slate-800">交维审核台</span>
+        <span class="text-[15px] font-bold tracking-tight text-slate-800">纳管材料预审平台</span>
       </button>
 
       <nav class="ml-4 hidden items-center gap-1 lg:flex" aria-label="主导航">
