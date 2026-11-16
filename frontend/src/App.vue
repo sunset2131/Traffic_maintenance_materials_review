@@ -129,6 +129,15 @@
               />
             </template>
 
+            <!-- 纳管工作量 -->
+            <template v-else-if="activeNav === 'workload'">
+              <div>
+                <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">纳管工作量</h1>
+                <p class="mt-1 text-sm text-[color:var(--color-muted)]">查看 OS 纳管与应用程序纳管的维护工作汇总及预估工作量。</p>
+              </div>
+              <WorkloadView />
+            </template>
+
             <!-- 系统详情 -->
             <template v-else>
               <template v-if="selectedSystem">
@@ -398,7 +407,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
-  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Database,
+  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Database, Calculator,
 } from 'lucide-vue-next'
 import SideNav from './components/layout/SideNav.vue'
 import TopBar from './components/layout/TopBar.vue'
@@ -415,6 +424,7 @@ import ContactsView from './components/views/ContactsView.vue'
 import MilestoneView from './components/views/MilestoneView.vue'
 import TasksView from './components/views/TasksView.vue'
 import AddressBookView from './components/views/AddressBookView.vue'
+import WorkloadView from './components/views/WorkloadView.vue'
 import AssetQaView from './components/assets/AssetQaView.vue'
 import UploadModal from './components/system/UploadModal.vue'
 import UploadChecklistModal from './components/system/UploadChecklistModal.vue'
@@ -537,6 +547,7 @@ const navGroups = computed(() => [
       { key: 'tasks', label: '审核任务', icon: ListChecks, count: activeReviewTasks.value.length },
       { key: 'assets', label: '资产检索', icon: Database },
       { key: 'contacts_book', label: '负责人列表', icon: BookUser },
+      { key: 'workload', label: '纳管工作量', icon: Calculator },
     ],
   },
   {
@@ -554,6 +565,7 @@ const topNavItems = [
   { key: 'tasks', label: '审核任务' },
   { key: 'assets', label: '资产检索' },
   { key: 'contacts_book', label: '负责人列表' },
+  { key: 'workload', label: '纳管工作量' },
 ]
 
 // 顶部导航高亮：详情页回到“系统登记簿”。
