@@ -5,7 +5,9 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from starlette.applications import Starlette
@@ -48,10 +50,45 @@ class FrontendFiles(StaticFiles):
         return response
 
 
+class FrontendEntryParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.scripts = []
+        self.links = []
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        if tag == "script" and attrs.get("src"):
+            self.scripts.append(attrs["src"])
+        if tag == "link" and attrs.get("rel") in {"stylesheet", "modulepreload", "preload"} and attrs.get("href"):
+            self.links.append(attrs["href"])
+
+
+def check_frontend_build(dist_dir=None):
+    dist_dir = (Path(dist_dir) if dist_dir is not None else BASE_DIR / "frontend" / "dist").resolve()
+    index = dist_dir / "index.html"
+    if not index.is_file():
+        raise RuntimeError("Frontend build is missing. Publish frontend/dist or run project.bat --build-frontend.")
+
+    parser = FrontendEntryParser()
+    parser.feed(index.read_text(encoding="utf-8-sig"))
+    local_scripts = [
+        source for source in parser.scripts if not (urlsplit(source).scheme or urlsplit(source).netloc)
+    ]
+    if not local_scripts:
+        raise RuntimeError(f"No local frontend entry script in {index}")
+    for source in [*local_scripts, *parser.links]:
+        url = urlsplit(source)
+        if url.scheme or url.netloc:
+            continue
+        asset = (dist_dir / unquote(url.path).lstrip("/")).resolve()
+        if not asset.is_relative_to(dist_dir) or not asset.is_file():
+            raise RuntimeError(f"Missing or invalid frontend asset {source!r} referenced by {index}")
+    return dist_dir
+
+
 def create_frontend_app(dist_dir=None, api_target=None, transport=None):
-    dist_dir = Path(dist_dir) if dist_dir is not None else BASE_DIR / "frontend" / "dist"
-    if not (dist_dir / "index.html").is_file():
-        raise RuntimeError("Frontend build is missing. Run npm.cmd run build in frontend first.")
+    dist_dir = check_frontend_build(dist_dir)
     api_target = (api_target or os.environ.get("VITE_API_PROXY_TARGET") or f"http://127.0.0.1:{BACKEND_PORT}").rstrip("/")
     target_url = httpx.URL(api_target)
     if target_url.scheme not in {"http", "https"} or not target_url.host:

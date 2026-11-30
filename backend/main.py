@@ -12,7 +12,8 @@ from fastapi import FastAPI, File, UploadFile, HTTPException, Request, Query
 from fastapi.responses import Response
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from config import (
     BACKEND_HOST,
@@ -192,6 +193,23 @@ app.include_router(material_template_router, prefix="/api")
 app.include_router(asset_router.router, prefix="/api")
 app.include_router(asset_ledger_router.router, prefix="/api")
 app.add_middleware(RequestRuntimeMiddleware)
+
+
+@app.get("/api/health", include_in_schema=False)
+def readiness():
+    status = "ok"
+    status_code = 200
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        status = "unavailable"
+        status_code = 503
+    return JSONResponse(
+        {"service": "regulatory-review", "status": status},
+        status_code=status_code,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/")

@@ -98,9 +98,18 @@ npm run dev
 
 ### 生产启动
 
-Windows 服务器使用根目录 `project.bat`。选择启动或重启时，它先执行前端生产构建，再通过便携 Python 启动 `backend/frontend_server.py`。静态服务只提供 `frontend/dist` 并代理 `/api`；HTML 不缓存，构建资源按文件名缓存。
+Windows 服务器使用根目录 `project.bat`。启动和重启直接使用发布包中的 `frontend/dist`，静态服务通过 `backend/frontend_server.py` 提供页面和 `/api` 代理。前端有改动时，在构建机或候选发布目录显式执行 `project.bat --build-frontend`，将整份 `frontend/dist` 随代码发布。
 
-默认保留管理菜单，前后端服务在后台运行，不额外弹出服务窗口。排查问题时可运行 `project.bat --foreground`，显示前后端控制台；已有服务需要在菜单中选择“重启”才会切换窗口模式。后台运行时可在 `outputs/logs`（或配置的 `LOG_DIR`）查看后端日志，通过菜单停止服务。
+重启前校验前端入口及资源、后端导入和 PostgreSQL 迁移版本。随后检测后端 `/api/health`、前端首页、入口脚本以及前端代理的 `/api/health`，全部通过才会报告成功。工具需要随代码发布 `wait-service.ps1`，使用服务器 `.env` 的 `BACKEND_PORT` 和 `FRONTEND_PORT`，两个监听地址应允许本机通过 `127.0.0.1` 访问。
+
+```bat
+project.bat --check
+project.bat --start
+project.bat --restart
+project.bat --stop
+```
+
+计划任务直接调用 `project.bat --restart`，由脚本负责预检和启停。交互菜单继续可用，选项 `5` 显式构建前端。排查问题时可运行 `project.bat --foreground`，使用菜单启动或重启以查看前后端控制台。后端日志位于 `outputs/logs` 或 `LOG_DIR`。
 
 生产配置示例：
 
@@ -114,6 +123,8 @@ BACKEND_RELOAD=false
 内网访问只需放通 `FRONTEND_PORT`，不需要直接开放后端端口。生产保持单 API worker；同一数据库的第二个协调器会拒绝启动。
 
 ### 便携离线包
+
+仅更新启动脚本与静态代理时，可在发布包标注的基线版本上覆盖 `project.bat`、`wait-service.ps1`、`backend/main.py` 和 `backend/frontend_server.py`。先在完整的候选目录运行 `project.bat --check`。部署时保留现有的 `frontend/dist`、`.env`、便携运行时和业务数据，停服覆盖后运行 `project.bat --start`。启动成功后访问首页并检查前端端口的 `/api/health`。
 
 如果项目目录存在 `localinstall\runtime\python\python.exe`，`project.bat` 会优先使用该便携 Python。它是 embeddable runtime，默认不带 pip，因此在服务器上直接执行：
 

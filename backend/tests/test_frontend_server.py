@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frontend_server import create_frontend_app
+from frontend_server import check_frontend_build, create_frontend_app
 
 
 def with_admission(handler):
@@ -65,6 +65,11 @@ class FrontendServerTests(unittest.TestCase):
             self.assertEqual(client.head("/assets/index-abc123.js").content, b"")
             for path in ("/src/main.js", "/@vite/client", "/.env", "/%2e%2e/.env", "/assets/missing.js"):
                 self.assertEqual(client.get(path).status_code, 404, path)
+
+    def test_release_check_rejects_missing_entry_asset(self):
+        (self.dist / "assets" / "index-abc123.js").unlink()
+        with self.assertRaisesRegex(RuntimeError, "Missing or invalid frontend asset"):
+            check_frontend_build(self.dist)
 
     def test_upload_query_headers_and_backend_status_are_preserved(self):
         observed = {}
