@@ -243,6 +243,20 @@ def readiness():
     )
 
 
+@app.get("/api/features", include_in_schema=False)
+def app_features():
+    backend_enabled = bool(ASSET_QA_ENABLED)
+    page_enabled = bool(setting("ASSET_QA_PAGE_ENABLED"))
+    return JSONResponse(
+        {
+            "asset_qa_enabled": backend_enabled,
+            "asset_qa_page_enabled": page_enabled,
+            "asset_qa_visible": backend_enabled and page_enabled,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/")
 def health_check():
     """健康检查"""

@@ -37,6 +37,10 @@ api.interceptors.response.use(response => response, async (error) => {
   return api.request(config)
 })
 
+export function fetchAppFeatures(signal) {
+  return api.get('/features', { signal }).then((response) => response.data)
+}
+
 export function fetchSettings(signal) {
   return api.get('/settings', { signal }).then((response) => response.data)
 }

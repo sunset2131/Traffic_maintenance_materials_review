@@ -78,6 +78,9 @@ desktop.ini
 *.tmp
 *.temp
 
+# 本地增量发布包
+release/
+
 skills-lock.json
 .env.settings-backup
 .settings-*

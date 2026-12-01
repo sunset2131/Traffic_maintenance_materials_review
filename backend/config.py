@@ -142,6 +142,7 @@ AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求�
 AI_TOTAL_TIMEOUT = max(1, _int_from_env("AI_TOTAL_TIMEOUT", AI_TIMEOUT))
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
 ASSET_QA_ENABLED = _bool_from_env("ASSET_QA_ENABLED", False)
+ASSET_QA_PAGE_ENABLED = _bool_from_env("ASSET_QA_PAGE_ENABLED", True)
 ASSET_QA_AI_BASE_URL = os.environ.get("ASSET_QA_AI_BASE_URL", "")
 ASSET_QA_AI_API_KEY = os.environ.get("ASSET_QA_AI_API_KEY", "")
 ASSET_QA_AI_MODEL = os.environ.get("ASSET_QA_AI_MODEL", "")

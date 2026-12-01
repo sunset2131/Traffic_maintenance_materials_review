@@ -124,7 +124,7 @@
             </template>
 
             <!-- 资产检索与有据问答（材料登记，只读） -->
-            <template v-else-if="activeNav === 'assets'">
+            <template v-else-if="activeNav === 'assets' && assetQaVisible">
               <AssetQaView :systems="systems" />
             </template>
 
@@ -154,6 +154,7 @@
               @select-group="selectSettingsGroup"
               @dirty="settingsDirty = $event"
               @pending="settingsPending = $event"
+              @features-change="applyFeaturesChange"
             />
 
             <!-- 系统详情 -->
@@ -455,6 +456,7 @@ import { useSystemReview } from './composables/useSystemReview'
 import { useReviewTasks } from './composables/useReviewTasks'
 import { settingsGroupKey } from './composables/useSettings'
 import {
+  fetchAppFeatures,
   downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
   createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload,
   fetchReviewTask,
@@ -506,6 +508,7 @@ const activeNav = ref(isSettingsPath(window.location.pathname) ? 'settings' : 'o
 const settingsGroup = ref(readSettingsGroup())
 const settingsDirty = ref(false)
 const settingsPending = ref(false)
+const assetQaVisible = ref(false)
 let navigationIndex = window.history.state?.settingsNavigation?.index ?? 0
 let navigationUrl = window.location.href
 let restoringNavigation = false
@@ -573,7 +576,7 @@ const navGroups = computed(() => [
       { key: 'systems', label: '系统登记簿', icon: Boxes, count: systems.value.length },
       { key: 'milestones', label: '交维总进度', icon: Clock3 },
       { key: 'tasks', label: '审核任务', icon: ListChecks, count: activeReviewTasks.value.length },
-      { key: 'assets', label: '资产检索', icon: Database },
+      ...(assetQaVisible.value ? [{ key: 'assets', label: '资产检索', icon: Database }] : []),
       { key: 'contacts_book', label: '负责人列表', icon: BookUser },
       { key: 'workload', label: '纳管工作量', icon: Calculator },
     ],
@@ -586,15 +589,15 @@ const navGroups = computed(() => [
   },
 ])
 
-const topNavItems = [
+const topNavItems = computed(() => [
   { key: 'overview', label: '概览' },
   { key: 'systems', label: '系统登记簿' },
   { key: 'milestones', label: '交维总进度' },
   { key: 'tasks', label: '审核任务' },
-  { key: 'assets', label: '资产检索' },
+  ...(assetQaVisible.value ? [{ key: 'assets', label: '资产检索' }] : []),
   { key: 'contacts_book', label: '负责人列表' },
   { key: 'workload', label: '纳管工作量' },
-]
+])
 
 // 顶部导航高亮：详情页回到“系统登记簿”。
 const topNav = computed(() => (activeNav.value === 'system' ? 'systems' : activeNav.value))
@@ -783,12 +786,33 @@ function handleLocationChange(event) {
   navigationUrl = window.location.href
   if (!inSettings && !nextInSettings && !entry) return
   if (inSettings !== nextInSettings || (inSettings && nextGroup !== settingsGroup.value)) settingsDirty.value = false
-  activeNav.value = nextInSettings ? 'settings' : entry?.nav || 'overview'
+  const targetNav = nextInSettings ? 'settings' : entry?.nav || 'overview'
+  activeNav.value = targetNav === 'assets' && !assetQaVisible.value ? 'overview' : targetNav
   if (nextInSettings) settingsGroup.value = nextGroup
 }
 
+function applyFeaturesChange({ assetQaVisible: visible } = {}) {
+  if (typeof visible === 'boolean') assetQaVisible.value = visible
+}
+
+async function loadAppFeatures() {
+  try {
+    const data = await fetchAppFeatures()
+    if (typeof data?.asset_qa_visible === 'boolean') {
+      assetQaVisible.value = data.asset_qa_visible
+    }
+  } catch {
+    // 保持当前状态，避免偶发网络波动误闪烁导航栏
+  }
+}
+
+watch(assetQaVisible, (visible) => {
+  if (!visible && activeNav.value === 'assets') activeNav.value = 'overview'
+})
+
 function navigateTo(key) {
   if (restoringNavigation) return false
+  if (key === 'assets' && !assetQaVisible.value) return false
   const previous = activeNav.value
   if (previous !== key && (previous === 'settings' || key === 'settings')) {
     if (previous === 'settings' && !allowSettingsNavigation()) return false
@@ -853,7 +877,7 @@ function openFields(item) {
 }
 
 async function refreshAll() {
-  await Promise.all([loadSystems(), refreshTaskLists()])
+  await Promise.all([loadSystems(), refreshTaskLists(), loadAppFeatures()])
   if (systemId.value && activeNav.value === 'system') await loadContactsTab()
   await ensureReviewLoaded()
   await recoverUploadSession()
@@ -1921,7 +1945,7 @@ watch(systemId, (value) => {
 onMounted(async () => {
   if (activeNav.value === 'settings') writeNavigation(navigationUrl, 'settings', true)
   window.addEventListener('popstate', handleLocationChange)
-  await Promise.all([loadSystems({ selectLatest: false }), startReviewTasks()])
+  await Promise.all([loadSystems({ selectLatest: false }), startReviewTasks(), loadAppFeatures()])
   // 首屏数据就绪后再处理上次没走完的上传：注册任务会刷新活动任务列表，
   // 与首刷并行会互相覆盖。
   await recoverUploadSession()

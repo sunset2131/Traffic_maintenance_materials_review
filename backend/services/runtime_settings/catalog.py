@@ -87,6 +87,7 @@ _define("review_ai", (
     ("AI_MAX_RETRIES", "最多请求次数", 3, 1),
 ), advanced=True)
 _define("asset_qa", (
+    ("ASSET_QA_PAGE_ENABLED", "页面显示资产检索与问答功能", True),
     ("ASSET_QA_AI_BASE_URL", "服务地址", ""),
     ("ASSET_QA_AI_MODEL", "模型", ""),
     ("ASSET_QA_AI_API_KEY", "API Key", ""),

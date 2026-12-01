@@ -646,7 +646,7 @@ import SettingsSelect from './SettingsSelect.vue'
 import { SETTINGS_GROUPS, SETTINGS_HISTORY_LIMIT, settingsPending, settingsSection, settingsSourceLabel, useSettings } from '../../composables/useSettings'
 
 const props = defineProps({ groupKey: { type: String, required: true } })
-const emit = defineEmits(['select-group', 'dirty', 'pending'])
+const emit = defineEmits(['select-group', 'dirty', 'pending', 'features-change'])
 const {
   settings, group, drafts, edits, dirty, testableDirty, busy, loadError, saveError, saveNotice, reloadError, reloadStatus,
   testOutcome, testError, history, historyLoading, historyError, setDraft, discard, load, save, reload, test, loadHistory,
@@ -811,6 +811,15 @@ watch(recipientError, async (error) => {
   recipientInput.value?.focus()
 })
 watch(reloadProblem, (error) => focusError(error, reloadAlert))
+watch(settings, (value) => {
+  if (!value) return
+  const assetGroup = value.groups?.find((item) => item.key === 'asset_qa')
+  if (!assetGroup) return
+  const backendEnabled = Boolean(assetGroup.fields.find((f) => f.key === 'ASSET_QA_ENABLED')?.value)
+  const pageField = assetGroup.fields.find((f) => f.key === 'ASSET_QA_PAGE_ENABLED')
+  const pageEnabled = pageField ? Boolean(pageField.value) : true
+  emit('features-change', { assetQaVisible: backendEnabled && pageEnabled })
+})
 onMounted(load)
 
 function isSuccessStatus(status) {
@@ -843,7 +852,9 @@ function groupDotClass(key) {
   }
   if (key === 'asset_qa') {
     const enabled = item.fields.find((f) => f.key === 'ASSET_QA_ENABLED')?.value
-    return enabled ? 'is-on' : 'is-off'
+    const pageField = item.fields.find((f) => f.key === 'ASSET_QA_PAGE_ENABLED')
+    const pageEnabled = pageField ? Boolean(pageField.value) : true
+    return enabled && pageEnabled ? 'is-on' : 'is-off'
   }
   return 'is-on'
 }

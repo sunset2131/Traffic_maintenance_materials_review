@@ -81,6 +81,41 @@ class RuntimeSettingsTests(unittest.TestCase):
         with TestClient(app, client=("203.0.113.15", 5000)) as client:
             self.assertEqual(client.get("/", headers={"x-settings-client": "127.0.0.1"}).json(), {"status": 403})
 
+    def test_asset_qa_page_toggle_is_live_and_exposed_via_features_api(self):
+        field = FIELDS["ASSET_QA_PAGE_ENABLED"]
+        self.assertEqual(field.group, "asset_qa")
+        self.assertEqual(field.apply_action, "live")
+        self.assertTrue(field.default)
+
+        values, _ = resolve_values({}, {"ASSET_QA_PAGE_ENABLED": "true"}, {"ASSET_QA_PAGE_ENABLED": False})
+        self.assertFalse(values["ASSET_QA_PAGE_ENABLED"])
+
+        import main
+
+        live_state = {"ASSET_QA_PAGE_ENABLED": True}
+        configure_settings_provider(lambda: live_state)
+        try:
+            with patch.object(main, "ASSET_QA_ENABLED", True):
+                resp = main.app_features()
+                self.assertEqual(resp.headers.get("cache-control"), "no-store")
+                self.assertEqual(
+                    __import__("json").loads(resp.body),
+                    {"asset_qa_enabled": True, "asset_qa_page_enabled": True, "asset_qa_visible": True},
+                )
+                live_state["ASSET_QA_PAGE_ENABLED"] = False
+                self.assertEqual(
+                    __import__("json").loads(main.app_features().body),
+                    {"asset_qa_enabled": True, "asset_qa_page_enabled": False, "asset_qa_visible": False},
+                )
+            with patch.object(main, "ASSET_QA_ENABLED", False):
+                live_state["ASSET_QA_PAGE_ENABLED"] = True
+                self.assertEqual(
+                    __import__("json").loads(main.app_features().body),
+                    {"asset_qa_enabled": False, "asset_qa_page_enabled": True, "asset_qa_visible": False},
+                )
+        finally:
+            configure_settings_provider(None)
+
 
 @unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
 class SettingsPostgreSQLTests(unittest.TestCase):
