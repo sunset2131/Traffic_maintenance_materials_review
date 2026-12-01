@@ -87,6 +87,21 @@ K8S 清单可选。缺少 K8S 文件时状态为 `absent`，不会生成空记�
 
 评分规则与台账字段等级对应：证书清单仅判断是否有真实记录，空表产生普通项提醒，不要求全部字段完整；物理主机和云主机“交维情况”属于普通项，缺失按普通项计分和提示，不会单独造成关键项否决；中间件“中间件路径”属于关键项，存在实际中间件记录时逐条核验，路径缺失或无法定位可能导致对应资产检查项不通过。主机表“映射IP”作为台账补充字段保存，但不替代业务 IP/VIP 的审核要求。没有实际中间件记录时，不因模板空行要求路径。
 
+### 新版 B/M/S 资产表字段
+
+PostgreSQL 迁移 `20261201_01` 增加以下字段。当前字段目录 `registry_version` 为 `5`。旧版表头继续支持，模板未提供的新列同步后为 `null`。云主机旧版的 `specification` 和 `block_storage` 仍可读取，新模板按拆分后的列同步。
+
+| `table_code` | 新增字段 |
+|---|---|
+| `system_profile` | `architecture` 系统架构、`tier1_cloud_status` 是否一级云、`tier2_cloud_status` 是否二级云、`engineering_frequency_per_month` 工程频率/月、`system_users` 使用人、`support_channel` 保障渠道、`database_version` 数据库版本 |
+| `physical_host` | `os_kernel_version` 操作系统内核版本、`memory_brand_frequency` 内存品牌/频率、`disk_type_brand` 硬盘类型/品牌 |
+| `cloud_host` | 物理主机上述三个字段，以及 `cpu_cores` CPU、`memory_gb` 内存、`internal_disk_gb` 内置盘 |
+| `filesystem_plan`、`user_plan` | `ip_address` IP 地址 |
+
+「系统信息」用于生成系统概述，在信息提取的清单页中不单独展示。需要对接或汇出系统信息时，可按材料域通过第 5.3 节的记录查询接口分别读取 `system_profile`（系统基本资料）和 `system_operations`（运维层级资料）。`engineering_frequency_per_month` 表示材料登记值。
+
+物理主机、云主机、文件系统规划和用户规划按实际登记内容审核。新增列属于补充信息，缺失不增加扣分。B/M/S 的「系统拓扑图」是资产配置管理关键项，需在对应工作表嵌入至少一张本系统的有效图片。模板示例图、外部链接和其他工作表的图片不计入。图片走审核轮次的材料提取接口，不写入资产台账表。
+
 ---
 
 ## 3. 公共字段和工作表状态
@@ -162,6 +177,12 @@ GET /api/asset-ledger/table-catalog?domain=B
 ```
 
 返回 `registry_version`、域、适用清单、`table_code`、物理表名、Sheet、业务键和字段目录。字段条目包含 `field_code`、中文 `label`、`sql_type`、`filterable`、`writable`、`sensitive`。调用方应以该接口作为字段是否存在/可写的依据。
+
+每张表还返回 `sheet_aliases` 和 `validation_rules`。后者固定包含 `workbook_required`、`optional_when_empty`、`required_fields`、`any_of_groups`、`conditional_required`、`domain_constraints`。规则中所有字段名均为 `field_code`。`k8s_service` 支持内嵌「容器资产清单」和独立「容器K8S资产清单」，同轮只有一份来源可以填写实际记录。
+
+同步拒收时，清单实例返回 `instance_status=validation_failed` 和 `error_detail`。详情包含 `summary`、`total_violations`、`truncated` 和最多 50 条 `violations`，每条包含工作表、行号、缺失字段及说明。失败清单保留上一轮有效台账。缺 Sheet 也保留历史，成功导入一张空表会按空集合更新该清单，继承或过期的容器来源受双源保护规则约束。
+
+HTTP 新增或修改会校验写入后的整行，失败返回 HTTP 422，`detail.code=ASSET_RECORD_VALIDATION_FAILED`。细项码包括 `WORKBOOK_REQUIRED_INFO_MISSING`、`BUSINESS_DOMAIN_INVALID`、`BUSINESS_DOMAIN_MISMATCH`、`REQUIRED_FIELD_MISSING`、`CONDITIONAL_REQUIRED_FIELD_MISSING`、`ANY_OF_FIELD_MISSING`。工作簿双源冲突为 `DUPLICATE_K8S_SOURCE`。失效操作仍可处理历史记录，外部直连写入方应读取字段目录并按同一业务规则提交。
 
 ### 5.2 系统域的清单实例和同步状态
 

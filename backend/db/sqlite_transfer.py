@@ -73,7 +73,7 @@ def prepared_source(source_path: Path, backup_path: Path | None = None, *, repai
         try:
             initializer.engine, initializer.DATABASE_PATH = working_engine, working_path
             logger.info("检查和升级 SQLite 工作副本；原始文件保持只读。")
-            initializer.init_db()
+            initializer.upgrade_legacy_sqlite()
             yield working_engine
         finally:
             initializer.engine, initializer.DATABASE_PATH = original_engine, original_path

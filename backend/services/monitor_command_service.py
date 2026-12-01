@@ -67,8 +67,11 @@ class Field:
 
 
 def generate_monitor_commands(extractions: dict) -> dict:
+    from services.asset_ledger import validation
+
     categories = {key: {"key": key, "name": name, "items": []} for key, name in CATEGORIES}
     states = {}
+    container_rows = {}
     for kind, workbook in extractions.get("workbooks", {}).items():
         states[kind] = {key: workbook.get(key) for key in ("status", "source_run_id", "source_file", "error")}
         if kind not in {"assets", "devices", "interfaces", "k8s"}:
@@ -79,7 +82,9 @@ def generate_monitor_commands(extractions: dict) -> dict:
             name = _normalize(sheet.get("name"))
             handler = None
             if kind == "assets":
-                if name in HOST_SHEETS:
+                if validation.is_k8s_sheet_name(name):
+                    handler = _container_row
+                elif name in HOST_SHEETS:
                     handler = _host_row
                 elif name == "中间件清单":
                     handler = _middleware_row
@@ -98,7 +103,10 @@ def generate_monitor_commands(extractions: dict) -> dict:
                 continue
             for row in sheet.get("rows") or []:
                 values = row.get("values") or []
-                if _skip_row(values):
+                if handler is _container_row:
+                    if validation.is_ignorable_k8s_matrix_row(sheet.get("headers", []), values):
+                        continue
+                elif _skip_row(values):
                     continue
                 context = {"workbook": kind, "source_run_id": workbook.get("source_run_id"),
                            "extraction_status": workbook["status"], "sheet": sheet.get("name"),
@@ -106,11 +114,28 @@ def generate_monitor_commands(extractions: dict) -> dict:
                 context["review_domain"] = row.get("source_review_domain") or extractions.get("review_domain")
                 context["source_run_id"] = row.get("source_run_id") or workbook.get("source_run_id")
                 context["extraction_status"] = row.get("source_extraction_status") or workbook["status"]
-                handler(categories, context, sheet, values)
-    return {key: extractions[key] for key in ("system_id", "review_run_id", "run_no", "domain", "review_domain", "system_type", "review_domains", "business_domains", "system_types", "source_runs") if key in extractions} | {
+                if handler is _container_row:
+                    bucket = container_rows.setdefault(context["review_domain"], {})
+                    bucket.setdefault(kind, []).append((context, sheet, values))
+                else:
+                    handler(categories, context, sheet, values)
+    warnings = []
+    for domain, sources in container_rows.items():
+        current = {kind: rows for kind, rows in sources.items() if any(ctx["extraction_status"] == "ready" for ctx, _, _ in rows)}
+        chosen = current or sources
+        if len(chosen) > 1:
+            warnings.append({"code": "DUPLICATE_K8S_SOURCE", "review_domain": domain, "category": "container",
+                             "message": "同一材料域存在两份容器记录，已跳过该域的容器监控命令。"})
+            continue
+        for context, sheet, values in next(iter(chosen.values())):
+            _container_row(categories, context, sheet, values)
+    result = {key: extractions[key] for key in ("system_id", "review_run_id", "run_no", "domain", "review_domain", "system_type", "review_domains", "business_domains", "system_types", "source_runs") if key in extractions} | {
         "generator_version": GENERATOR_VERSION, "workbook_states": states,
         "categories": list(categories.values()),
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 def _host_row(categories, context, sheet, values):

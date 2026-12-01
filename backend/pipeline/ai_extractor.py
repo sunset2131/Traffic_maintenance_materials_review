@@ -207,11 +207,15 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
 
 
 def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = None, material_index=None, directory: str | None = None) -> dict:
+    program_fields = set(check_item.get("program_verified_fields", []))
     required = list(dict.fromkeys([
         *check_item.get("required_fields", []),
         *check_item.get("critical_fields", []),
         *check_item.get("optional_fields", []),
     ]))
+    required = [field for field in required if field not in program_fields]
+    if not required:
+        return {}
     if material_index is None:
         return _extract_fields_once({**check_item, "required_fields": required}, docs, synonyms)
     result = {field: _empty_entry() for field in required}

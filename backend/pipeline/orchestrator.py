@@ -13,8 +13,10 @@ import logging
 import os
 import re
 import tempfile
+import zipfile
 from functools import wraps
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 
 from config import (
     BACKEND_DIR,
@@ -30,12 +32,15 @@ from .rule_prescreener import prescreen
 from .ai_decision import make_decision
 from .report_builder import build_report, analyze_coverage
 from .material_index import MaterialIndex, build_material_index
+from .workbook_review import inferred_domain, review_workbooks
 from utils.time_utils import select_check_item_time
 
 logger = logging.getLogger(__name__)
 from services.review_observability import progress
 from services.domain_catalog import category_fields, rule_family
 from services.review_scope import attach_rule_snapshot, capture_rule_snapshot, validate_full_report
+from services.topology_image import TOPOLOGY_SHEET, topology_images
+from services.workbook_extraction_service import extract_workbooks
 
 
 def _owned_workspace(function):
@@ -112,7 +117,7 @@ def _set_certificate_sheet_presence(fields: dict, docs: list[dict]) -> None:
     record = _certificate_sheet_record(docs)
     fields["证书清单"] = {
         "found": record is not None,
-        "value": "存在实际证书记录" if record else None,
+        "value": "存在实际证书记录" if record else "不适用",
         "source": record[0] if record else None,
         "evidence": record[1] if record else None,
         "confidence": "high" if record else None,
@@ -122,9 +127,29 @@ def _set_certificate_sheet_presence(fields: dict, docs: list[dict]) -> None:
 def _certificate_review_rule(rule: dict) -> dict:
     if "证书清单" not in rule.get("optional_fields", []):
         return rule
-    criteria = [str(entry).replace("11 个工作表", "12 个工作表").replace("11 个固定工作表结构", "12 个固定工作表结构") for entry in rule.get("semantic_criteria", [])]
-    criteria.append("证书清单是普通项，只判断是否至少存在一条真实证书记录；忽略表头、空行、【示例】行和仅含 XX/xxx/TBD/待填写等占位内容的行。不逐字段检查完整性，缺少证书记录只能作为普通项提醒和普通项扣分，不能单独作为关键项否决条件。")
+    criteria = list(rule.get("semantic_criteria", []))
+    criteria.append("证书清单是普通项，空表与示例行不扣分。填写实际记录时，程序检查域名、证书类型、部署组件、服务器是否填写。")
     return {**rule, "semantic_criteria": criteria}
+
+
+def _topology_field(directory: str, domain: str) -> dict:
+    entry = {"found": False, "value": None, "source": None, "evidence": None, "confidence": None}
+    root = Path(directory)
+    expected = ("8.1" if domain == "BM" else "5.1") + "系统资产表.xlsx"
+    try:
+        candidates = [path for path in root.iterdir() if path.is_file() and re.sub(r"\s+", "", path.name).casefold() == expected]
+        if len(candidates) != 1:
+            return entry
+        source = candidates[0]
+        with zipfile.ZipFile(source) as book:
+            if next(topology_images(book), None) is not None:
+                return {
+                    "found": True, "value": "已嵌入系统拓扑图", "source": f"{root.name}/{source.name}",
+                    "evidence": "系统拓扑图工作表中存在有效的提交图片。", "confidence": "high",
+                }
+    except (OSError, ValueError, zipfile.BadZipFile):
+        pass
+    return entry
 
 
 def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) -> list[dict]:
@@ -161,7 +186,7 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
 
 
 @_owned_workspace
-def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None) -> dict:
+def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None, *, legacy_bm=False) -> dict:
     """
     执行审核管道。
 
@@ -181,6 +206,13 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
         raise
     review_domain = domain_info.get("review_domain") or domain_info["domain"]
     domain = rule_family(review_domain)
+    workbooks = extract_workbooks(zip_bytes, review_domain)
+    if requested_domain is None and domain == "BM":
+        workbook_domain = inferred_domain(workbooks.get("assets", {}))
+        if workbook_domain in {"B", "M"}:
+            review_domain = workbook_domain
+            domain_info["review_domain"] = workbook_domain
+    allowed_domains = ("B", "M") if legacy_bm and domain == "BM" else (review_domain,)
     check_dirs = domain_info["check_dirs"]
     if domain == "OS":
         sanitize_os_account_workbooks(extract_dir)
@@ -206,6 +238,9 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
             len(items),
             len(missing_target_items),
         )
+    for item in items:
+        item["workbooks"] = workbooks
+        item["allowed_business_domains"] = allowed_domains
 
     initial_directories = [item["dir"]["path"] for item in items if item["dir"].get("path")] if target_item_names is not None else None
     try:
@@ -251,6 +286,8 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
     if review_scope == "full":
         validate_full_report(report, requested_domain)
     report.update(category_fields(review_domain))
+    if legacy_bm and domain == "BM":
+        report["asset_domain_policy"] = "legacy_bm"
     return report
 
 
@@ -336,14 +373,40 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
             docs = _fallback_documents(check_dir["path"])
         coverage_docs = _collect_coverage_docs(check_dir["path"])
         extracted = extract_fields(rule, docs, synonyms=synonyms, material_index=material_index, directory=check_dir["path"])
-        _set_certificate_sheet_presence(extracted, docs)
+        topology_required = TOPOLOGY_SHEET in rule.get("program_verified_fields", [])
+        workbook_result, not_applicable = None, set()
+        if "workbooks" in item:
+            workbook_result, not_applicable = review_workbooks(rule, item["workbooks"], item["allowed_business_domains"], extracted)
+        else:
+            _set_certificate_sheet_presence(extracted, docs)
+            if topology_required:
+                extracted[TOPOLOGY_SHEET] = _topology_field(check_dir["path"], rule["domains"][0])
         logger.info("review_item_extracted task_id=%s item_name=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"))
         prescreen_result = prescreen(rule, extracted)
         missing = prescreen_result.get("missing_fields", [])
         evidence = "\n\n".join(
             f"--- {d['file_name']} ---\n{d['content']}" for d in docs
         )
-        decision = make_decision(rule, extracted, missing, evidence, synonyms=synonyms)
+        kwargs = {"synonyms": synonyms}
+        if not_applicable:
+            kwargs["not_applicable"] = not_applicable
+        if workbook_result and workbook_result["violations"]:
+            kwargs["program_findings"] = [
+                {"field": problem["table_code"], "issue": problem["message"],
+                 "evidence": problem["message"], "source": problem.get("source_file"),
+                 "blocking": True, "certainty": "confirmed", "verified_by": "program"}
+                for problem in workbook_result["violations"]]
+        decision = make_decision(rule, extracted, missing, evidence, **kwargs)
+        if workbook_result:
+            decision["workbook_validation"] = workbook_result
+            if "系统等级" in extracted and isinstance(decision.get("fields"), dict):
+                decision["fields"]["系统等级"] = extracted["系统等级"]
+            decision["suggestions"] = [*(entry["message"] for entry in workbook_result["violations"]),
+                                       *(decision.get("suggestions") or []),
+                                       *(entry["message"] for entry in workbook_result["advisories"])]
+        if topology_required and not extracted.get(TOPOLOGY_SHEET, {}).get("found"):
+            advice = "请在《系统资产表》的“系统拓扑图”工作表中嵌入本系统的拓扑图片，并替换模板示例图。"
+            decision["suggestions"] = [advice, *(decision.get("suggestions") or [])]
         logger.info("review_item_finished task_id=%s item_name=%s review_status=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"), decision.get("review_status"))
         decision["item_name"] = rule.get("name", check_dir["name"])
         parse_errors = material_index.parse_errors_under(check_dir["path"]) if material_index else []

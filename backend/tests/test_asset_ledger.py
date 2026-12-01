@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import asset_ledger_router as api
 from db.models import ReviewRun, System, WorkbookExtraction
 from db.schema import upgrade_schema
-from services.asset_ledger.registry import HEADER_VARIANTS, REGISTRY_VERSION, TABLES, allowed_tables, db_columns
+from services.asset_ledger.registry import HEADER_VARIANTS, REGISTRY_VERSION, TABLES, UPDATED_TEMPLATE_HEADERS, allowed_tables, db_columns
 from services.asset_ledger.sync import _audit, _headers_match, _is_certificate_example, sync_run
 
 
@@ -42,8 +42,8 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(_headers_match(labels + [labels[-1]], fields))
 
     def test_asset_template_headers_keep_legacy_variants(self):
-        self.assertEqual(REGISTRY_VERSION, 3)
-        for code, expected_count in (("physical_host", 4), ("cloud_host", 4), ("middleware", 2)):
+        self.assertEqual(REGISTRY_VERSION, 5)
+        for code, expected_count in (("physical_host", 5), ("cloud_host", 5), ("middleware", 2)):
             variants = HEADER_VARIANTS[code]
             self.assertEqual(len(variants), expected_count)
             self.assertTrue(all(_headers_match([label for label, _ in variant], variant) for variant in variants))
@@ -52,14 +52,22 @@ class RegistryTests(unittest.TestCase):
         self.assertIn(("映射IP", "mapped_ip"), TABLES["physical_host"]["fields"])
         self.assertIn(("映射IP", "mapped_ip"), TABLES["cloud_host"]["fields"])
         self.assertIn(("中间件路径", "middleware_path"), TABLES["middleware"]["fields"])
-        template = Path(__file__).resolve().parents[2] / "resources" / "material-templates" / "8.1 系统资产表.xlsx"
-        workbook = load_workbook(template, read_only=True, data_only=True)
-        try:
-            for sheet_name, code in (("物理主机清单", "physical_host"), ("云主机清单", "cloud_host"), ("中间件清单", "middleware")):
-                headers = next(workbook[sheet_name].iter_rows(min_row=1, max_row=1, values_only=True))
-                self.assertTrue(any(_headers_match(headers, variant) for variant in HEADER_VARIANTS[code]), sheet_name)
-        finally:
-            workbook.close()
+        from material_template_router import TEMPLATE_DIR, TEMPLATES
+        from services.workbook_extraction_service import extract_workbooks
+
+        for template in TEMPLATES.values():
+            archive = template["filename"]
+            if "BM域" not in archive and "S域" not in archive:
+                continue
+            domain = "B" if "BM域" in archive else "S"
+            with self.subTest(archive=archive):
+                assets = extract_workbooks((TEMPLATE_DIR / archive).read_bytes(), domain)["assets"]
+                self.assertEqual(assets["status"], "ready")
+                self.assertNotIn("系统信息", {sheet["name"] for sheet in assets["sheets"]})
+                self.assertIn("数据库版本", assets["summary_input"])
+                comparison = {sheet["name"]: sheet["headers"] for sheet in assets["comparison"]}
+                for code, headers in UPDATED_TEMPLATE_HEADERS.items():
+                    self.assertTrue(_headers_match(comparison[TABLES[code]["sheet"]], headers), code)
 
     def test_certificate_sheet_registry_matches_both_templates(self):
         item = TABLES["certificate"]
@@ -189,6 +197,12 @@ class LedgerPostgreSQLTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
 
+    def profile(self, domain):
+        fields = UPDATED_TEMPLATE_HEADERS["system_profile"]
+        record = {"system_name": "隔离台账系统", "business_domain": domain}
+        return {"name": "系统信息", "headers": [label for label, _ in fields],
+                "rows": [{"row_number": 2, "values": [record.get(code) for _, code in fields]}]}
+
     def make_run(self, rows, number=1, status="ready", headers=None, domain="B"):
         with self.Session() as db:
             run = ReviewRun(system_id=self.system.id, run_no=number, domain_run_no=number, review_type="full", status="failed", result_message="测试", domain=domain, review_domain=domain, system_name="材料原始名", merged_report_json="{}", raw_report_json="{}")
@@ -196,7 +210,7 @@ class LedgerPostgreSQLTests(unittest.TestCase):
             db.flush()
             legacy_headers = [label for label, _ in HEADER_VARIANTS["middleware"][1]]
             table = {"name": "中间件清单", "headers": headers or legacy_headers, "rows": [{"row_number": index + 2, "values": values} for index, values in enumerate(rows)]}
-            snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status=status, source_run_id=run.id, source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps([table]), comparison_json=json.dumps([table]))
+            snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status=status, source_run_id=run.id, source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps([table]), comparison_json=json.dumps([self.profile(domain), table]))
             db.add(snapshot)
             db.commit()
             return run.id
@@ -206,6 +220,73 @@ class LedgerPostgreSQLTests(unittest.TestCase):
             result = sync_run(db, run_id)
             db.commit()
             return result
+
+    def test_invalid_sheet_keeps_history_and_returns_row_error(self):
+        valid = ["Nginx", None, None, "80", None, None, None, None, "host01"]
+        self.sync(self.make_run([valid]))
+        invalid = [None, None, None, "8080", None, None, None, None, None]
+        self.sync(self.make_run([valid, invalid], 2))
+        self.assertEqual(self.client.get(self.path).json()["total"], 1)
+        response = self.client.get(f"/api/asset-ledger/sync-status/{self.system.id}/B")
+        middleware = next(item for item in response.json()["items"] if item["table_code"] == "middleware")
+        self.assertEqual(middleware["instance_status"], "validation_failed")
+        finding = middleware["error_detail"]["violations"][0]
+        self.assertEqual((finding["row_number"], finding["code"]), (3, "ANY_OF_FIELD_MISSING"))
+
+    def test_api_checks_merged_row_and_preserves_version_on_failure(self):
+        invalid = self.client.post(self.path, json=self.payload({"listen_port": "80"}))
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.json()["detail"]["code"], "ASSET_RECORD_VALIDATION_FAILED")
+        record = self.insert()
+        path = f"{self.path}/{record['id']}"
+        invalid = self.client.patch(path, json=self.payload({"middleware_name": None, "server_name": "无"}, record["version"]))
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(self.client.get(self.path).json()["items"][0]["version"], record["version"])
+
+    def test_k8s_conflict_or_inherited_source_does_not_clear_active_records(self):
+        from db.models import K8SWorkbookExtraction
+        from services.workbook_extraction_service import TEMPLATES
+
+        fields = TABLES["k8s_service"]["fields"]
+        headers = [label for label, _ in fields]
+
+        def container(name, service):
+            record = {"cluster_name": "prod", "namespace_name": "orders", "service_name": service}
+            return {"name": name, "headers": headers,
+                    "rows": [{"row_number": 3, "values": [record.get(code) for _, code in fields]}] if service else []}
+
+        def attach(run_id, embedded, standalone, source_run_id=None):
+            with self.Session() as db:
+                if embedded is not None:
+                    row = db.scalar(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run_id))
+                    row.sheets_json = json.dumps([container("容器资产清单", embedded)])
+                if standalone:
+                    db.add(K8SWorkbookExtraction(
+                        system_id=self.system.id, review_run_id=run_id,
+                        source_run_id=source_run_id or run_id, source_file=TEMPLATES["B"]["k8s"],
+                        status="inherited" if source_run_id else "ready",
+                        sheets_json=json.dumps([container("容器K8S资产清单", standalone)]),
+                    ))
+                db.commit()
+
+        def state(run_id):
+            return next(item for item in self.sync(run_id)["tables"] if item["table_code"] == "k8s_service")
+
+        path = self.path.replace("middleware", "k8s_service")
+        first = self.make_run([])
+        attach(first, None, "old")
+        self.assertEqual(state(first)["status"], "ready")
+        conflict = self.make_run([], 2)
+        attach(conflict, "embedded", "standalone")
+        self.assertEqual(state(conflict)["error_code"], "DUPLICATE_K8S_SOURCE")
+        inherited = self.make_run([], 3)
+        attach(inherited, "", "old", source_run_id=first)
+        self.assertEqual(state(inherited)["status"], "stale")
+        self.assertEqual([row["service_name"] for row in self.client.get(path).json()["items"]], ["old"])
+        current = self.make_run([], 4)
+        attach(current, "new", None)
+        self.assertEqual(state(current)["status"], "ready")
+        self.assertEqual([row["service_name"] for row in self.client.get(path).json()["items"]], ["new"])
 
     def seed_history(self, entries):
         defaults = {
@@ -423,7 +504,7 @@ class LedgerPostgreSQLTests(unittest.TestCase):
                 {"row_number": 3, "values": placeholder},
                 {"row_number": 4, "values": actual},
             ]}
-            snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status="ready", source_run_id=run.id, source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps([sheet]), comparison_json=json.dumps([sheet]))
+            snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status="ready", source_run_id=run.id, source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps([sheet]), comparison_json=json.dumps([self.profile("B"), sheet]))
             db.add(snapshot)
             db.commit()
             run_id = run.id
@@ -442,44 +523,48 @@ class LedgerPostgreSQLTests(unittest.TestCase):
         table = next(item for item in catalog["tables"] if item["table_code"] == "certificate")
         self.assertTrue(next(field for field in table["fields"] if field["field_code"] == "private_key_file_path")["sensitive"] is False)
 
-    def test_new_host_and_middleware_fields_sync_to_ledger(self):
+    def test_updated_template_fields_sync_to_ledger(self):
         def sheet(code, row_values):
-            fields = TABLES[code]["fields"]
+            fields = UPDATED_TEMPLATE_HEADERS.get(code, TABLES[code]["fields"])
             return {"name": TABLES[code]["sheet"], "headers": [label for label, _ in fields],
                     "rows": [{"row_number": 2, "values": [row_values.get(column) for _, column in fields]}]}
 
+        row_values = {
+            "system_profile": {"system_name": "隔离台账系统", "business_domain": "B", "architecture": "分层架构", "database_version": "15"},
+            "physical_host": {"host_name": "physical-1", "business_ipv4": "10.10.0.1", "mapped_ip": "203.0.113.1",
+                              "handover_status": "已交维", "os_kernel_version": "5.14", "disk_type_brand": "SSD"},
+            "cloud_host": {"host_name": "cloud-1", "business_ipv4": "10.10.0.2", "mapped_ip": "203.0.113.2",
+                           "handover_status": "待交维", "cpu_cores": 8, "memory_gb": 32, "internal_disk_gb": 120},
+            "filesystem_plan": {"host_or_group": "physical-1", "mount_path": "/data", "ip_address": "10.10.0.1"},
+            "user_plan": {"host_or_group": "cloud-1", "account_name": "app", "ip_address": "10.10.0.2"},
+            "middleware": {"middleware_name": "Nginx", "server_name": "10.10.0.1", "listen_port": "80", "middleware_path": "/opt/nginx"},
+        }
         with self.Session() as db:
             run = ReviewRun(system_id=self.system.id, run_no=1, domain_run_no=1, review_type="full", status="failed", result_message="测试", domain="B", review_domain="B", system_name="材料原始名", merged_report_json="{}", raw_report_json="{}")
             db.add(run)
             db.flush()
-            sheets = [
-                sheet("physical_host", {"host_name": "physical-1", "business_ipv4": "10.10.0.1", "mapped_ip": "203.0.113.1", "handover_status": "已交维"}),
-                sheet("cloud_host", {"host_name": "cloud-1", "business_ipv4": "10.10.0.2", "mapped_ip": "203.0.113.2", "handover_status": "待交维"}),
-                sheet("middleware", {"middleware_name": "Nginx", "server_name": "10.10.0.1", "listen_port": "80", "middleware_path": "/opt/nginx"}),
-            ]
+            sheets = [sheet(code, values) for code, values in row_values.items() if code != "system_profile"]
+            comparison = [*sheets, sheet("system_profile", row_values["system_profile"])]
             snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status="ready", source_run_id=run.id,
-                source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps(sheets), comparison_json=json.dumps(sheets))
+                source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps(sheets), comparison_json=json.dumps(comparison))
             db.add(snapshot)
             db.commit()
             run_id = run.id
 
-        self.sync(run_id)
-        physical = self.client.get(f"/api/asset-ledger/systems/{self.system.id}/domains/B/tables/physical_host/records").json()["items"][0]
-        cloud = self.client.get(f"/api/asset-ledger/systems/{self.system.id}/domains/B/tables/cloud_host/records").json()["items"][0]
-        middleware = self.client.get(self.path).json()["items"][0]
-        self.assertEqual(physical["handover_status"], "已交维")
-        self.assertEqual(physical["mapped_ip"], "203.0.113.1")
-        self.assertEqual(cloud["handover_status"], "待交维")
-        self.assertEqual(cloud["mapped_ip"], "203.0.113.2")
-        self.assertEqual(middleware["middleware_path"], "/opt/nginx")
-        catalog = self.client.get("/api/asset-ledger/table-catalog", params={"domain": "B"}).json()
-        self.assertEqual(catalog["registry_version"], 3)
-        fields = {table["table_code"]: {field["field_code"] for field in table["fields"]} for table in catalog["tables"]}
-        self.assertIn("handover_status", fields["physical_host"])
-        self.assertIn("mapped_ip", fields["physical_host"])
-        self.assertIn("handover_status", fields["cloud_host"])
-        self.assertIn("mapped_ip", fields["cloud_host"])
-        self.assertIn("middleware_path", fields["middleware"])
+        result = self.sync(run_id)
+        statuses = {item["table_code"]: item["status"] for item in result["tables"]}
+        for code, expected in row_values.items():
+            with self.subTest(table=code):
+                self.assertEqual(statuses[code], "ready")
+                response = self.client.get(self.path.replace("middleware", code))
+                self.assertEqual(response.status_code, 200, response.text)
+                records = response.json()["items"]
+                self.assertEqual(len(records), 1)
+                for column, value in expected.items():
+                    self.assertEqual(records[0][column], str(value))
+                if code == "cloud_host":
+                    self.assertEqual(float(records[0]["memory_gb_number"]), 32)
+                    self.assertIsNone(records[0]["specification"])
 
     def test_old_template_middleware_sheet_still_syncs_with_empty_path(self):
         run_id = self.make_run([["Nginx", "1.2", None, "80", None, "systemctl start nginx", None, "/var/log/nginx", "host01"]])
@@ -498,6 +583,10 @@ class LedgerPostgreSQLTests(unittest.TestCase):
             connection.execute(text("ALTER TABLE asset.asset_cloud_hosts DROP COLUMN handover_status"))
             connection.execute(text("ALTER TABLE asset.asset_cloud_hosts DROP COLUMN mapped_ip"))
             connection.execute(text("ALTER TABLE asset.asset_middlewares DROP COLUMN middleware_path"))
+            connection.execute(text("ALTER TABLE asset.asset_system_profiles DROP COLUMN architecture"))
+            connection.execute(text("ALTER TABLE asset.asset_cloud_hosts DROP COLUMN memory_gb, DROP COLUMN memory_gb_number"))
+            connection.execute(text("ALTER TABLE asset.asset_filesystem_plans DROP COLUMN ip_address"))
+            connection.execute(text("DELETE FROM asset.asset_field_catalog WHERE (table_code,field_code) IN (('system_profile','architecture'),('cloud_host','memory_gb'),('filesystem_plan','ip_address'))"))
             connection.execute(text("UPDATE alembic_version SET version_num='20261026_01'"))
         upgrade_schema(self.engine)
         with self.engine.connect() as connection:
@@ -508,7 +597,12 @@ class LedgerPostgreSQLTests(unittest.TestCase):
         self.assertIn(("asset_cloud_hosts", "handover_status"), columns)
         self.assertIn(("asset_cloud_hosts", "mapped_ip"), columns)
         self.assertIn(("asset_middlewares", "middleware_path"), columns)
+        self.assertIn(("asset_cloud_hosts", "memory_gb"), columns)
+        self.assertIn(("asset_cloud_hosts", "memory_gb_number"), columns)
         self.assertEqual(catalog, {("physical_host", "handover_status", "交维情况"), ("physical_host", "mapped_ip", "映射IP"), ("cloud_host", "handover_status", "交维情况"), ("cloud_host", "mapped_ip", "映射IP"), ("middleware", "middleware_path", "中间件路径")})
+        with self.engine.connect() as connection:
+            newer_fields = set(connection.execute(text("SELECT table_code,field_code FROM asset.asset_field_catalog WHERE (table_code,field_code) IN (('system_profile','architecture'),('cloud_host','memory_gb'),('filesystem_plan','ip_address'))")).all())
+        self.assertEqual(newer_fields, {("system_profile", "architecture"), ("cloud_host", "memory_gb"), ("filesystem_plan", "ip_address")})
 
     def test_legacy_host_headers_import_without_handover_status(self):
         sheets = []
@@ -522,7 +616,7 @@ class LedgerPostgreSQLTests(unittest.TestCase):
             db.add(run)
             db.flush()
             snapshot = WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="assets", status="ready", source_run_id=run.id,
-                source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps(sheets), comparison_json=json.dumps(sheets))
+                source_file="8.资产配置管理/8.1 系统资产表.xlsx", sheets_json=json.dumps(sheets), comparison_json=json.dumps([self.profile("B"), *sheets]))
             db.add(snapshot)
             db.commit()
             run_id = run.id
@@ -581,7 +675,7 @@ class LedgerPostgreSQLTests(unittest.TestCase):
         with self.Session() as db:
             db.execute(text("UPDATE asset.asset_ledger_sync_jobs SET status='failed', error_code='TEST_ISOLATION' WHERE status='pending'"))
             snapshot = db.scalar(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run_id, WorkbookExtraction.workbook_type == "assets"))
-            profile_headers = [label for label, _ in TABLES["system_profile"]["fields"]]
+            profile_headers = [label for label, _ in HEADER_VARIANTS["system_profile"][0]]
             operation_headers = [label for label, _ in TABLES["system_operations"]["fields"]]
             sheets = json.loads(snapshot.sheets_json)
             sheets.append({"name": "系统信息", "headers": profile_headers, "rows": [

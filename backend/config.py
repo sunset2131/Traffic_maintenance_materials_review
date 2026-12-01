@@ -60,31 +60,11 @@ def _int_from_env(name: str, default: int) -> int:
         return default
 
 
-def _sqlite_url_for_path(path: Path) -> str:
-    return f"sqlite:///{path.as_posix()}"
-
-
-def _database_from_env() -> tuple[str, Path | None]:
-    raw_url = (os.environ.get("DATABASE_URL") or "sqlite:///../data/ai_review.db").strip()
-
+def _database_from_env() -> str:
+    raw_url = os.environ.get("DATABASE_URL", "").strip()
     if raw_url.startswith(("postgres://", "postgresql://")):
-        return "postgresql+psycopg://" + raw_url.split("://", 1)[1], None
-
-    if raw_url == "sqlite:///:memory:":
-        return raw_url, None
-
-    if raw_url.startswith("sqlite:////"):
-        return raw_url, None
-
-    if raw_url.startswith("sqlite:///"):
-        raw_path = raw_url.removeprefix("sqlite:///")
-        db_path = Path(raw_path)
-        if not db_path.is_absolute():
-            db_path = BACKEND_DIR / db_path
-        db_path = db_path.resolve()
-        return _sqlite_url_for_path(db_path), db_path
-
-    return raw_url, None
+        return "postgresql+psycopg://" + raw_url.split("://", 1)[1]
+    return raw_url
 
 
 _load_root_env()
@@ -95,7 +75,7 @@ BACKEND_PORT = int(os.environ.get("BACKEND_PORT", "8000"))
 UPLOAD_DIR = _path_from_env("UPLOAD_DIR", "uploads")
 OUTPUT_DIR = _path_from_env("OUTPUT_DIR", "outputs")
 DATA_DIR = BASE_DIR / "data"
-DATABASE_URL, DATABASE_PATH = _database_from_env()
+DATABASE_URL = _database_from_env()
 DATABASE_POOL_SIZE = max(1, _int_from_env("DATABASE_POOL_SIZE", 5))
 DATABASE_MAX_OVERFLOW = max(0, _int_from_env("DATABASE_MAX_OVERFLOW", 5))
 DATABASE_CONNECT_TIMEOUT = max(1, _int_from_env("DATABASE_CONNECT_TIMEOUT", 10))

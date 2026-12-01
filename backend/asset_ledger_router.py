@@ -16,6 +16,7 @@ from db.models import ReviewRun, System
 from db.session import SessionLocal
 from services.asset_ledger.registry import REGISTRY_VERSION, TABLES, allowed_tables
 from services.asset_ledger.sync import enqueue_sync
+from services.asset_ledger import validation
 from services.domain_catalog import normalize_review_domain
 
 router = APIRouter(prefix="/asset-ledger", tags=["资产台账"])
@@ -97,6 +98,8 @@ def catalog(domain: str = "S"):
     category = _domain(domain)
     return {"registry_version": REGISTRY_VERSION, "domain": category, "tables": [
         {"table_code": code, "table_name": item["label"], "sql_table": "asset." + item["table"], "sheet": item["sheet"],
+         "sheet_aliases": list(validation.K8S_SHEETS) if code == "k8s_service" else [item["sheet"]],
+         "validation_rules": validation.catalog_validation_rules(code),
          "fields": [{"field_code": column, "label": header, "sql_type": "TEXT", "filterable": True,
                      "writable": not (code == "system_profile" and column == "system_name"), "sensitive": False}
                     for header, column in item["fields"]], "business_keys": list(item["keys"])}
@@ -118,7 +121,9 @@ def list_tables(system_id: int, review_domain: str):
             items.append({"table_code": code, "table_name": item["label"], "record_count": count,
                           "instance_status": state.get("status", "not_created"), "last_synced_run_id": state.get("last_synced_run_id"),
                           "source_run_id": state.get("source_run_id"), "source_file": state.get("source_file"),
-                          "source_sheet": state.get("source_sheet"), "last_error": state.get("error_code"), "updated_at": state.get("updated_at")})
+                          "source_sheet": state.get("source_sheet"), "last_error": state.get("error_code"),
+                          "error_detail": json.loads(state["error_detail_json"]) if state.get("error_detail_json") else None,
+                          "updated_at": state.get("updated_at")})
         return {"system_id": system_id, "review_domain": category, "items": items}
 
 
@@ -240,7 +245,8 @@ def _write(system_id, domain, code, record_id, payload, operation):
             from services.review_domain_lock import lock_domain
             from services.review_domain_state import run_domain_condition
             lock_domain(db, system_id, category)
-            if db.get(System, system_id) is None:
+            system = db.get(System, system_id)
+            if system is None:
                 _error(404, "SYSTEM_NOT_FOUND", "系统不存在。")
             any_run = db.scalar(select(ReviewRun.id).where(ReviewRun.system_id == system_id).limit(1))
             if any_run is not None and db.scalar(select(ReviewRun.id).where(
@@ -250,6 +256,20 @@ def _write(system_id, domain, code, record_id, payload, operation):
             payload.request_id = request_id
             _audit(db, payload)
             data = dict(payload.changes)
+            if operation in {"insert", "update"}:
+                target = dict(data)
+                if operation == "update":
+                    existing = db.execute(text(f"SELECT * FROM {table} WHERE id=:id AND system_id=:system AND review_domain=:domain FOR UPDATE"),
+                                          {"id": record_id, "system": system_id, "domain": category}).mappings().first()
+                    if existing is None or existing["version"] != payload.expected_version:
+                        _error(409, "ASSET_VERSION_CONFLICT", "记录不存在或版本已变化，请重新读取后再修改。")
+                    target = {**existing, **data}
+                elif code == "system_profile":
+                    target["system_name"] = system.system_alias or system.system_name
+                violations, _ = validation.validate_record(code, target, allowed_domains=(category,))
+                if violations:
+                    raise HTTPException(status_code=422, detail={"code": "ASSET_RECORD_VALIDATION_FAILED",
+                                        "message": validation.summarize(violations)["summary"], "violations": violations})
             if operation == "insert":
                 data.update(system_id=system_id, review_domain=category)
                 names = ",".join('"' + column + '"' for column in data)

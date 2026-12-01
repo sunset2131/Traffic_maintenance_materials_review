@@ -32,6 +32,9 @@ def make_decision(
     missing_fields: list[str],
     evidence: str,
     synonyms: dict | None = None,
+    *,
+    program_findings: list[dict] | None = None,
+    not_applicable: set[str] | None = None,
 ) -> dict:
     """
     调用 AI 进行评分决策：同义词识别、语义复核、生成评分依据。
@@ -64,31 +67,44 @@ def make_decision(
     ]))
     critical_fields = check_item.get("critical_fields", required_fields)
     optional_fields = check_item.get("optional_fields", [])
-    semantic_critical_fields = check_item.get("semantic_critical_fields", critical_fields)
+    excluded = not_applicable or set()
+    program_fields = set(check_item.get("program_verified_fields", [])) | excluded
+    semantic_critical_fields = [
+        field for field in check_item.get("semantic_critical_fields", critical_fields) if field not in program_fields
+    ]
     synonyms = synonyms or {}
 
     fields = _prepare_required_fields(required_fields, extracted)
-    _apply_rule_synonyms(fields, extracted, required_fields, synonyms)
+    _apply_rule_synonyms(fields, extracted, required_fields, synonyms, program_fields)
     for field in critical_fields:
         fields[field]["critical"] = True
     for field in optional_fields:
         fields[field]["critical"] = False
+    required_fields = [field for field in required_fields if field not in excluded]
+    critical_fields = [field for field in critical_fields if field not in excluded]
+    optional_fields = [field for field in optional_fields if field not in excluded]
 
     computed_missing = _compute_missing(required_fields, fields)
     completeness = _calc_completeness(critical_fields, fields)
 
     try:
         ai_result = _request_ai_score(
-            check_item=check_item,
-            fields=fields,
-            extracted=extracted,
+            check_item={**check_item, "required_fields": required_fields, "critical_fields": critical_fields,
+                        "optional_fields": optional_fields, "not_applicable_fields": sorted(excluded)} if excluded else check_item,
+            fields={field: value for field, value in fields.items() if field not in excluded},
+            extracted={field: value for field, value in extracted.items() if field not in excluded},
             missing_fields=_compute_missing(critical_fields, fields),
             optional_missing_fields=_compute_missing(optional_fields, fields),
             semantic_critical_fields=semantic_critical_fields,
             evidence=evidence,
             synonyms=synonyms,
         )
-        _apply_ai_semantic_matches(fields, ai_result.get("semantic_matches", []), required_fields, evidence)
+        if excluded:
+            ai_result = {**ai_result, "semantic_findings": [
+                finding for finding in ai_result.get("semantic_findings", [])
+                if isinstance(finding, dict) and finding.get("field") not in excluded
+            ]}
+        _apply_ai_semantic_matches(fields, ai_result.get("semantic_matches", []), required_fields, evidence, program_fields)
         computed_missing = _compute_missing(required_fields, fields)
         completeness = _calc_completeness(critical_fields, fields)
         decision = _build_decision(
@@ -101,6 +117,7 @@ def make_decision(
             ai_result=ai_result,
             evidence=evidence,
             missing_fields=computed_missing,
+            program_findings=program_findings,
         )
     except Exception as e:
         logger.warning(f"AI 评分决策失败，使用规则降级评分: {check_item.get('name')} - {e}")
@@ -113,6 +130,7 @@ def make_decision(
             completeness=completeness,
             missing_fields=computed_missing,
             error=str(e),
+            program_findings=program_findings,
         )
         if decision.get("pass") is True:
             decision["review_status"] = "warning"
@@ -180,6 +198,7 @@ def _request_ai_score(
         "current_fields": fields,
         "missing_fields": missing_fields,
         "optional_missing_fields": optional_missing_fields,
+        "not_applicable_fields": check_item.get("not_applicable_fields", []),
         "semantic_critical_fields": semantic_critical_fields,
         "semantic_criteria": check_item.get("semantic_criteria", []),
         "extra_extracted_fields": {
@@ -204,7 +223,7 @@ def _request_ai_score(
         '  "missing_fields": ["仍未满足的字段"],\n'
         '  "suggestions": ["整改或优化建议"]\n'
         "}\n"
-        "评分约束：合规性最高 30，证据可信度最高 15，历史缺陷风险最高 15；分数越高表示越好。普通项缺失只作提醒，不得仅因普通项缺失扣成不合格，也不要因此降低合规性或证据可信度分数。\n"
+        "评分约束：合规性最高 30，证据可信度最高 15，历史缺陷风险最高 15；分数越高表示越好。普通项缺失只作提醒，不得仅因普通项缺失扣成不合格，也不要因此降低合规性或证据可信度分数。程序标记为不适用的字段不评分、不提示、不整改。\n"
         "语义疑点、待核实事项及普通提醒同样不得作为重大风险扣分或间接把分数压到不通过；扣分须有明确证据。reason只描述证据与不足，不自行宣布通过或不通过，由程序统一生成最终结论。\n"
         "若发现未关闭故障、遗留问题、安全风险、重大缺陷，应降低 defect_risk 分数并写入 deductions。\n\n"
         "【结构化输入】\n"
@@ -262,10 +281,11 @@ def _apply_rule_synonyms(
     extracted: dict,
     required_fields: list[str],
     synonyms: dict,
+    program_fields: set[str],
 ) -> None:
     """用 rules.json 同义词表对缺失字段做确定性补全。"""
     for field in required_fields:
-        if fields.get(field, {}).get("found") is True:
+        if field in program_fields or fields.get(field, {}).get("found") is True:
             continue
         candidates = [field] + list(synonyms.get(field, []))
         for raw_name, raw_entry in extracted.items():
@@ -287,6 +307,7 @@ def _apply_ai_semantic_matches(
     semantic_matches: list,
     required_fields: list[str],
     evidence_text: str,
+    program_fields: set[str],
 ) -> None:
     """采纳 AI 给出的语义补全建议，但只允许补 required 字段。"""
     required_set = set(required_fields)
@@ -294,7 +315,7 @@ def _apply_ai_semantic_matches(
         if not isinstance(match, dict):
             continue
         field = _to_text(match.get("required_field"))
-        if field not in required_set or match.get("matched") is not True:
+        if field in program_fields or field not in required_set or match.get("matched") is not True:
             continue
         if fields.get(field, {}).get("found") is True:
             continue
@@ -328,12 +349,14 @@ def _build_decision(
     ai_result: dict,
     evidence: str,
     missing_fields: list[str],
+    program_findings=None,
 ) -> dict:
     semantic_findings = _verified_semantic_findings(
         ai_result.get("semantic_findings", []),
         evidence,
         semantic_critical_fields,
     )
+    semantic_findings.extend(program_findings or ())
     score_detail = {
         "completeness": completeness,
         "compliance": ai_result["score_detail"]["compliance"],
@@ -363,6 +386,7 @@ def _fallback_decision(
     completeness: int,
     missing_fields: list[str],
     error: str,
+    program_findings=None,
 ) -> dict:
     ratio = (completeness / SCORE_LIMITS["completeness"]) if SCORE_LIMITS["completeness"] else 0
     score_detail = {
@@ -384,7 +408,7 @@ def _fallback_decision(
         critical_fields=critical_fields,
         optional_fields=optional_fields,
         semantic_critical_fields=semantic_critical_fields,
-        semantic_findings=[],
+        semantic_findings=list(program_findings or ()),
         score_detail=score_detail,
         missing_fields=missing_fields,
         deductions=deductions,
@@ -427,7 +451,8 @@ def _finalize_decision(
     source_missing_fields = [field for field, entry in fields.items() if entry.get("found") is True and not (entry.get("source") and entry.get("evidence"))]
     conflicting_semantic_findings = [
         finding for finding in semantic_findings
-        if finding.get("field") in fields
+        if finding.get("verified_by") != "program"
+        and finding.get("field") in fields
         and fields[finding["field"]].get("found") is True
         and _semantic_finding_conflicts_with_extraction(finding)
     ]

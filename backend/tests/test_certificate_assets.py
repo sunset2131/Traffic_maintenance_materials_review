@@ -37,7 +37,10 @@ class CertificateReviewTests(unittest.TestCase):
             self.assertIn("证书清单", adjusted["optional_fields"])
             self.assertNotIn("证书清单", adjusted["critical_fields"])
             self.assertTrue(any("普通项" in criteria and "示例" in criteria for criteria in adjusted["semantic_criteria"]))
-            self.assertTrue(any("12 个工作表" in criteria or "12 个固定工作表结构" in criteria for criteria in adjusted["semantic_criteria"]))
+            self.assertTrue(any("兼容新旧" in criteria for criteria in adjusted["semantic_criteria"]))
+            self.assertIn("系统拓扑图", adjusted["critical_fields"])
+            self.assertIn("系统拓扑图", adjusted["program_verified_fields"])
+            self.assertTrue(any("新增列缺失" in criteria and "旧版表头可继续使用" in criteria for criteria in adjusted["semantic_criteria"]))
 
 
 if __name__ == "__main__":

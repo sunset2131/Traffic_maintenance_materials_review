@@ -13,7 +13,7 @@
                 合计：{{ formatWorkload(osData.total) }} 年/人天
               </span>
             </template>
-            <template v-else-if="activeTab === 'middleware'">
+            <template v-else>
               <span class="num rounded-full border border-blue-200/60 bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-600">
                 中间件总数：{{ formatWorkload(mwData.totalCount) }} 个/套
               </span>
@@ -142,14 +142,19 @@
       </div>
 
       <!-- 中间件纳管 -->
-      <div v-else-if="activeTab === 'middleware'">
+      <div v-else>
         <!-- 基准参数自定义区 -->
         <div class="border-b border-slate-200/70 bg-slate-50/55 px-5 py-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 class="text-xs font-semibold text-slate-800">基准参数（A/B/C 级中间件数量）</h3>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-xs font-semibold text-slate-800">基准参数（A/B/C 级中间件数量）</h3>
+                <span class="num rounded-md border border-slate-200/80 bg-white px-2 py-0.5 text-[0.7rem] font-medium text-slate-600">
+                  固定系统系数：A级 G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorA) }} · B级 G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorB) }} · C级 G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorC) }}
+                </span>
+              </div>
               <p class="mt-0.5 text-[0.72rem] text-slate-500">
-                自定义各等级中间件数量、系统系数 G、每月工程数量与系统数量，下方明细及合计自动重算
+                自定义各等级中间件数量、每月工程数量与系统数量，下方明细及合计自动重算
               </p>
             </div>
             <button
@@ -163,7 +168,7 @@
             </button>
           </div>
 
-          <div class="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+          <div class="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
             <label
               v-for="field in MIDDLEWARE_PARAM_FIELDS"
               :key="field.key"
@@ -181,7 +186,7 @@
               >
             </label>
 
-            <div class="col-span-2 flex flex-col justify-center gap-0.5 rounded-[var(--radius-ctl)] border border-blue-200/80 bg-blue-50/60 px-3.5 py-2 md:col-span-1 lg:col-span-2">
+            <div class="flex flex-col justify-center gap-0.5 rounded-[var(--radius-ctl)] border border-blue-200/80 bg-blue-50/60 px-3.5 py-2">
               <span class="text-[0.72rem] font-medium text-blue-700/80">工作量测算合计（人天）</span>
               <span class="num text-base font-bold text-blue-700">
                 {{ formatWorkload(mwData.totals.summary) }}
@@ -201,13 +206,13 @@
                 <th class="w-24 border-r border-slate-200/70 px-3.5 py-3 text-center font-semibold">频率</th>
                 <th class="min-w-[240px] border-r border-slate-200/70 px-3.5 py-3 font-semibold">计算方法</th>
                 <th class="num w-28 border-r border-slate-200/70 px-3 py-3 text-right font-semibold">
-                  A级(G={{ formatFactor(mwData.params.factorA) }})
+                  A级(G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorA) }})
                 </th>
                 <th class="num w-28 border-r border-slate-200/70 px-3 py-3 text-right font-semibold">
-                  B级(G={{ formatFactor(mwData.params.factorB) }})
+                  B级(G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorB) }})
                 </th>
                 <th class="num w-28 border-r border-slate-200/70 px-3 py-3 text-right font-semibold">
-                  C级(G={{ formatFactor(mwData.params.factorC) }})
+                  C级(G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorC) }})
                 </th>
                 <th class="w-28 border-r border-slate-200/70 px-3 py-3 text-right font-semibold">汇总（人天）</th>
                 <th class="w-40 px-3.5 py-3 font-semibold">备注</th>
@@ -284,27 +289,18 @@
           </table>
         </div>
       </div>
-
-      <!-- 应用程序纳管空状态 -->
-      <div v-else class="p-8 text-center">
-        <EmptyState
-          :icon="AppWindow"
-          title="暂无数据"
-          hint="应用程序纳管工作量数据暂未录入。"
-        />
-      </div>
     </AppCard>
   </div>
 </template>
 
 <script setup>
 import { computed, reactive, ref } from 'vue'
-import { AppWindow, Layers, RotateCcw, Server } from 'lucide-vue-next'
+import { Layers, RotateCcw, Server } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
-import EmptyState from '../ui/EmptyState.vue'
 import {
   DEFAULT_MIDDLEWARE_PARAMS,
   DEFAULT_OS_HOST_COUNT,
+  MIDDLEWARE_GRADE_FACTORS,
   MIDDLEWARE_PARAM_FIELDS,
   calculateMiddlewareWorkload,
   calculateOsWorkload,
@@ -316,7 +312,6 @@ import {
 const subTabs = [
   { key: 'os', label: 'OS纳管', icon: Server },
   { key: 'middleware', label: '中间件纳管', icon: Layers },
-  { key: 'app', label: '应用程序纳管', icon: AppWindow },
 ]
 
 const HEADER_META = {
@@ -327,10 +322,6 @@ const HEADER_META = {
   middleware: {
     title: '维护工作汇总情况-中间件',
     subtitle: '中间件维护工作内容、分等级工作量与基准参数测算，修改参数后实时重算',
-  },
-  app: {
-    title: '应用程序纳管',
-    subtitle: '应用程序纳管维护工作内容及预估工作量',
   },
 }
 
@@ -346,7 +337,7 @@ function resetOsParams() {
   osHostCount.value = DEFAULT_OS_HOST_COUNT
 }
 
-// 中间件纳管自定义基准参数
+// 中间件纳管自定义基准参数（A/B/C 系统系数 G 固定不可编辑）
 const mwParams = reactive({ ...DEFAULT_MIDDLEWARE_PARAMS })
 const mwData = computed(() => calculateMiddlewareWorkload(mwParams))
 const mwModified = computed(() => MIDDLEWARE_PARAM_FIELDS.some(

@@ -23,6 +23,9 @@ from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook
 from services.material_privacy import redact_material_payload, redact_material_text
 from services.domain_catalog import category_fields, normalize_review_domain_filter, rule_family, stored_review_domain
 from services.review_domain_state import latest_run_ids, run_domain_condition
+from services.topology_image import TOPOLOGY_SHEET, topology_images
+from services.asset_ledger.validation import is_ignorable_k8s_matrix_row, is_k8s_sheet_name
+from services.asset_ledger.registry import normalize_header
 
 logger = logging.getLogger(__name__)
 MAX_MEMBERS = 5000
@@ -44,6 +47,12 @@ TEMPLATES["B"] = TEMPLATES["BM"]
 TEMPLATES["M"] = TEMPLATES["BM"]
 TEMPLATES["S-OS"] = TEMPLATES["OS"]
 PERSISTED_WORKBOOK_KINDS = ("interfaces", "assets", "devices", "accounts")
+WORKBOOK_FILENAME_FALLBACKS = {
+    "assets": r"(?:5|8)\.1\s*.*系统资产(?:表|清单).*\.xlsx",
+    "k8s": r"(?:5|8)\.2\s*.*容器.*k8s.*\.xlsx",
+    "interfaces": r"(?:1\.2|2\.4)\s*.*接口列表.*\.xlsx",
+    "devices": r"1\.1\s*.*交维设备清单.*\.xlsx",
+}
 
 
 def _run_review_domain(run: ReviewRun) -> str:
@@ -73,6 +82,27 @@ def _template_match_path(path: str) -> str:
     return "/".join(re.sub(r"^(\d+(?:\.\d+)*\.?)\s+", r"\1", part) for part in path.casefold().split("/"))
 
 
+def _member_template_path(info: zipfile.ZipInfo) -> str | None:
+    name = _fix_filename(info).replace("\\", "/")
+    path = PurePosixPath(name)
+    if path.is_absolute() or PureWindowsPath(name).drive or ".." in path.parts or "\x00" in name or info.is_dir():
+        return None
+    return _template_match_path(posixpath.normpath(name))
+
+
+def match_workbook_path(path: str, expected: str, kind: str, *, fallback=False) -> bool:
+    candidate = _template_match_path(path.replace("\\", "/"))
+    suffix = _template_match_path(expected)
+    if not fallback:
+        return candidate == suffix or candidate.endswith("/" + suffix)
+    pattern = WORKBOOK_FILENAME_FALLBACKS.get(kind)
+    parent, _, filename = candidate.rpartition("/")
+    expected_parent, _, expected_name = suffix.rpartition("/")
+    return bool(pattern and (parent == expected_parent or parent.endswith("/" + expected_parent))
+                and filename.startswith(expected_name[:3])
+                and re.fullmatch(pattern, filename, re.I))
+
+
 def extract_workbooks(archive_bytes: bytes, domain: str) -> dict:
     templates = TEMPLATES.get(rule_family(str(domain or "").upper()))
     if not templates:
@@ -87,15 +117,14 @@ def extract_workbooks(archive_bytes: bytes, domain: str) -> dict:
                 total_size += info.file_size
                 if info.file_size > MAX_MEMBER_BYTES or total_size > MAX_TOTAL_BYTES:
                     raise WorkbookExtractionError("ARCHIVE_EXPANSION_LIMIT", "压缩包解压数据超过限制。")
-                name = _fix_filename(info).replace("\\", "/")
-                path = PurePosixPath(name)
-                if path.is_absolute() or PureWindowsPath(name).drive or ".." in path.parts or "\x00" in name or info.is_dir():
-                    continue
-                normalized.append((_template_match_path(posixpath.normpath(name)), info))
+                name = _member_template_path(info)
+                if name is not None:
+                    normalized.append((name, info))
             result = {}
             for kind, expected in templates.items():
-                suffix = _template_match_path(expected)
-                matches = [info for name, info in normalized if name == suffix or name.endswith("/" + suffix)]
+                matches = [info for name, info in normalized if match_workbook_path(name, expected, kind)]
+                if not matches:
+                    matches = [info for name, info in normalized if match_workbook_path(name, expected, kind, fallback=True)]
                 if not matches:
                     result[kind] = {"status": "missing", "source_file": expected}
                     continue
@@ -107,7 +136,8 @@ def extract_workbooks(archive_bytes: bytes, domain: str) -> dict:
                     result[kind] = _failed("WORKBOOK_ENCRYPTED", "标准清单已加密，无法读取。", source_file=expected)
                     continue
                 try:
-                    result[kind] = parse_workbook(archive.read(info), kind, expected)
+                    source = _fix_filename(info).replace("\\", "/")
+                    result[kind] = parse_workbook(archive.read(info), kind, source)
                 except WorkbookExtractionError as exc:
                     result[kind] = _failed(exc.code, exc.message, exc.status, expected)
                 except Exception:
@@ -121,12 +151,15 @@ def extract_workbooks(archive_bytes: bytes, domain: str) -> dict:
 
 
 def parse_workbook(content: bytes, kind: str, source_file: str) -> dict:
+    images = []
     with zipfile.ZipFile(BytesIO(content)) as package:
         entries = package.infolist()
         if len(entries) > MAX_MEMBERS or any(e.file_size > MAX_MEMBER_BYTES for e in entries) or sum(e.file_size for e in entries) > MAX_TOTAL_BYTES:
             raise WorkbookExtractionError("WORKBOOK_EXPANSION_LIMIT", "工作簿内部解压数据超过限制。")
         if any("vbaProject" in entry.filename for entry in entries):
             raise WorkbookExtractionError("WORKBOOK_MACROS_UNSUPPORTED", "仅支持无宏 XLSX 清单。")
+        if kind == "assets":
+            images = [info for info, _ in topology_images(package)]
     if kind == "accounts":
         content = sanitize_os_account_workbook_bytes(content)
     formulas = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
@@ -152,12 +185,15 @@ def parse_workbook(content: bytes, kind: str, source_file: str) -> dict:
                     raise WorkbookExtractionError("WORKBOOK_CELL_LIMIT", "工作簿单元格总量或行列数超过限制。")
                 values = [_cell(value, cell) for cell, value in zip(row, cached)]
                 matrix.append(values)
-            if kind == "k8s":
+            if kind == "k8s" or (kind == "assets" and is_k8s_sheet_name(sheet.title)):
                 table = _parse_k8s_sheet(sheet.title, matrix)
                 if table is not None:
                     sheets.append(table)
                     comparison.append(table)
-                continue
+                    if kind == "assets":
+                        summary.append({"sheet": sheet.title, "headers": table["headers"],
+                                        "rows": [row["values"] for row in table["rows"]]})
+                    continue
             width = max((index + 1 for values in matrix for index, value in enumerate(values) if value is not None), default=0)
             matrix = [values[:width] + [None] * max(0, width - len(values)) for values in matrix]
             headers = matrix[0] if matrix else []
@@ -173,6 +209,11 @@ def parse_workbook(content: bytes, kind: str, source_file: str) -> dict:
                 ]
             rows = [{"row_number": number, "values": values} for number, values in enumerate(matrix[1:], 2) if any(value is not None for value in values)]
             table = {"name": sheet.title, "headers": headers, "rows": rows}
+            if kind == "assets" and sheet.title == TOPOLOGY_SHEET:
+                table["images"] = images
+                comparison.append(table)
+                sheets.append(table)
+                continue
             comparison.append(table)
             if kind == "assets" and sheet.title == "系统信息":
                 for header_index, data_indices, section in ((0, range(1, min(2, len(matrix))), "system"), (3, range(4, len(matrix)), "operations")):
@@ -182,8 +223,6 @@ def parse_workbook(content: bytes, kind: str, source_file: str) -> dict:
             sheets.append(table)
             if kind == "assets" and sheet.title != "填写说明":
                 summary.append({"sheet": sheet.title, "headers": headers, "rows": [record["values"] for record in rows if not _example(record["values"])]})
-        if kind == "assets" and "系统信息" not in formulas.sheetnames:
-            raise WorkbookExtractionError("SYSTEM_INFO_SHEET_MISSING", "资产清单缺少系统信息 Sheet。")
         if kind == "k8s" and not sheets:
             raise WorkbookExtractionError("WORKBOOK_EMPTY", "容器 K8S 清单没有可读取的表头。")
         if not sheets or not any(sheet["headers"] for sheet in sheets):
@@ -196,6 +235,26 @@ def parse_workbook(content: bytes, kind: str, source_file: str) -> dict:
     finally:
         formulas.close()
         values_book.close()
+
+
+def read_topology_picture(archive_path, source_file: str, image_id: str):
+    suffix = _template_match_path(source_file)
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            members = archive.infolist()
+            if len(members) > MAX_MEMBERS:
+                return None
+            matches = []
+            for info in members:
+                path = _member_template_path(info)
+                if path and (path == suffix or path.endswith("/" + suffix)):
+                    matches.append(info)
+            if len(matches) != 1 or matches[0].file_size > MAX_MEMBER_BYTES or matches[0].flag_bits & 1:
+                return None
+            with zipfile.ZipFile(BytesIO(archive.read(matches[0]))) as book:
+                return next(((descriptor, data) for descriptor, data in topology_images(book) if descriptor["id"] == image_id), None)
+    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile):
+        return None
 
 def prepare_run_extractions(db: Session, run: ReviewRun, parsed: dict | None = None, inherit_from_run_id: int | None = None) -> list:
     """Build unattached rows with encoded payloads and comparisons in a read session."""
@@ -302,8 +361,17 @@ def stage_inherited_extractions(db: Session, source_run_id: int, run: ReviewRun)
 
 
 def compare_sheets(previous: list[dict], current: list[dict], from_run_id: int | None) -> dict:
-    old = {s["name"]: (s.get("headers", []), Counter(_json(r["values"]) for r in s.get("rows", []))) for s in previous}
-    new = {s["name"]: (s.get("headers", []), Counter(_json(r["values"]) for r in s.get("rows", []))) for s in current}
+    def signatures(sheets):
+        return {
+            sheet["name"]: (
+                sheet.get("headers", []),
+                Counter(_json(row["values"]) for row in sheet.get("rows", [])),
+                tuple(image["id"] for image in sheet.get("images", [])),
+            )
+            for sheet in sheets
+        }
+
+    old, new = signatures(previous), signatures(current)
     added, removed = sorted(new.keys() - old.keys()), sorted(old.keys() - new.keys())
     changed = sorted(name for name in old.keys() & new.keys() if old[name] != new[name])
     return {"status": "changed" if added or removed or changed else "unchanged", "from_run_id": from_run_id, "added": added, "removed": removed, "changed": changed}
@@ -454,6 +522,11 @@ def _merge_workbook_sheets(target: list[dict], source: list[dict], review_domain
             current = {"name": name, "headers": list(sheet.get("headers") or []), "rows": []}
             target.append(current)
             by_name[name] = current
+        if sheet.get("images"):
+            current.setdefault("images", []).extend(
+                {**image, "source_review_domain": review_domain, "source_run_id": source_run_id}
+                for image in sheet["images"]
+            )
         previous_headers = list(current.get("headers") or [])
         incoming_headers = list(sheet.get("headers") or [])
         headers = list(previous_headers)
@@ -771,20 +844,17 @@ def _cell(value, formula_cell):
 
 
 def _parse_k8s_sheet(name: str, matrix: list[list]) -> dict | None:
-    header_index = next((index for index, row in enumerate(matrix) if "服务名称" in row and "集群名称" in row), None)
+    header_index = next((index for index, row in enumerate(matrix)
+                         if {"服务名称", "集群名称"} <= {normalize_header(value) for value in row}), None)
     if header_index is None:
         return None
-    headers = matrix[header_index]
-    service_index = headers.index("服务名称")
+    body = matrix[header_index:]
+    width = max((index + 1 for row in body for index, value in enumerate(row) if value is not None), default=0)
+    headers = body[0][:width]
     rows = []
     for row_number, values in enumerate(matrix[header_index + 1:], header_index + 2):
-        if not any(value is not None for value in values):
-            continue
-        if values[0] == "分类" or _example(values):
-            continue
-        if service_index >= len(values) or values[service_index] is None or not str(values[service_index]).strip():
-            continue
-        if not any(value is not None for index, value in enumerate(values) if index != 0):
+        values = values[:width]
+        if is_ignorable_k8s_matrix_row(headers, values):
             continue
         rows.append({"row_number": row_number, "values": values})
     return {"name": name, "headers": headers, "rows": rows}
@@ -879,7 +949,8 @@ def _copy_k8s(source, run, status, changes, error_code=None, error_message=None)
 
 def _sheet_metadata(sheets):
     return [
-        {"name": sheet.get("name"), "headers": sheet.get("headers", []), "row_count": len(sheet.get("rows", []))}
+        {"name": sheet.get("name"), "headers": sheet.get("headers", []), "row_count": len(sheet.get("rows", [])),
+         **({"images": sheet["images"]} if "images" in sheet else {})}
         for sheet in sheets
         if isinstance(sheet, dict)
     ]

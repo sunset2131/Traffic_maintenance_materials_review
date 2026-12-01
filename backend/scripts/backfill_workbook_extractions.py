@@ -4,9 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import sqlite3
 import sys
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -14,10 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import select
 from sqlalchemy.orm import defer
 
-from config import DATABASE_PATH, UPLOAD_DIR
+from config import UPLOAD_DIR
 from db.init_db import init_db
 from db.models import ReviewRun, ReviewTask, WorkbookExtraction
-from db.session import SessionLocal, engine
+from db.session import SessionLocal
 from services.workbook_extraction_service import (
     TEMPLATES,
     _failed,
@@ -54,29 +52,8 @@ def _same_domain_interval_contains(db, run: ReviewRun, source_run_id: int) -> bo
     return any(prior.id == source_run_id for prior in prior_runs_in_review_domain(db, run))
 
 
-def _backup_database() -> Path | None:
-    if DATABASE_PATH is None or not DATABASE_PATH.is_file():
-        return None
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = DATABASE_PATH.with_name(f"{DATABASE_PATH.stem}-before-workbook-backfill-{stamp}{DATABASE_PATH.suffix}")
-    suffix = 1
-    while target.exists():
-        target = DATABASE_PATH.with_name(f"{DATABASE_PATH.stem}-before-workbook-backfill-{stamp}-{suffix}{DATABASE_PATH.suffix}")
-        suffix += 1
-    source_connection = sqlite3.connect(str(DATABASE_PATH))
-    try:
-        backup_connection = sqlite3.connect(str(target))
-        try:
-            source_connection.backup(backup_connection)
-        finally:
-            backup_connection.close()
-    finally:
-        source_connection.close()
-    return target
-
-
 def backfill(apply: bool, backup_file: Path | None = None) -> dict:
-    if apply and engine.dialect.name == "postgresql" and (backup_file is None or not backup_file.is_file() or backup_file.stat().st_size == 0):
+    if apply and (backup_file is None or not backup_file.is_file() or backup_file.stat().st_size == 0):
         raise ValueError("PostgreSQL 回填前请停止应用并执行 pg_dump，然后用 --backup-file 指定有效备份文件；本工具不自动备份 PostgreSQL。")
     init_db()
     prepared = []
@@ -114,7 +91,7 @@ def backfill(apply: bool, backup_file: Path | None = None) -> dict:
                 parsed = {kind: _failed("BACKFILL_READ_FAILED", "原始 ZIP 读取失败，无法回填。") for kind in TEMPLATES.get(rule_family(_review_domain(run)), {"interfaces": None, "assets": None})}
                 prepared.append({"run_id": run.id, "action": "archive_error", "parsed": parsed})
 
-    backup = (backup_file if engine.dialect.name == "postgresql" else _backup_database()) if apply else None
+    backup = backup_file if apply else None
     if apply:
         with SessionLocal() as db:
             try:

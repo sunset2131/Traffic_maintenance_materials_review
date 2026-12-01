@@ -41,7 +41,7 @@ POST /api/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry
 除原始工作簿快照外，后端另提供 `GET /api/systems/{system_id}/monitor-commands?run_id={run_id}`，按已有提取快照返回六类双 Shell 监控命令参考。该端点仍是只读生成接口：不解析上传 ZIP、不调用 AI、不访问被监控目标、不执行或保存命令，也不改动原 `/extractions` JSON。此后端改动不包含前端视图；调用方自行展示与选择 Bash/PowerShell 命令。
 
 - `run_id` 可选，必须为正整数；省略时读取最新轮次。成功为 HTTP `200`、`Cache-Control: no-store`；系统不存在为 `404 SYSTEM_NOT_FOUND`，轮次不存在/不属于系统为 `404 REVIEW_RUN_NOT_FOUND`，非法参数为 `422`。
-- 顶层返回 `system_id`、`review_run_id`、`run_no`、`domain`、`review_domain`、`system_type`、`generator_version`、`workbook_states`、`categories`。类别固定顺序为 `host`、`disk`、`database`、`middleware_business`、`interface`、`container`；无数据类别仍返回空 `items`。
+- 顶层返回 `system_id`、`review_run_id`、`run_no`、`domain`、`review_domain`、`system_type`、`generator_version`、`workbook_states`、`categories`。类别固定顺序为 `host`、`disk`、`database`、`middleware_business`、`interface`、`container`。无数据类别仍返回空 `items`。同一材料域的内嵌与独立容器表同时有记录时，该域的容器命令暂停生成，响应额外返回 `warnings`，其中 `code=DUPLICATE_K8S_SOURCE` 并附 `review_domain`。
 - 各类只从本文字段映射中的指定 Sheet 与表头读取：OS 主机不从账号清单推断；OS `6.1` 仍不作为来源；BM/S 数据库主机与服务端口分列生成；接口仅使用接口清单 URL；容器 context 不从集群名猜测。明确标注的模板示例和全空行跳过；不能自动识别所有示例或说明文字，不去重或跨行、跨表关联。
 - `item_id` 在同一快照中唯一，不能用作跨轮资产主键。每项含标题、`check_type`、可确认的 `target`、总体 `readiness`、`missing_parameters`、`warnings`、`source` 及 `commands.bash/powershell`。来源保留工作簿、原始来源轮次、提取状态、Sheet 下标/名称、原 Excel 行号和命令所用列名/下标。重复目标仍逐行保留。
 - OS 交维设备清单中的 `存储网IP` 是该主机地址，会生成主机检查；`外接存储IP（如有使用需填写）` 属于另一设备，不会作为该行主机目标。
@@ -141,6 +141,18 @@ OS 没有独立程序清单；主机名称可读取其账号表或规划表的�
 `headers` 有序，允许 null、重复表头和换行；每行有原 Excel `row_number` 和相应 `values` 数组，全空行跳过。值可为字符串、数字、布尔值或 null；日期/时间转为 ISO 字符串；无缓存结果的公式为 `{"formula":"=...","cached":false}`，不能作为有效 IP/端口，也不应直接执行。OS 账号表密码列删除，公式和批注清除，密码不会进入快照或变化比较；原上传 ZIP 保留原文件。
 
 普通资产、接口、OS 设备/账号工作表保留非空示例、说明行和重复记录，仅 K8S 过滤定义中的分组/示例行。导入真实资产时调用方需过滤示例并验证内容。`row_number` 仅用于定位某轮原行；重排序会变，同名主机/接口/程序允许存在，不能仅用名称或行号做跨轮实体身份。
+
+### 系统拓扑图
+
+B/M/S 的资产配置管理检查要求在 `8.1` 或 `5.1` 系统资产表的「系统拓扑图」工作表中嵌入至少一张本系统的图片。支持插入到工作表的 PNG、JPEG、GIF 和 WebP 图片，每张最多 12 MiB、2400 万像素，最多展示 8 张不同图片。请替换随包附带的示例图。空表、图名、外链或其他工作表中的图片均无法满足该关键项。程序在审核中校验图片存在和可读取性。
+
+`GET /api/systems/{system_id}/extractions/metadata` 的「系统拓扑图」工作表可附带 `images`，条目包含 `id`、`media_type`、`width`、`height`。合并范围时，条目还带 `source_review_domain` 和 `source_run_id`。单轮范围使用资产工作簿的 `source_run_id`。前端按工作表显示图片，支持按来源域查看和点击放大。
+
+```http
+GET /api/systems/{system_id}/runs/{source_run_id}/extractions/topology/{image_id}
+```
+
+图片接口返回经过类型校验的原始图片，要求该图在指定系统的来源轮次中登记。启用材料脱敏时，元数据回传 `image_preview_restricted: true`，图片接口返回 `403 TOPOLOGY_PREVIEW_RESTRICTED`。原始 ZIP 不可用时返回 `404 TOPOLOGY_ARCHIVE_MISSING`。新处理的提取快照保存图片描述，已保存的旧审核结论继续按当时结果展示。
 
 `changes` 包含 `status`（baseline/unchanged/changed/unavailable）、`from_run_id` 及 `added`、`removed`、`changed`，后三者都是 **Sheet 名数组**，不是主机/程序变化列表，也没有单元格差异。重排数据行不算变化，重复行数量或表头变化算变化；资产系统信息即使不返回普通表也可能出现在变化中，仅修改 OS 密码不算变化。需要行级同步时保存快照自行比较。
 

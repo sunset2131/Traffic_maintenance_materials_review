@@ -133,7 +133,7 @@ echo [Preflight] Checking frontend release...
 call :check_frontend || exit /b 1
 echo [Preflight] Checking backend imports and database schema...
 pushd "%PROJECT_ROOT%backend" || exit /b 1
-"%PROJECT_PYTHON%" -B -c "import fastapi,sqlalchemy,alembic,psycopg,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); import main; from db.schema import require_current_schema; main.engine.dialect.name != 'postgresql' or require_current_schema(main.engine)"
+"%PROJECT_PYTHON%" -B -c "import fastapi,sqlalchemy,alembic,psycopg,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); import main; from db.schema import require_current_schema; require_current_schema(main.engine)"
 set "CHECK_RESULT=!errorlevel!"
 popd
 if not "!CHECK_RESULT!"=="0" (

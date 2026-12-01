@@ -7,7 +7,7 @@ import re
 
 from sqlalchemy import inspect, select, text
 
-from config import DATA_DIR, DATABASE_PATH
+from config import DATA_DIR
 
 from .models import Base
 from .session import engine
@@ -16,15 +16,23 @@ from services.domain_catalog import business_domain, canonical_review_domain
 from services.system_service import normalize_system_name
 
 logger = logging.getLogger(__name__)
+DATABASE_PATH = None
 
 
 def init_db() -> None:
-    """Check PostgreSQL revisions or upgrade legacy SQLite tables at startup."""
+    """Check the application schema; injected legacy engines are for offline fixtures."""
     if engine.dialect.name == "postgresql":
         from .schema import require_current_schema
         require_current_schema(engine)
         logger.info("数据库: PostgreSQL（schema 已验证）")
         return
+    upgrade_legacy_sqlite()
+
+
+def upgrade_legacy_sqlite() -> None:
+    """Upgrade an explicitly injected SQLite copy for historical imports."""
+    if engine.dialect.name != "sqlite":
+        raise ValueError("旧库升级只接受 SQLite 工作副本。")
     db_dir = DATABASE_PATH.parent if DATABASE_PATH is not None else DATA_DIR
     db_dir.mkdir(parents=True, exist_ok=True)
     _preserve_legacy_handover_tables()

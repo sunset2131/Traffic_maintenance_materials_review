@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from config import UPLOAD_DIR
@@ -213,6 +213,8 @@ def _calculate(
         requested_review = task.requested_review_domain or basis["previous_report"].get("review_domain") or task.requested_domain or basis["previous_report"].get("domain")
         if requested_review:
             pipeline_kwargs["requested_domain"] = requested_review
+        if basis.get("legacy_bm") and stored_review_domain(requested_review, None) == "B":
+            pipeline_kwargs["legacy_bm"] = True
         raw_report = pipeline_runner(zip_bytes, **pipeline_kwargs)
         merged_report = merge_recheck_report(
             previous_report=basis["previous_report"],
@@ -336,6 +338,18 @@ def _persist_result(
             run.source_base_run_id = task.source_base_run_id
             cleanup_paths = set()
             if task_input.material_domain_action == "switch_domain":
+                if db.get_bind().dialect.name == "postgresql":
+                    from services.asset_ledger.sync import ERROR_STATES, enqueue_sync, sync_run
+                    db.flush()
+                    validated = sync_run(db, run.id, domain_locked=True)
+                    expected = {"os_device", "os_host_account"} if validated["review_domain"] == "S-OS" else {"system_profile"}
+                    invalid = next((item for item in validated["tables"] if item["status"] in ERROR_STATES
+                                    or (item["table_code"] in expected and item["status"] != "ready")), None)
+                    if invalid:
+                        detail = (invalid.get("error_detail") or {}).get("summary") or invalid["error_code"] or f"缺少有效清单：{invalid['table_code']}"
+                        raise ReviewTaskRunError("TARGET_ASSET_VALIDATION_FAILED", f"目标域台账校验失败，原域已保留。{detail}")
+                    job = enqueue_sync(db, run)
+                    db.execute(text("UPDATE asset.asset_ledger_sync_jobs SET status='succeeded', updated_at=now() WHERE id=:id"), {"id": job["id"]})
                 cleanup_paths = remove_source_domain(db, system, task_input.source_review_domain,
                                                      current_task_id=task.id, error_type=ReviewTaskRunError)
                 run.domain_switch_applied = True
@@ -353,7 +367,7 @@ def _persist_result(
             task.error_message = None
             task.request_payload_json = None
             from config import ASSET_QA_ENABLED
-            if db.get_bind().dialect.name == "postgresql":
+            if db.get_bind().dialect.name == "postgresql" and task_input.material_domain_action != "switch_domain":
                 try:
                     with db.begin_nested():
                         from services.asset_ledger.sync import enqueue_sync

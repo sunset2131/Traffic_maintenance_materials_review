@@ -148,9 +148,11 @@ localinstall\runtime\python\python.exe -c "import pymupdf,pythoncom,win32com.cli
 
 ### PostgreSQL
 
-生产推荐 PostgreSQL 15（psycopg 3）。Windows Server 2016 使用 PostgreSQL 15 的最新补丁版。SQLite 仍可用于开发或轻量部署。
+后端仅支持 PostgreSQL，使用 psycopg 3。启动前在 `.env` 设置 `DATABASE_URL`，停服备份后使用 `python backend/scripts/manage_database.py upgrade` 升级结构，并用同一脚本的 `check` 验证版本。
 
-切换 PostgreSQL 需要先初始化 schema，再预检并迁移旧 SQLite；仅修改 `DATABASE_URL` 不会带入历史数据。迁移、备份、导入和回滚步骤见 [PostgreSQL 部署与迁移](docs/postgresql-migration.md)。实际 `.env` 和业务数据库不会自动切换。
+历史 SQLite 可用独立迁移工具预检并导入空的 PostgreSQL 目标库。迁移、备份、导入和回滚步骤见 [PostgreSQL 部署与迁移](docs/postgresql-migration.md)。
+
+资产校验升级的 Alembic revision 为 `20261202_01`。系统信息第 2 行校验系统名称与所属域，系统等级可留空。证书填报后逐行校验四项必填，容器内嵌和独立清单同一轮只填写一份。台账写入和审核报告均提供可定位至工作表和行号的错误详情，见 [资产台账接口手册](docs/asset-ledger-integration.md)。
 
 ## 配置说明
 
@@ -188,7 +190,7 @@ SMTP_USE_SSL=true
 | 前端 | Vue 3、Vite 8、Tailwind CSS 4、Motion、Lucide Icons |
 | HTTP 客户端 | Axios |
 | 后端 | Python、FastAPI、Uvicorn |
-| 数据库 | SQLAlchemy 2、PostgreSQL 15 或 SQLite（WAL） |
+| 数据库 | SQLAlchemy 2、PostgreSQL、psycopg 3 |
 | AI | OpenAI Python SDK、OpenAI 兼容 Chat Completions API |
 | 解析 | python-docx、openpyxl、xlrd、pdfplumber、chardet、antiword、pywin32（Windows） |
 | 报告 | ReportLab、Beautiful Soup、Python `smtplib` |
@@ -299,7 +301,7 @@ OS 标准清单使用 `GET /api/systems/{system_id}/extractions` 返回：
 
 接口按原表头和行返回，不使用 AI 生成摘要。6.1 只审核、不提取。账号密码列不进入台账、比较快照、审核 AI 输入或证据预览；账号表公式和批注会同步清除。原始上传 ZIP 保留原文件。复审重新提取本轮提供的清单，缺失表沿用可用历史，旧轮快照不覆盖。
 
-旧 SQLite 数据库启动时会自动扩展工作簿类型约束和分类/名称字段，并保留原快照。前端使用 `review_domain=S-OS`、`domain=S`、`system_type=OS纳管` 展示 OS 分类及 `workbooks.devices/accounts`。
+OS 分类使用 `review_domain=S-OS`、`domain=S`、`system_type=OS纳管`，工作簿见 `workbooks.devices/accounts`。
 
 ## 主要 API
 
@@ -350,7 +352,7 @@ OS 标准清单使用 `GET /api/systems/{system_id}/extractions` 返回：
 │   └── vite.config.js        # Vite 服务和后端代理
 ├── resources/
 │   └── material-templates/   # 随项目分发的正式模板
-├── data/                     # SQLite 和运行时数据
+├── data/                     # 运行时数据和历史备份
 ├── uploads/                  # 上传 ZIP 留存目录
 └── outputs/                  # 输出目录
 ```
@@ -361,7 +363,7 @@ OS 标准清单使用 `GET /api/systems/{system_id}/extractions` 返回：
 
 生产数据包括系统、别名、上传会话、审核任务、审核轮次、检查项、负责人、通知记录、信息提取快照和 PostgreSQL 台账。即使交维邮件功能关闭，历史邮件和附件仍会保留。
 
-运行中备份必须使用安全快照或数据库原生备份；不要只复制正在写入的 `.db` 主文件。更稳妥的方式是停服、完成 SQLite checkpoint 后复制，或使用 PostgreSQL 备份。生产目录中的 `.env`、`data/`、`uploads/` 和 `outputs/` 必须单独保留。
+使用 `pg_dump` 备份 PostgreSQL，并验证备份可恢复。生产目录中的 `.env`、`data/`、`uploads/` 和 `outputs/` 须单独保留。回滚时恢复匹配代码版本的 PostgreSQL 备份。
 
 审核使用单 API 协调器串行启动独立子进程；一次审核内部的检查项可按 `REVIEW_ITEM_CONCURRENCY` 有限并发。Windows 通过 pywin32 Job Object 管理本次审核进程树，并使用 Mutex 防止同库重复启动协调器。
 

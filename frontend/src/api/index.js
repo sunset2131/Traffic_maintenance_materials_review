@@ -212,6 +212,12 @@ export function fetchExtractionRows(systemId, params, signal) {
   return api.get(`/systems/${systemId}/extractions/rows`, { params, signal }).then((response) => response.data)
 }
 
+export function fetchTopologyImage(systemId, runId, imageId, signal) {
+  return api.get(`/systems/${systemId}/runs/${runId}/extractions/topology/${encodeURIComponent(imageId)}`, {
+    responseType: 'blob', signal,
+  }).then((response) => response.data)
+}
+
 export function fetchAssetSummary(systemId, params = {}, signal) {
   return api.get(`/systems/${systemId}/extractions/assets-summary`, { params, signal }).then((response) => response.data)
 }

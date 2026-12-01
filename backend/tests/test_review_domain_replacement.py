@@ -30,6 +30,23 @@ from services.review_task_service import ReviewTaskError, claim_next_task, creat
 from services.review_upload_service import ReviewUploadError, create_upload, queue_review_task
 
 
+def valid_extraction(domain):
+    from services.asset_ledger.registry import UPDATED_TEMPLATE_HEADERS
+    from services.workbook_extraction_service import TEMPLATES
+
+    if domain == "S-OS":
+        return {
+            kind: {"status": "ready", "source_file": TEMPLATES[domain][kind],
+                   "sheets": [{"name": TABLES[code]["sheet"], "headers": [label for label, _ in TABLES[code]["fields"]], "rows": []}]}
+            for kind, code in (("devices", "os_device"), ("accounts", "os_host_account"))
+        }
+    fields = UPDATED_TEMPLATE_HEADERS["system_profile"]
+    values = {"system_name": "目标系统", "business_domain": domain}
+    profile = {"name": "系统信息", "headers": [label for label, _ in fields],
+               "rows": [{"row_number": 2, "values": [values.get(code) for _, code in fields]}]}
+    return {"assets": {"status": "ready", "source_file": TEMPLATES[domain]["assets"], "sheets": [], "comparison": [profile]}}
+
+
 def full_report(category, passed=False):
     rules = load_rules()
     selected = [rule for rule in rules if rule_family(category) in rule["domains"]]
@@ -71,7 +88,8 @@ class ReplacementCases:
         self.assertEqual(claim_next_task(self.Session), task_id)
         with self.Session() as db:
             target = db.get(ReviewTask, task_id).requested_review_domain
-        with patch("services.review_task_runner.UPLOAD_DIR", self.root), patch("services.review_task_runner._extract_workbooks", return_value=extraction or {}):
+        parsed = valid_extraction(target) if extraction is None else extraction
+        with patch("services.review_task_runner.UPLOAD_DIR", self.root), patch("services.review_task_runner._extract_workbooks", return_value=parsed):
             run_review_task(self.Session, task_id, pipeline_runner=pipeline or (lambda *_args, **_kwargs: full_report(target, passed)))
         with self.Session() as db:
             return db.get(ReviewTask, task_id)
@@ -403,6 +421,34 @@ class SQLiteReplacementTests(ReplacementCases, unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
 class PostgreSQLReplacementTests(ReplacementCases, unittest.TestCase):
+    def test_invalid_target_workbook_preserves_source_domain_and_ledger(self):
+        from services.asset_ledger.registry import UPDATED_TEMPLATE_HEADERS
+        from services.workbook_extraction_service import TEMPLATES
+
+        system_id, old = self.create_system()
+        with self.Session() as db:
+            source = db.get(ReviewRun, old["M"])
+            from services.asset_ledger.sync import _audit
+            _audit(db, source)
+            db.execute(text("INSERT INTO asset.asset_middlewares(system_id,review_domain,middleware_name,server_name) "
+                            "VALUES (:system,'M','Nginx','source-host')"), {"system": system_id})
+            db.commit()
+        fields = UPDATED_TEMPLATE_HEADERS["system_profile"]
+        record = {"system_name": "目标系统", "business_domain": "M域OA类"}
+        info = {"name": "系统信息", "headers": [name for name, _ in fields],
+                "rows": [{"row_number": 2, "values": [record.get(code) for _, code in fields]}]}
+        task = self.execute(self.create_task(system_id), extraction={
+            "assets": {"status": "ready", "source_file": TEMPLATES["B"]["assets"],
+                       "sheets": [{"name": "中间件清单", "headers": [], "rows": []}], "comparison": [info]},
+        })
+        self.assertEqual(task.error_code, "TARGET_ASSET_VALIDATION_FAILED")
+        self.assertFalse(task.domain_switch_applied)
+        with self.Session() as db:
+            self.assertIsNotNone(db.get(ReviewRun, old["M"]))
+            self.assertIsNone(db.scalar(select(ReviewRun.id).where(ReviewRun.system_id == system_id, ReviewRun.review_domain == "B")))
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM asset.asset_middlewares WHERE system_id=:system AND review_domain='M'"),
+                                       {"system": system_id}), 1)
+
     @classmethod
     def setUpClass(cls):
         cls.name = "review_test_switch_" + uuid4().hex
@@ -527,7 +573,8 @@ class PostgreSQLReplacementTests(ReplacementCases, unittest.TestCase):
         from services.review_domain_lock import lock_domain
         system_id, _old = self.create_system()
         with self.Session() as db:
-            db.execute(text("INSERT INTO asset.asset_projection_jobs(system_id,review_domain) VALUES (:system,'M') ON CONFLICT DO NOTHING"), {"system": system_id})
+            db.execute(text("INSERT INTO asset.asset_projection_jobs(system_id,review_domain,updated_at) VALUES (:system,'M','1970-01-01') "
+                            "ON CONFLICT (system_id,review_domain) DO UPDATE SET updated_at=EXCLUDED.updated_at"), {"system": system_id})
             db.commit()
         entered, release = threading.Event(), threading.Event()
         def gated(db, system, domain):

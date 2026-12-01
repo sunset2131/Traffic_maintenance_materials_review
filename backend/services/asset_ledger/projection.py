@@ -6,6 +6,7 @@ from sqlalchemy import delete, select, text
 from db.models import AssetFact, AssetIndex, AssetKey, ReviewRun
 from services.asset_common import decode, encode, field
 from services.asset_ledger.registry import allowed_tables
+from services.asset_ledger.sync import ERROR_STATES
 from services.review_domain_lock import lock_domain
 
 KINDS = {"system_profile": "system", "system_operations": "owner", "physical_host": "host", "cloud_host": "host", "os_device": "host", "database_server": "database", "filesystem_plan": "disk", "user_plan": "user", "os_host_account": "user", "middleware": "middleware", "interface": "interface", "k8s_service": "container", "certificate": "certificate"}
@@ -44,9 +45,9 @@ def build_current_ledger_assets(db, index):
     previous = decode(index.coverage_json, {})
     index.coverage_json = encode({**previous, "projection_version": INDEX_VERSION, "authority": "asset_ledger", "facts": total, "truncated": truncated,
                                  "ledger_tables": {row.table_code: row.status for row in instances}})
-    required = {code for code, item in allowed_tables(index.review_domain).items() if code in {"system_profile", "system_operations", "interface", "os_device", "os_host_account"}}
+    required = {"os_device", "os_host_account"} if index.review_domain == "S-OS" else {"system_profile"}
     state_map = {row.table_code: row.status for row in instances}
-    index.assets_status = "partial" if truncated or any(state_map.get(code) in {None, "absent", "failed", "schema_mismatch", "stale"} for code in required) or any(row.status in {"failed", "schema_mismatch"} for row in instances) else "ready"
+    index.assets_status = "partial" if truncated or any(state_map.get(code) != "ready" for code in required) or any(row.status in ERROR_STATES for row in instances) else "ready"
     index.updated_at = datetime.utcnow()
     return True
 

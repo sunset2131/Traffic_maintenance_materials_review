@@ -5,26 +5,27 @@
 
 export const DEFAULT_OS_HOST_COUNT = 100
 
+// 中间件 A/B/C 级系统系数 G 为固定参数，不支持前端修改
+export const MIDDLEWARE_GRADE_FACTORS = Object.freeze({
+  factorA: 1.4,
+  factorB: 1,
+  factorC: 0.8,
+})
+
 export const DEFAULT_MIDDLEWARE_PARAMS = Object.freeze({
   countA: 30,
   countB: 0,
   countC: 0,
-  factorA: 1.4,
-  factorB: 1,
-  factorC: 0.8,
   monthlyProjects: 1,
   systemCount: 1,
 })
 
 export const MIDDLEWARE_PARAM_FIELDS = [
-  { key: 'countA', label: 'A级中间件数量（个/套）', step: '1', group: 'count' },
-  { key: 'countB', label: 'B级中间件数量（个/套）', step: '1', group: 'count' },
-  { key: 'countC', label: 'C级中间件数量（个/套）', step: '1', group: 'count' },
-  { key: 'factorA', label: 'A级系统系数 G', step: '0.1', group: 'factor' },
-  { key: 'factorB', label: 'B级系统系数 G', step: '0.1', group: 'factor' },
-  { key: 'factorC', label: 'C级系统系数 G', step: '0.1', group: 'factor' },
-  { key: 'monthlyProjects', label: '工程数量(每月)', step: '1', group: 'other' },
-  { key: 'systemCount', label: '系统数量', step: '1', group: 'other' },
+  { key: 'countA', label: 'A级中间件数量（个/套）', step: '1' },
+  { key: 'countB', label: 'B级中间件数量（个/套）', step: '1' },
+  { key: 'countC', label: 'C级中间件数量（个/套）', step: '1' },
+  { key: 'monthlyProjects', label: '工程数量(每月)', step: '1' },
+  { key: 'systemCount', label: '系统数量', step: '1' },
 ]
 
 export function toSafeNumber(value) {
@@ -392,9 +393,9 @@ export function calculateMiddlewareWorkload(rawParams) {
     countA: toSafeNumber(rawParams?.countA),
     countB: toSafeNumber(rawParams?.countB),
     countC: toSafeNumber(rawParams?.countC),
-    factorA: toSafeNumber(rawParams?.factorA),
-    factorB: toSafeNumber(rawParams?.factorB),
-    factorC: toSafeNumber(rawParams?.factorC),
+    factorA: MIDDLEWARE_GRADE_FACTORS.factorA,
+    factorB: MIDDLEWARE_GRADE_FACTORS.factorB,
+    factorC: MIDDLEWARE_GRADE_FACTORS.factorC,
     monthlyProjects: toSafeNumber(rawParams?.monthlyProjects),
     systemCount: toSafeNumber(rawParams?.systemCount),
   }

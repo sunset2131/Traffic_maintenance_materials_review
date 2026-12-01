@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-REGISTRY_VERSION = 3
+REGISTRY_VERSION = 5
 
 
 def _fields(value: str) -> tuple[tuple[str, str], ...]:
@@ -68,6 +68,23 @@ HEADER_VARIANTS = {
         _fields("模块名=module_name;服务器=server_name;数据库用户=database_user;处理时间=handled_at_text;数据源配置文件位置=data_source_config_path"),
     ),
 }
+
+UPDATED_TEMPLATE_HEADERS = {
+    "system_profile": _fields("系统名称=system_name;所属域=business_domain;系统等级=system_level;使用状态=usage_status;环境=environment;系统架构=architecture;系统概述=system_overview;是否一级云=tier1_cloud_status;是否二级云（包括x86、三水等）=tier2_cloud_status;工程频率/月=engineering_frequency_per_month;使用人=system_users;保障渠道=support_channel;数据库版本=database_version;前台访问地址/域名=frontend_url;控制台地址=console_url;备注=remarks"),
+    "physical_host": _fields("主机名=host_name;物理机=physical_machine;主机类型=host_type;操作系统内核版本=os_kernel_version;交维情况=handover_status;CPU (颗)=cpu_cores;内存 (GB)=memory_gb;内存品牌/频率=memory_brand_frequency;内置盘（GB）=internal_disk_gb;硬盘类型/品牌=disk_type_brand;VIP=vip;业务网IPV4=business_ipv4;映射IP=mapped_ip;承载网IP=bearer_network_ip;存储网IP=storage_network_ip;网卡 （块）=nic_count;HBA卡 （块）=hba_count;登录端口=login_port;部署应用/模块=deployed_application;部署位置 源码位置：/u01/=deployment_path;机房位置=room_location;机柜位置=cabinet_location;序列号=serial_number;注意事项=notes;目前存在的问题=current_issues"),
+    "cloud_host": _fields("名称=host_name;主机类型=host_type;操作系统内核版本=os_kernel_version;交维情况=handover_status;CPU (颗)=cpu_cores;内存 (GB)=memory_gb;内存品牌/频率=memory_brand_frequency;内置盘（GB）=internal_disk_gb;硬盘类型/品牌=disk_type_brand;VIP=vip;业务网IPV4=business_ipv4;映射IP=mapped_ip;承载网IP=bearer_network_ip;存储网IP=storage_network_ip;登录端口=login_port;部署应用/模块=deployed_application;部署位置 源码位置：/u01/=deployment_path;机房位置=room_location;注意事项=notes"),
+    "filesystem_plan": _fields("主机名/主机组=host_or_group;IP地址=ip_address;挂载点&目录=mount_path;是否镜像=is_mirrored;是否共享=is_shared;外置存储=external_storage;容量(GB)=capacity_gb;用途说明=purpose;所属vg=volume_group;lv名称=logical_volume_name;备注=remarks"),
+    "user_plan": _fields("主机名/主机组=host_or_group;IP地址=ip_address;帐号名=account_name;用户ID=user_id_text;主组名=primary_group;组ID=group_id_text;关联组=associated_groups;路径目录=home_path;用途=purpose"),
+}
+
+for table_code, updated_headers in UPDATED_TEMPLATE_HEADERS.items():
+    existing_fields = TABLES[table_code]["fields"]
+    existing_codes = {column for _, column in existing_fields}
+    HEADER_VARIANTS[table_code] = (*HEADER_VARIANTS.get(table_code, (existing_fields,)), updated_headers)
+    TABLES[table_code]["fields"] = existing_fields + tuple(
+        (header, column) for header, column in updated_headers if column not in existing_codes
+    )
+
 NUMERIC_FIELDS = {"cpu_cores", "memory_gb", "internal_disk_gb", "nic_count", "hba_count", "capacity_gb", "memory_limit_g", "memory_request_g", "cpu_limit_m", "cpu_request_m", "replica_count", "remaining_days"}
 DATE_FIELDS = {"online_at", "os_maintenance_end_at", "handled_at_text", "issue_date", "expiry_date"}
 

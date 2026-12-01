@@ -211,7 +211,7 @@
             </div>
 
             <!-- 搜索框 -->
-            <div class="relative w-52 sm:w-64">
+            <div v-if="!isTopologySheet" class="relative w-52 sm:w-64">
               <Search :size="15" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 v-model="searchQuery"
@@ -246,7 +246,7 @@
               class="shrink-0 rounded-full px-1.5 py-0.5 text-[0.68rem] leading-none"
               :class="activeIdx === idx ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'"
             >
-              {{ item.row_count }}
+              {{ item.isTopology ? `${item.images.length} 张` : item.row_count }}
             </span>
             <span
               v-if="item.isChanged"
@@ -271,7 +271,8 @@
             <span class="rounded bg-blue-50/80 px-2 py-0.5 text-xs font-medium text-blue-700 border border-blue-200/60">
               {{ currentSheet.sourceTitle }}
             </span>
-            <span>共 <strong class="font-semibold text-slate-700">{{ currentSheet.row_count }}</strong> 条记录 · <strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列</span>
+            <span v-if="isTopologySheet">共 <strong class="font-semibold text-slate-700">{{ topologyImages.length }}</strong> 张图片</span>
+            <span v-else>共 <strong class="font-semibold text-slate-700">{{ currentSheet.row_count }}</strong> 条记录 · <strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列</span>
             <span
               v-if="currentSheet.sourceType === 'accounts'"
               class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500 border border-slate-200/60"
@@ -300,18 +301,25 @@
                   {{ opt.label }}
                 </button>
               </div>
-              <span v-if="sourceDomainFilter !== 'all'" class="text-slate-400">
+              <span v-if="sourceDomainFilter !== 'all' && !isTopologySheet" class="text-slate-400">
                 共 {{ totalRows }} 条来源域记录
               </span>
             </template>
-            <span v-if="searchQuery" class="text-xs sm:text-[0.8125rem] text-slate-500">
+            <span v-if="searchQuery && !isTopologySheet" class="text-xs sm:text-[0.8125rem] text-slate-500">
               筛选出 <strong class="text-blue-600 font-semibold">{{ totalRows }}</strong> 条符合条件
             </span>
           </div>
         </div>
 
         <!-- 表格内容：vxe-table 提供固定表头/固定列、列宽拖拽与溢出提示 -->
-        <div v-if="currentSheet" ref="gridWrap" class="extract-grid-wrap">
+        <TopologySheet
+          v-if="isTopologySheet"
+          :system-id="systemId"
+          :images="topologyImages"
+          :restricted="currentSheet.image_preview_restricted"
+          :source-round="roundText"
+        />
+        <div v-else-if="currentSheet" ref="gridWrap" class="extract-grid-wrap">
           <vxe-table
             :key="gridKey"
             class="extract-grid"
@@ -393,7 +401,7 @@
             </template>
           </vxe-table>
         </div>
-        <div v-if="currentSheet" class="flex items-center justify-end gap-3 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+        <div v-if="currentSheet && !isTopologySheet" class="flex items-center justify-end gap-3 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
           <span>第 {{ page + 1 }} / {{ Math.max(1, Math.ceil(totalRows / PAGE_SIZE)) }} 页 · 每页 {{ PAGE_SIZE }} 条</span>
           <button type="button" class="rounded border px-2 py-1 disabled:opacity-40" :disabled="rowLoading || page === 0" @click="page -= 1">上一页</button>
           <button type="button" class="rounded border px-2 py-1 disabled:opacity-40" :disabled="rowLoading || (page + 1) * PAGE_SIZE >= totalRows" @click="page += 1">下一页</button>
@@ -479,6 +487,7 @@ import VxeTable from 'vxe-table/es/table/index.js'
 import VxeColumn from 'vxe-table/es/column/index.js'
 import AppCard from '../ui/AppCard.vue'
 import LedgerHistoryDrawer from '../assets/LedgerHistoryDrawer.vue'
+import TopologySheet from './TopologySheet.vue'
 import { downloadSystemExtractionsXlsx, fetchAssetSummary, fetchExtractionMetadata, fetchExtractionRows, retryAssetSummary, scopeParams } from '../../api'
 import { readBlobError, readError, reviewDomainLabel, reviewDomainOf, saveBlob } from '../../lib/format'
 // 语言包与完整 CSS 由共享模块安装；提取台账和资产检索表格复用同一份。
@@ -699,10 +708,16 @@ const allSheets = computed(() => {
     const changedSet = new Set([...(workbook.changes?.changed || []), ...(workbook.changes?.added || [])])
     workbook.sheets.forEach((sheet) => {
       if (sheet.name.includes('填写说明')) return
+      const isTopology = kind === 'assets' && sheet.name === '系统拓扑图'
       // 合并模式下工作簿的 source_run_id 只是首个可用来源，挂到每个 Sheet 上会误导，故只在单轮模式显示。
       const sourceRound = !isMerged.value && workbook.source_run_id ? roundText(workbook.source_run_id) : ''
       list.push({
         ...sheet,
+        isTopology,
+        images: (sheet.images || []).map(image => ({
+          ...image,
+          source_run_id: image.source_run_id || workbook.source_run_id,
+        })),
         sourceType: kind,
         sourceTitle: label,
         sourceRoundText: sourceRound ? `数据来自 ${sourceRound}` : '',
@@ -737,6 +752,10 @@ watch(categoryOptions, (options) => {
 })
 
 const currentSheet = computed(() => displaySheets.value[activeIdx.value] || null)
+const isTopologySheet = computed(() => Boolean(currentSheet.value?.isTopology))
+const topologyImages = computed(() => (currentSheet.value?.images || []).filter(image => (
+  sourceDomainFilter.value === 'all' || image.source_review_domain === sourceDomainFilter.value
+)))
 
 // 当前工作表所属工作簿的各来源（合并模式）：既用于来源域筛选，也用于陈旧提示。
 const currentSheetSources = computed(() => {
@@ -964,7 +983,7 @@ async function loadRows() {
   pageRows.value = []
   rowError.value = ''
   const sheet = currentSheet.value
-  if (!sheet || !props.systemId) {
+  if (!sheet || sheet.isTopology || !props.systemId) {
     totalRows.value = 0
     rowLoading.value = false
     return

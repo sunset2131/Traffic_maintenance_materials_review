@@ -1,17 +1,23 @@
 """Run-scoped standardized workbook extraction APIs."""
+import json
 import logging
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.orm import load_only
 from starlette.concurrency import run_in_threadpool
 
+from config import MATERIAL_PRIVACY_REDACTION_ENABLED
 from db.session import SessionLocal
-from db.models import ReviewRun, System
+from db.models import ReviewRun, System, WorkbookExtraction
 from services.domain_catalog import ReviewDomainError, category_fields, normalize_review_domain_filter, stored_review_domain
 from services.report_export import ReportExportLimitError, report_response_headers, sanitize_filename_component, system_display_name
 from services.workbook_export import build_extractions_xlsx, build_monitor_xlsx
 from services.monitor_command_service import generate_monitor_commands
-from services.workbook_extraction_service import enqueue_summary_retry, list_run_extractions
+from services.source_evidence import EvidencePreviewError, _archive_for_run
+from services.topology_image import TOPOLOGY_SHEET
+from services.workbook_extraction_service import enqueue_summary_retry, list_run_extractions, read_topology_picture
 from services.request_runtime import run_heavy
 
 router = APIRouter(tags=["标准清单信息"])
@@ -77,6 +83,9 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
                     "name": sheet["name"],
                     "headers": sheet.get("headers", []),
                     "row_count": sheet.get("row_count", len(sheet.get("rows", []))),
+                    **({"images": sheet.get("images", []),
+                        "image_preview_restricted": MATERIAL_PRIVACY_REDACTION_ENABLED}
+                       if sheet["name"] == TOPOLOGY_SHEET else {}),
                 }
                 for sheet in workbook["sheets"]
             ]
@@ -109,6 +118,41 @@ async def get_extraction_metadata(system_id: int, run_id: int | None = Query(Non
 @router.get("/systems/{system_id}/extractions/rows")
 async def get_extraction_rows(system_id: int, workbook_type: str = Query(..., pattern="^(interfaces|assets|k8s|devices|accounts)$"), sheet_name: str = Query(..., min_length=1, max_length=200), run_id: int | None = Query(None, ge=1), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), q: str = Query("", max_length=200), review_domain: str | None = Query(None), source_review_domain: str | None = Query(None)):
     return await run_heavy(_extraction_response, system_id, run_id, "rows", workbook_type, sheet_name, offset, limit, q, review_domain, source_review_domain)
+
+
+def _topology_picture_response(system_id: int, run_id: int, image_id: str):
+    not_found = {"code": "TOPOLOGY_IMAGE_NOT_FOUND", "message": "找不到该轮的拓扑图。"}
+    with SessionLocal() as db:
+        snapshot = db.execute(select(WorkbookExtraction.source_file, WorkbookExtraction.metadata_json).where(
+            WorkbookExtraction.system_id == system_id, WorkbookExtraction.review_run_id == run_id,
+            WorkbookExtraction.source_run_id == run_id, WorkbookExtraction.workbook_type == "assets",
+        )).one_or_none()
+        run = db.get(ReviewRun, run_id, options=[load_only(ReviewRun.id, ReviewRun.system_id)])
+        if run is None or run.system_id != system_id or not snapshot or not snapshot.source_file:
+            raise HTTPException(404, detail=not_found)
+        sheets = json.loads(snapshot.metadata_json or "[]")
+        diagram = next((sheet for sheet in sheets if sheet["name"] == TOPOLOGY_SHEET), {})
+        if not any(image["id"] == image_id for image in diagram.get("images", [])):
+            raise HTTPException(404, detail=not_found)
+        try:
+            archive = _archive_for_run(db, run)
+        except EvidencePreviewError as error:
+            raise HTTPException(404, detail={"code": "TOPOLOGY_ARCHIVE_MISSING", "message": "原始材料压缩包已不可用。"}) from error
+    result = read_topology_picture(archive, snapshot.source_file, image_id)
+    if result is None:
+        raise HTTPException(404, detail=not_found)
+    descriptor, content = result
+    return Response(content=content, media_type=descriptor["media_type"], headers={
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
+@router.get("/systems/{system_id}/runs/{run_id}/extractions/topology/{image_id}")
+async def get_topology_picture(system_id: int, run_id: int, image_id: str = Path(pattern="^[0-9a-f]{64}$")):
+    if MATERIAL_PRIVACY_REDACTION_ENABLED:
+        raise HTTPException(403, detail={"code": "TOPOLOGY_PREVIEW_RESTRICTED", "message": "当前环境已启用材料脱敏，无法查看拓扑原图。"})
+    return await run_heavy(_topology_picture_response, system_id, run_id, image_id, wait_timeout=1)
 
 
 @router.get("/systems/{system_id}/extractions/assets-summary")

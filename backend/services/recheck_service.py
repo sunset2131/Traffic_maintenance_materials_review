@@ -61,6 +61,7 @@ def get_recheck_basis(
     return {
         "system_id": system.id,
         "base_run_id": latest_run.id,
+        "legacy_bm": _legacy_bm(latest_run),
         "base_status": latest_run.status,
         "previous_report": previous_report,
         "failed_item_names": failed_item_names,
@@ -94,7 +95,12 @@ def recheck_failed_items(
             "latest_run_id": latest_run.id,
         }
 
-    raw_report = pipeline_runner(zip_bytes, target_item_names=failed_item_names)
+    kwargs = {"target_item_names": failed_item_names}
+    if pipeline_runner is run_pipeline:
+        kwargs["requested_domain"] = stored_review_domain(latest_run.review_domain, latest_run.domain)
+        if _legacy_bm(latest_run):
+            kwargs["legacy_bm"] = True
+    raw_report = pipeline_runner(zip_bytes, **kwargs)
     merged_report = merge_recheck_report(
         previous_report=previous_report,
         raw_report=raw_report,
@@ -110,6 +116,11 @@ def recheck_failed_items(
         source_file_name=source_file_name,
         source_file_size=source_file_size,
     )
+
+
+def _legacy_bm(run):
+    return (not run.review_domain and str(run.domain).upper() == "BM"
+            or _loads_report(run.raw_report_json).get("asset_domain_policy") == "legacy_bm")
 
 
 def merge_recheck_report(

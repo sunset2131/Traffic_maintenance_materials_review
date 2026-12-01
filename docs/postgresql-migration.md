@@ -4,7 +4,7 @@
 
 Windows Server 2016 Datacenter 使用 PostgreSQL **15 系列最新小版本**（2026-10-19 官方版本表为 15.19，下载时以最新 15.x 为准）。15 系列支持至 2027-11-11，应提前规划系统升级。参考 [Windows 测试平台](https://www.postgresql.org/download/windows/) 和 [版本支持周期](https://www.postgresql.org/support/versioning/)。WSL 15.9 能做兼容测试，不建议以旧补丁版投产，也不能代替 Server 2016 原生安装验证。
 
-本次仅更换数据库，不拆 Worker、不增加 API/审核并发，不修改前端协议。应用仍在 Windows，Office/pywin32 不变；未配置数据库地址时继续使用原 SQLite，不自动迁移或清空数据。
+应用运行时使用 PostgreSQL。未配置连接或连接使用 SQLite 时，后端会在启动前报错。历史 SQLite 可按下文用独立工具预检和迁移，原库用于核对和备份。
 
 ## 安装与依赖
 
@@ -92,7 +92,7 @@ PostgreSQL 事务锁维护原 SQLite 的短状态变更串行语义；AI/解析/
 
 定期复制到数据库磁盘外，并在独立空库演练 `pg_restore --exit-on-error --no-owner --no-privileges -d <恢复库> <备份>`。备份不包含角色、.env 和材料文件，另行保管。
 
-PostgreSQL 尚无新增业务写入时可停服切回原 SQLite 和同版本代码；有新写入后禁止直接回旧库，必须先停写备份并制定恢复/对账方案。本次无双写或反向迁移。
+升级已有 PostgreSQL 部署时，先停服、备份并核验备份，再用 `backend/scripts/manage_database.py upgrade` 和 `check` 验证数据库与代码版本。资产校验所需 revision 为 `20261202_01`。回滚时先停写并保存升级后数据，再用经过验证的升级前 PostgreSQL 备份恢复到匹配旧版代码的 revision。升级后有新增业务写入时，先完成数据对账与恢复方案。
 
 delete_review_run.py 只操作显式指定 SQLite，不支持 PostgreSQL，不能误删备份并认为当前库已变更。PostgreSQL 清理工具另行设计。历史清单回填在 PostgreSQL 上 --apply 前要求 --backup-file 指定停服 pg_dump 备份，程序仅检查存在/非空，管理员须验证可恢复。
 

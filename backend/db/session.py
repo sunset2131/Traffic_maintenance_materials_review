@@ -14,39 +14,21 @@ from config import (
 )
 
 
-def _connect_args() -> dict:
-    if DATABASE_URL.startswith("sqlite"):
-        return {"check_same_thread": False}
-    if DATABASE_URL.startswith("postgresql"):
-        return {"connect_timeout": DATABASE_CONNECT_TIMEOUT, "options": f"-c timezone=UTC -c lock_timeout={DATABASE_LOCK_TIMEOUT_MS}"}
-    return {}
-
-
-def _pool_options() -> dict:
-    if DATABASE_URL.startswith("postgresql"):
-        return {"pool_size": DATABASE_POOL_SIZE, "max_overflow": DATABASE_MAX_OVERFLOW, "pool_timeout": DATABASE_POOL_TIMEOUT, "pool_recycle": 1800}
-    return {}
+if not DATABASE_URL.startswith("postgresql+psycopg://"):
+    raise RuntimeError("服务仅支持 PostgreSQL，请配置 DATABASE_URL=postgresql+psycopg://...。")
 
 
 engine = create_engine(
     DATABASE_URL,
-    connect_args=_connect_args(),
+    connect_args={"connect_timeout": DATABASE_CONNECT_TIMEOUT, "options": f"-c timezone=UTC -c lock_timeout={DATABASE_LOCK_TIMEOUT_MS}"},
     future=True,
     pool_pre_ping=True,
     hide_parameters=True,
-    **_pool_options(),
+    pool_size=DATABASE_POOL_SIZE,
+    max_overflow=DATABASE_MAX_OVERFLOW,
+    pool_timeout=DATABASE_POOL_TIMEOUT,
+    pool_recycle=1800,
 )
-
-
-@event.listens_for(engine, "connect")
-def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
-    if not DATABASE_URL.startswith("sqlite"):
-        return
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.execute("PRAGMA busy_timeout=5000")
-    cursor.execute("PRAGMA journal_mode=WAL")
-    cursor.close()
 
 
 SessionLocal = sessionmaker(

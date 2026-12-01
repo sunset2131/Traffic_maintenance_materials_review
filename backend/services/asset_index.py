@@ -14,6 +14,7 @@ from services.review_domain_state import latest_run_ids, run_domain_condition
 
 INDEX_VERSION = 6
 KINDS = {"物理主机清单": "host", "云主机清单": "host", "数据库及特殊服务器": "database", "交维设备清单": "host", "中间件清单": "middleware", "证书清单": "certificate", "文件系统规划": "disk", "接口信息": "interface", "用户规划": "user"}
+KINDS.update(dict.fromkeys(("容器资产清单", "容器K8S资产清单"), "container"))
 
 
 def run_columns():
@@ -110,6 +111,7 @@ def fact_keys(kind, name, data):
 
 def build_assets(db, index):
     from services.asset_ledger.projection import build_current_ledger_assets
+    from services.asset_ledger import validation
     if build_current_ledger_assets(db, index):
         return
     run = db.get(ReviewRun, index.run_id)
@@ -119,6 +121,12 @@ def build_assets(db, index):
     states, total = {}, 0
     rows = list(db.scalars(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run.id)))
     rows += list(db.scalars(select(K8SWorkbookExtraction).where(K8SWorkbookExtraction.review_run_id == run.id)))
+    container_sources = {
+        getattr(workbook, "workbook_type", "k8s")
+        for workbook in rows if workbook_is_current(db, run, workbook)
+        for sheet in workbook_sheets(workbook)
+        if validation.is_k8s_sheet_name(sheet.get("name")) and validation.inspect_table(sheet, "k8s_service")["rows"]
+    }
     for workbook in rows:
         workbook_type = getattr(workbook, "workbook_type", "k8s")
         current = workbook_is_current(db, run, workbook)
@@ -129,6 +137,12 @@ def build_assets(db, index):
             kind = "user" if workbook_type == "accounts" else KINDS.get(sheet.get("name"), "owner" if sheet.get("name") == "系统信息·运维层级" else "system" if sheet.get("name") == "系统信息·基本信息" else "container" if workbook_type == "k8s" else "asset")
             if sheet.get("name") in {"系统信息", "填写说明"}:
                 continue
+            if kind == "container":
+                if len(container_sources) > 1:
+                    continue
+                checked = validation.inspect_table(sheet, "k8s_service")
+                if checked["violations"]:
+                    continue
             for record in sheet.get("rows", []):
                 data = row_data(sheet.get("headers", []), record.get("values", []))
                 if not any(value not in (None, "") for value in data.values()):
@@ -154,7 +168,7 @@ def build_assets(db, index):
                     index.coverage_json = encode({**previous, "projection_version": INDEX_VERSION, "workbooks": states, "facts": total, "truncated": True})
                     index.updated_at = datetime.utcnow()
                     return
-    index.assets_status = "ready" if states and all(state["usable"] for state in states.values()) else "partial"
+    index.assets_status = "ready" if len(container_sources) <= 1 and states and all(state["usable"] for state in states.values()) else "partial"
     previous = decode(index.coverage_json, {})
     previous.pop("truncated", None)
     index.coverage_json = encode({**previous, "projection_version": INDEX_VERSION, "workbooks": states, "facts": total})

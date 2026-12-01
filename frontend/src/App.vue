@@ -133,7 +133,7 @@
             <template v-else-if="activeNav === 'workload'">
               <div>
                 <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">纳管工作量</h1>
-                <p class="mt-1 text-sm text-[color:var(--color-muted)]">查看 OS 纳管、中间件纳管与应用程序纳管的维护工作汇总及预估工作量。</p>
+                <p class="mt-1 text-sm text-[color:var(--color-muted)]">查看 OS 纳管与中间件纳管的维护工作汇总及预估工作量。</p>
               </div>
               <WorkloadView />
             </template>
