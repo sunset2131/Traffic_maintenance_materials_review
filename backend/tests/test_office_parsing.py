@@ -1,5 +1,6 @@
 import json
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,11 +14,154 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from docx import Document
 from openpyxl import Workbook
+import config
 from pipeline import doc_parser, office_converter, office_worker
+from pipeline.archive_handler import _fix_filename
 from pipeline.material_index import build_material_index
+from services.runtime_settings import document_tools
 
 
 class OfficeParsingTests(unittest.TestCase):
+    def test_document_tools_require_deployed_roots_and_ignore_snapshot_roots(self):
+        installed = self.root / "Installed Office"
+        outside = self.root / "outside"
+        installed.mkdir()
+        outside.mkdir()
+        name = document_tools._LIBREOFFICE_NAMES[0]
+        trusted = installed / name
+        untrusted = outside / name
+        wrong_name = installed / "different.exe"
+        for executable in (trusted, untrusted, wrong_name):
+            executable.touch()
+            executable.chmod(0o755)
+        with (
+            patch.object(document_tools, "_TOOL_ROOTS", (str(installed),)),
+            patch.object(document_tools, "_STARTUP_PATH", (str(installed),)),
+            patch.object(document_tools, "_DEPLOYED_LIBREOFFICE", ""),
+        ):
+            self.assertEqual(document_tools.resolve_document_tools({"LIBREOFFICE_PATH": str(trusted)}).libreoffice, str(trusted.resolve()))
+            for invalid in (str(untrusted), str(wrong_name), str(trusted) + " --headless", str(installed / ".." / "outside" / name), name, "\\\\server\\share\\" + name):
+                with self.subTest(path=invalid):
+                    values = {"LIBREOFFICE_PATH": invalid, "SETTINGS_TOOL_ROOTS": str(outside)}
+                    tools = document_tools.resolve_document_tools(values)
+                    self.assertEqual(tools.libreoffice, str(trusted.resolve()))
+                    self.assertEqual(tools.rejected_settings, ("LIBREOFFICE_PATH",))
+                    probe = document_tools.document_tools_probe(values)
+                    self.assertEqual(probe["status"], "unavailable")
+                    self.assertTrue(probe["message"])
+                    self.assertTrue(probe["libreoffice"])
+                    self.assertIn("LIBREOFFICE_PATH", probe["rejected_settings"])
+
+            probe = document_tools.document_tools_probe({"LIBREOFFICE_PATH": str(trusted)})
+            self.assertEqual(probe["status"], "ok")
+            self.assertIn("LibreOffice", probe["message"])
+
+            link = installed / "linked" / name
+            resolve_path = document_tools._resolved_path
+            with patch.object(document_tools, "_resolved_path", side_effect=lambda path: untrusted.resolve() if path == link else resolve_path(path)):
+                tools = document_tools.resolve_document_tools({"LIBREOFFICE_PATH": str(link)})
+            self.assertEqual(tools.libreoffice, str(trusted.resolve()))
+            self.assertIn("LIBREOFFICE_PATH", tools.rejected_settings)
+
+        with (
+            patch.object(document_tools, "_TOOL_ROOTS", ()),
+            patch.object(document_tools, "_STARTUP_PATH", ()),
+            patch.object(document_tools, "_DEPLOYED_LIBREOFFICE", str(untrusted)),
+        ):
+            self.assertEqual(document_tools.resolve_document_tools({}).libreoffice, str(untrusted.resolve()))
+
+    def test_document_tools_probe_reports_unavailable_with_no_tools(self):
+        with patch.object(document_tools, "_STARTUP_PATH", ()):
+            probe = document_tools.document_tools_probe({
+                "LIBREOFFICE_PATH": "", "ANTIWORD_PATH": "", "OFFICE_AUTOMATION_ENABLED": False,
+            })
+        self.assertEqual(probe["status"], "unavailable")
+        self.assertTrue(probe["message"])
+        self.assertEqual({key: probe[key] for key in ("libreoffice", "antiword", "word", "excel")}, {
+            "libreoffice": False, "antiword": False, "word": False, "excel": False,
+        })
+
+    def test_office_text_and_antiword_use_one_snapshot(self):
+        first = self.root / "first"
+        second = self.root / "second"
+        first.mkdir()
+        second.mkdir()
+        values = [
+            {
+                "LIBREOFFICE_PATH": str(directory / document_tools._LIBREOFFICE_NAMES[0]),
+                "ANTIWORD_PATH": str(directory / document_tools._ANTIWORD_NAMES[0]),
+                "ANTIWORD_MAP": mapping,
+                "OFFICE_AUTOMATION_TIMEOUT": timeout,
+                "OFFICE_AUTOMATION_ENABLED": False,
+            }
+            for directory, mapping, timeout in ((first, "UTF-8.txt", 15), (second, "8859-1.txt", 25))
+        ]
+        for value in values:
+            for key in ("LIBREOFFICE_PATH", "ANTIWORD_PATH"):
+                executable = Path(value[key])
+                executable.touch()
+                executable.chmod(0o755)
+        current = values[0]
+        commands = []
+
+        def fake_run(command, **options):
+            nonlocal current
+            commands.append((command, options["timeout"]))
+            if "--outdir" in command:
+                current = values[1]
+                output = Path(command[command.index("--outdir") + 1]) / "source.txt"
+                output.write_text("Valid converted material", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, b"Valid legacy document material", b"")
+
+        with (
+            patch.object(config, "_settings_provider", lambda: current),
+            patch.object(document_tools, "_TOOL_ROOTS", (str(self.root),)),
+            patch.object(doc_parser.subprocess, "run", side_effect=fake_run),
+        ):
+            with office_converter.office_conversion_session() as session:
+                self.assertIn("未启用", session.convert(str(self.root / "source.doc"), "word")[1])
+                self.assertEqual(doc_parser._convert_office_to_text(str(self.root / "source.docx"))[1], "")
+                self.assertTrue(doc_parser._parse_doc_with_antiword(str(self.root / "source.doc")))
+            with office_converter.office_conversion_session():
+                self.assertEqual(doc_parser._convert_office_to_text(str(self.root / "source.docx"))[1], "")
+                self.assertTrue(doc_parser._parse_doc_with_antiword(str(self.root / "source.doc")))
+
+        self.assertEqual([(Path(command[0]).parent.name, timeout) for command, timeout in commands], [
+            ("first", 15), ("first", 15), ("second", 25), ("second", 25),
+        ])
+        self.assertEqual(commands[1][0][1:3], ["-m", "UTF-8.txt"])
+        self.assertEqual(commands[3][0][1:3], ["-m", "8859-1.txt"])
+
+    def test_parser_worker_receives_captured_values_and_timeout(self):
+        source = self.root / "material.txt"
+        source.write_text("material", encoding="utf-8")
+        values = {"REVIEW_FILE_TIMEOUT": 22, "ZIP_FILENAME_ENCODING": "gbk"}
+
+        def wait(timeout):
+            self.assertEqual(timeout, 22)
+            arguments = owned.call_args.args[1]
+            Path(arguments[2]).write_text('{"doc": null, "blocks": []}', encoding="utf-8")
+
+        with (
+            config.settings_scope(values),
+            patch.dict(os.environ, {"REVIEW_TASK_ID": "test"}),
+            patch("services.process_control.OwnedProcess") as owned,
+        ):
+            owned.return_value.__enter__.return_value.wait.side_effect = wait
+            self.assertEqual(doc_parser.parse_material_directory(str(self.root), [source]), ([], []))
+        self.assertEqual(owned.call_args.kwargs["settings"], values)
+
+    def test_legacy_zip_filename_uses_captured_encoding(self):
+        filename = "材料.txt"
+        member = zipfile.ZipInfo(filename.encode("gbk").decode("cp437"))
+        with config.settings_scope({"ZIP_FILENAME_ENCODING": "gbk"}):
+            self.assertEqual(_fix_filename(member), filename)
+        with config.settings_scope({"ZIP_FILENAME_ENCODING": "cp437"}):
+            self.assertEqual(_fix_filename(member), member.filename)
+        member.flag_bits = 0x800
+        with config.settings_scope({"ZIP_FILENAME_ENCODING": "gbk"}):
+            self.assertEqual(_fix_filename(member), member.filename)
+
     def test_compound_doc_with_embedded_theme_zip_is_not_incomplete_docx(self):
         archive_bytes = io.BytesIO()
         with zipfile.ZipFile(archive_bytes, "w") as archive:

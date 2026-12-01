@@ -156,6 +156,8 @@ localinstall\runtime\python\python.exe -c "import pymupdf,pythoncom,win32com.cli
 
 ## 配置说明
 
+在工作台打开「系统设置」或访问 `/settings`。内网使用者可维护审核 AI、资产问答 AI、邮件、通知、Office 工具、审核限制及部署参数。运行时字段用于保存后新开始的工作，数据库地址、端口等字段由页面写入 `.env`，并标出重启或重新构建要求。接口、密钥配置和服务器升级步骤见[运行设置接口与部署](docs/runtime-settings.md)。
+
 后端启动时读取项目根目录 `.env`，但不会覆盖系统环境变量。前端 Vite 从项目根目录读取端口和代理配置。完整变量与默认值见 [.env.example](./.env.example)。
 
 | 配置组 | 关键变量 | 说明 |

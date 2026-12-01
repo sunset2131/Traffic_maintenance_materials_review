@@ -11,7 +11,7 @@ from typing import Callable
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from config import UPLOAD_DIR
+from config import UPLOAD_DIR, settings_scope
 from db.models import ReviewRun, ReviewTask, System
 from db.transactions import begin_write
 from pipeline.orchestrator import run as run_pipeline
@@ -73,6 +73,7 @@ class ReviewTaskRunError(Exception):
         self.message = message
 
 
+@settings_scope()
 def run_review_task(
     session_factory: Callable[[], Session],
     task_id: int,

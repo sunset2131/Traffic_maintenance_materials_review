@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import signal
 import subprocess
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-from config import BACKEND_DIR, DATABASE_URL
+from config import BACKEND_DIR, DATABASE_URL, settings_values
 from db.session import engine
 from db.transactions import COORDINATOR_LOCK_KEY
 
@@ -129,7 +130,24 @@ def stop_owned_processes() -> None:
 
 
 class OwnedProcess:
-    def __init__(self, operation: str, arguments: list[str], *, env: dict | None = None):
+    def __init__(
+        self,
+        operation: str,
+        arguments: list[str],
+        *,
+        env: dict | None = None,
+        settings: dict | None = None,
+        input_timeout: float = 10,
+    ):
+        values = settings_values() if settings is None else settings
+        payload = None
+        if values:
+            from services.runtime_settings.boundary import capture_bootstrap_targets
+
+            payload = json.dumps(
+                {"settings": dict(values), "bootstrap_targets": capture_bootstrap_targets()},
+                ensure_ascii=False,
+            ).encode("utf-8")
         self.job = None
         self.process = None
         self._lock = threading.RLock()
@@ -139,6 +157,11 @@ class OwnedProcess:
         environment["REVIEW_START_GATE"] = str(gate)
         environment["PYTHONUNBUFFERED"] = "1"
         environment["PYTHONPATH"] = str(BACKEND_DIR)
+        environment.pop("REVIEW_SETTINGS_STDIN", None)
+        pipe = {}
+        if payload is not None:
+            environment["REVIEW_SETTINGS_STDIN"] = "1"
+            pipe["stdin"] = subprocess.PIPE
         command = [sys.executable, "-B", "-m", "services.process_worker", operation, *arguments]
         try:
             with _process_lock:
@@ -152,15 +175,38 @@ class OwnedProcess:
                     limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                     win32job.SetInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation, limits)
                     environment["REVIEW_OWNER_JOB"] = job_name
-                    self.process = subprocess.Popen(command, cwd=BACKEND_DIR, env=environment, creationflags=subprocess.CREATE_NO_WINDOW)
+                    self.process = subprocess.Popen(command, cwd=BACKEND_DIR, env=environment, creationflags=subprocess.CREATE_NO_WINDOW, **pipe)
                     win32job.AssignProcessToJobObject(self.job, int(self.process._handle))
                 else:
-                    self.process = subprocess.Popen(command, cwd=BACKEND_DIR, env=environment, start_new_session=True)
+                    self.process = subprocess.Popen(command, cwd=BACKEND_DIR, env=environment, start_new_session=True, **pipe)
                 _processes.add(self)
                 gate.touch()
+            if payload is not None:
+                self._send_settings(payload, input_timeout)
         except BaseException:
             self.close()
             raise
+
+    def _send_settings(self, payload: bytes, timeout: float) -> None:
+        sent = threading.Event()
+
+        def write():
+            try:
+                with self.process.stdin as stream:
+                    stream.write(payload)
+            except OSError:
+                return
+            sent.set()
+
+        writer = threading.Thread(target=write, name="process-settings", daemon=True)
+        writer.start()
+        writer.join(timeout)
+        if writer.is_alive():
+            self.terminate()
+            writer.join(timeout=1)
+            raise TimeoutError("工作进程配置传输超时")
+        if not sent.is_set():
+            raise RuntimeError("工作进程未接收配置")
 
     def poll(self):
         return self.process.poll()
@@ -188,11 +234,15 @@ class OwnedProcess:
         with _process_lock:
             _processes.discard(self)
         with self._lock:
-            self.terminate()
-            if self.job is not None:
-                self.job.Close()
-                self.job = None
-            self._directory.cleanup()
+            try:
+                self.terminate()
+            finally:
+                if self.job is not None:
+                    self.job.Close()
+                    self.job = None
+                if self.process is not None and self.process.stdin is not None:
+                    self.process.stdin.close()
+                self._directory.cleanup()
 
     def __enter__(self):
         return self

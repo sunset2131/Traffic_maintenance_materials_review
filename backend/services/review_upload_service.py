@@ -6,17 +6,19 @@ import logging
 import uuid
 import zipfile
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from config import REVIEW_MAX_UPLOAD_BYTES, REVIEW_MAX_QUEUED_TASKS, UPLOAD_DIR
+from config import REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR, setting, settings_scope
 from db.models import ReviewRun, ReviewTask, ReviewUpload, System
 from db.transactions import begin_write
+from pipeline.archive_handler import _fix_filename
 from services.review_task_service import (
     ReviewTaskError,
     _ensure_no_system_activity,
+    _ensure_queue_capacity,
     _ensure_system_exists,
     _validate_task_identity,
 )
@@ -45,6 +47,7 @@ class ReviewUploadError(Exception):
         return {"code": self.code, "message": self.message, "context": self.context}
 
 
+@settings_scope()
 def create_upload(
     db: Session,
     *,
@@ -63,7 +66,7 @@ def create_upload(
 ) -> ReviewUpload:
     if type(file_size) is not int or file_size <= 0:
         raise ReviewUploadError(400, "REVIEW_UPLOAD_SIZE_INVALID", "文件大小必须为正整数。")
-    if file_size > REVIEW_MAX_UPLOAD_BYTES:
+    if file_size > setting("REVIEW_MAX_UPLOAD_BYTES", REVIEW_MAX_UPLOAD_BYTES):
         raise ReviewUploadError(413, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过大小限制。")
     if not file_name.lower().endswith(".zip"):
         raise ReviewUploadError(400, "REVIEW_UPLOAD_FILE_TYPE_INVALID", "仅支持 .zip 格式的压缩包。")
@@ -288,6 +291,7 @@ def recover_interrupted_uploads(session_factory) -> int:
     return len(uploads)
 
 
+@settings_scope()
 def validate_zip_file(path: Path, expected_size: int) -> None:
     try:
         actual_size = path.stat().st_size
@@ -304,9 +308,10 @@ def validate_zip_file(path: Path, expected_size: int) -> None:
                 raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "压缩包文件数量超过限制。")
             total_size = 0
             for member in members:
-                name = member.filename.replace("\\", "/")
-                if name.startswith("/") or ":" in name or any(part == ".." for part in Path(name).parts):
-                    raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "压缩包包含越界路径。")
+                for name in (member.filename, _fix_filename(member)):
+                    name = name.replace("\\", "/")
+                    if name.startswith("/") or ":" in name or "\x00" in name or ".." in PurePosixPath(name).parts:
+                        raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "压缩包包含越界路径。")
                 if member.flag_bits & 1:
                     raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "不支持加密压缩包，请解密后重新压缩上传。")
                 if member.file_size > 100 * 1024 * 1024:
@@ -318,6 +323,7 @@ def validate_zip_file(path: Path, expected_size: int) -> None:
         raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "上传文件不是有效的 ZIP 压缩包。") from exc
 
 
+@settings_scope()
 def queue_review_task(db: Session, upload_id: str, source_file_path: str, actual_size: int) -> ReviewTask:
     begin_write(db)
     try:
@@ -466,9 +472,7 @@ def _validate_upload_identity(
         if latest_id is not None:
             raise ReviewUploadError(409, "REVIEW_BASE_RUN_STALE", "该材料域已存在审核轮次，请刷新后重新提交。")
     _ensure_no_system_activity(db, system_id, exclude_upload_id=exclude_upload_id)
-    queued = db.scalar(select(func.count(ReviewTask.id)).where(ReviewTask.status == "queued")) or 0
-    if int(queued) >= REVIEW_MAX_QUEUED_TASKS:
-        raise ReviewUploadError(429, "REVIEW_QUEUE_FULL", "审核队列已满，请稍后重试。")
+    _ensure_queue_capacity(db)
 
 
 def _absolute_upload_path(relative_path: str | None) -> Path | None:

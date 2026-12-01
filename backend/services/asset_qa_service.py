@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 
-from config import ASSET_QA_AI_CONCURRENCY, ASSET_QA_ANSWER_TIMEOUT_SECONDS, ASSET_QA_MAX_QUEUED, ASSET_QA_QUEUE_TIMEOUT_SECONDS
+from config import ASSET_QA_AI_CONCURRENCY, ASSET_QA_ANSWER_TIMEOUT_SECONDS, ASSET_QA_MAX_QUEUED, ASSET_QA_QUEUE_TIMEOUT_SECONDS, setting, settings_scope
 from db.models import AssetConversation, AssetFact, AssetIndex, AssetQuestion, ReviewRun, System
 from services.asset_common import decode, encode, fail, scrub
 from services.asset_search import select_scope
@@ -58,6 +58,7 @@ def delete_conversation(db, conversation_id):
     db.commit()
 
 
+@settings_scope()
 def submit_question(db, conversation_id, token, payload):
     begin_asset_write(db)
     conversation = authenticate(db, conversation_id, token)
@@ -73,7 +74,7 @@ def submit_question(db, conversation_id, token, payload):
     if active_id:
         from fastapi import HTTPException
         raise HTTPException(409, detail={"code": "ASSET_CONVERSATION_BUSY", "message": "当前会话已有问题正在处理，请等待或取消。", "question_id": active_id})
-    if (db.scalar(select(func.count()).select_from(AssetQuestion).where(AssetQuestion.status == "queued")) or 0) >= ASSET_QA_MAX_QUEUED:
+    if (db.scalar(select(func.count()).select_from(AssetQuestion).where(AssetQuestion.status == "queued")) or 0) >= setting("ASSET_QA_MAX_QUEUED", ASSET_QA_MAX_QUEUED):
         from fastapi import HTTPException
         raise HTTPException(429, detail={"code": "ASSET_QA_QUEUE_FULL", "message": "问答队列已满，请稍后重试。"}, headers={"Retry-After": "3"})
     request = {"scope": decode(conversation.scope_json, {}), "question": scrub(payload.get("question", ""))}
@@ -198,16 +199,22 @@ def question_resource(question, result=None, include_progress=True):
 
 def expire_queue(db):
     now = datetime.utcnow()
-    for question in db.scalars(select(AssetQuestion).where(AssetQuestion.status == "queued", AssetQuestion.created_at < now - timedelta(seconds=ASSET_QA_QUEUE_TIMEOUT_SECONDS))):
+    timeout = setting("ASSET_QA_QUEUE_TIMEOUT_SECONDS", ASSET_QA_QUEUE_TIMEOUT_SECONDS)
+    for question in db.scalars(select(AssetQuestion).where(AssetQuestion.status == "queued", AssetQuestion.created_at < now - timedelta(seconds=timeout))):
         question.status, question.error_code, question.finished_at = "failed", "ASSET_QA_QUEUE_TIMEOUT", now
 
 
+def question_concurrency():
+    return setting("ASSET_QA_AI_CONCURRENCY", ASSET_QA_AI_CONCURRENCY)
+
+
+@settings_scope()
 def claim_question(factory):
     with factory() as db:
         begin_asset_write(db)
         expire_queue(db)
         running = db.scalar(select(func.count()).select_from(AssetQuestion).where(AssetQuestion.status.in_(RUNNING))) or 0
-        if running >= ASSET_QA_AI_CONCURRENCY:
+        if running >= question_concurrency():
             db.commit()
             return None
         question = db.scalar(select(AssetQuestion).where(AssetQuestion.status == "queued").order_by(AssetQuestion.created_at, AssetQuestion.id).limit(1))
@@ -258,12 +265,18 @@ def cleanup_history(factory):
     return None
 
 
-def maintain_questions(factory):
+@settings_scope()
+def maintain_questions(factory, *, expired_tokens=None):
     with factory() as db:
         begin_asset_write(db)
         expire_queue(db)
-        cutoff = datetime.utcnow() - timedelta(seconds=ASSET_QA_ANSWER_TIMEOUT_SECONDS)
-        for question in db.scalars(select(AssetQuestion).where(AssetQuestion.status.in_(RUNNING), AssetQuestion.started_at < cutoff)):
-            question.status, question.error_code = "failed", "ASSET_QA_TIMEOUT"
-            question.execution_token, question.finished_at = None, datetime.utcnow()
+        if expired_tokens is None:
+            timeout = setting("ASSET_QA_ANSWER_TIMEOUT_SECONDS", ASSET_QA_ANSWER_TIMEOUT_SECONDS)
+            expired = AssetQuestion.started_at < datetime.utcnow() - timedelta(seconds=timeout)
+        else:
+            expired = AssetQuestion.execution_token.in_(expired_tokens)
+        if expired_tokens is None or expired_tokens:
+            for question in db.scalars(select(AssetQuestion).where(AssetQuestion.status.in_(RUNNING), expired)):
+                question.status, question.error_code = "failed", "ASSET_QA_TIMEOUT"
+                question.execution_token, question.finished_at = None, datetime.utcnow()
         db.commit()

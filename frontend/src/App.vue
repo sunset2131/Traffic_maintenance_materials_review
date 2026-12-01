@@ -1,5 +1,5 @@
 <template>
-  <div class="flex h-screen overflow-hidden bg-[color:var(--color-canvas)]">
+  <div class="relative flex h-screen overflow-hidden bg-[color:var(--color-canvas)]">
     <SideNav
       :groups="navGroups"
       :active="activeNav"
@@ -8,6 +8,16 @@
       @close="navOpen = false"
     >
       <template #footer>
+        <button
+          type="button"
+          class="nav-item mb-2 w-full text-left"
+          :data-active="activeNav === 'settings'"
+          :aria-current="activeNav === 'settings' ? 'page' : undefined"
+          @click="handleNav('settings')"
+        >
+          <Settings :size="17" class="shrink-0" />
+          <span>系统设置</span>
+        </button>
         <div class="rounded-[var(--radius-card)] bg-[#f8f9fb] p-3">
           <p class="text-xs font-semibold text-[color:var(--color-ink-soft)]">纳管材料预审平台</p>
           <p class="mt-0.5 text-[0.68rem] leading-4 text-[color:var(--color-muted)]">上传 ZIP 并选择审核类别，自动识别系统，生成审核报告并归档轮次。</p>
@@ -40,7 +50,7 @@
         <button type="button" class="btn h-8 shrink-0 px-3 text-xs" @click="uploadOpen = true">查看上传</button>
       </div>
 
-      <main class="min-h-0 flex-1 overflow-y-auto">
+      <main class="relative min-h-0 flex-1 overflow-y-auto">
         <!-- 资产检索是整屏工作台：撑满可用高度，滚动只发生在页面内部，外层不出现整页滚动条 -->
         <div
           class="mx-auto w-full max-w-[1600px] px-4 py-5 lg:px-7"
@@ -137,6 +147,14 @@
               </div>
               <WorkloadView />
             </template>
+
+            <SettingsView
+              v-else-if="activeNav === 'settings'"
+              :group-key="settingsGroup"
+              @select-group="selectSettingsGroup"
+              @dirty="settingsDirty = $event"
+              @pending="settingsPending = $event"
+            />
 
             <!-- 系统详情 -->
             <template v-else>
@@ -407,7 +425,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
-  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Database, Calculator,
+  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Database, Calculator, Settings,
 } from 'lucide-vue-next'
 import SideNav from './components/layout/SideNav.vue'
 import TopBar from './components/layout/TopBar.vue'
@@ -435,6 +453,7 @@ import FieldsModal from './components/report/FieldsModal.vue'
 import { useSystems } from './composables/useSystems'
 import { useSystemReview } from './composables/useSystemReview'
 import { useReviewTasks } from './composables/useReviewTasks'
+import { settingsGroupKey } from './composables/useSettings'
 import {
   downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
   createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload,
@@ -445,6 +464,7 @@ import { rememberUploadSession, readUploadSession, forgetUploadSession } from '.
 
 // 提取台账引入了 vxe-table，体积较大；按需加载，避免拖慢首屏与其它页签。
 const ExtractedView = defineAsyncComponent(() => import('./components/views/ExtractedView.vue'))
+const SettingsView = defineAsyncComponent(() => import('./components/views/SettingsView.vue'))
 
 const {
   systems, runs, report, systemId, runId,
@@ -480,7 +500,15 @@ const tabs = [
   { key: 'progress', label: '交维进度', icon: Clock3 },
 ]
 
-const activeNav = ref('overview')
+const isSettingsPath = (path) => path === '/settings' || path === '/settings/'
+const readSettingsGroup = () => settingsGroupKey(new URLSearchParams(window.location.search).get('group'))
+const activeNav = ref(isSettingsPath(window.location.pathname) ? 'settings' : 'overview')
+const settingsGroup = ref(readSettingsGroup())
+const settingsDirty = ref(false)
+const settingsPending = ref(false)
+let navigationIndex = window.history.state?.settingsNavigation?.index ?? 0
+let navigationUrl = window.location.href
+let restoringNavigation = false
 const activeTab = ref('report')
 // 详情页的两种看法：聚合看各域最新一轮（默认），单轮看轮次条里点中的那一轮。
 const reviewMode = ref('aggregate')
@@ -697,9 +725,85 @@ function openRound(id) {
   return selectRun(id)
 }
 
-function handleNav(key) {
+function allowSettingsNavigation() {
+  return !settingsPending.value && (!settingsDirty.value || window.confirm('此分组有未保存的修改。要放弃草稿并离开吗？'))
+}
+
+function beforeSettingsUnload(event) {
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+watch(() => activeNav.value === 'settings' && (settingsDirty.value || settingsPending.value), (blocked) => {
+  if (blocked) window.addEventListener('beforeunload', beforeSettingsUnload)
+  else window.removeEventListener('beforeunload', beforeSettingsUnload)
+}, { flush: 'sync' })
+
+function writeNavigation(url, nav, replace = false) {
+  if (!replace) navigationIndex += 1
+  const state = { ...window.history.state, settingsNavigation: { index: navigationIndex, nav } }
+  if (replace) window.history.replaceState(state, '', url)
+  else window.history.pushState(state, '', url)
+  navigationUrl = window.location.href
+}
+
+function settingsUrl(group, url = new URL('/settings', window.location.origin)) {
+  if (group === 'review_ai') url.searchParams.delete('group')
+  else url.searchParams.set('group', group)
+  return url
+}
+
+function selectSettingsGroup(group) {
+  if (restoringNavigation || group === settingsGroup.value || !allowSettingsNavigation()) return
+  writeNavigation(settingsUrl(group, new URL(navigationUrl)), 'settings')
+  settingsDirty.value = false
+  settingsGroup.value = group
+}
+
+function handleLocationChange(event) {
+  const entry = event.state?.settingsNavigation
+  if (restoringNavigation && entry?.index === navigationIndex && window.location.href === navigationUrl) {
+    restoringNavigation = false
+    return
+  }
+  const inSettings = activeNav.value === 'settings'
+  const nextInSettings = isSettingsPath(window.location.pathname)
+  const nextGroup = readSettingsGroup()
+  if (inSettings && (!nextInSettings || nextGroup !== settingsGroup.value) && !allowSettingsNavigation()) {
+    if (entry && entry.index !== navigationIndex) {
+      restoringNavigation = true
+      window.history.go(navigationIndex - entry.index)
+    } else {
+      window.history.pushState({ settingsNavigation: { index: navigationIndex, nav: 'settings' } }, '', navigationUrl)
+    }
+    return
+  }
+  restoringNavigation = false
+  navigationIndex = entry?.index ?? 0
+  navigationUrl = window.location.href
+  if (!inSettings && !nextInSettings && !entry) return
+  if (inSettings !== nextInSettings || (inSettings && nextGroup !== settingsGroup.value)) settingsDirty.value = false
+  activeNav.value = nextInSettings ? 'settings' : entry?.nav || 'overview'
+  if (nextInSettings) settingsGroup.value = nextGroup
+}
+
+function navigateTo(key) {
+  if (restoringNavigation) return false
+  const previous = activeNav.value
+  if (previous !== key && (previous === 'settings' || key === 'settings')) {
+    if (previous === 'settings' && !allowSettingsNavigation()) return false
+    writeNavigation(navigationUrl, previous, true)
+    const url = key === 'settings' ? settingsUrl(settingsGroup.value) : '/'
+    writeNavigation(url, key)
+    settingsDirty.value = false
+  }
   navOpen.value = false
   activeNav.value = key
+  return true
+}
+
+function handleNav(key) {
+  if (!navigateTo(key)) return
   if (key === 'system') {
     activeTab.value = 'report'
     ensureReviewLoaded()
@@ -708,7 +812,7 @@ function handleNav(key) {
 }
 
 function openSystem(system) {
-  activeNav.value = 'system'
+  if (!navigateTo('system')) return
   activeTab.value = 'report'
   reviewMode.value = 'aggregate'
   selectSystem(system.id).then(() => {
@@ -726,7 +830,7 @@ async function openMilestoneRun(event) {
   if (!event?.review_run_id) return
   const targetSystemId = event.system?.id ?? event.system_id ?? systemId.value
   if (!targetSystemId) return
-  activeNav.value = 'system'
+  if (!navigateTo('system')) return
   activeTab.value = 'report'
   if (targetSystemId !== systemId.value || !selectedSystem.value) {
     await selectSystem(targetSystemId)
@@ -1428,7 +1532,7 @@ async function cancelUpload() {
 
 async function viewTaskReport(task) {
   if (!task?.system_id || !task?.review_run_id) return
-  activeNav.value = 'system'
+  if (!navigateTo('system')) return
   activeTab.value = 'report'
   if (task.system_id !== systemId.value) await selectSystem(task.system_id)
   // 从任务列表进来是要看这一轮的结论，所以直接落到单轮快照（换系统会重置成聚合，故放在后面设置）。
@@ -1445,7 +1549,7 @@ async function resubmitTask(task) {
     return
   }
   if (!task?.system_id) return
-  activeNav.value = 'system'
+  if (!navigateTo('system')) return
   await selectSystem(task.system_id)
   const mode = task.task_type === 'recheck' ? 'recheck' : 'full'
   // 失败任务保留当时的操作意图：切换失败重提时仍默认切换，源域也带回去。
@@ -1815,6 +1919,8 @@ watch(systemId, (value) => {
 
 // 系统列表与审核任务互不依赖，首屏并行发起，避免串行等待。
 onMounted(async () => {
+  if (activeNav.value === 'settings') writeNavigation(navigationUrl, 'settings', true)
+  window.addEventListener('popstate', handleLocationChange)
   await Promise.all([loadSystems({ selectLatest: false }), startReviewTasks()])
   // 首屏数据就绪后再处理上次没走完的上传：注册任务会刷新活动任务列表，
   // 与首刷并行会互相覆盖。
@@ -1822,6 +1928,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('popstate', handleLocationChange)
+  window.removeEventListener('beforeunload', beforeSettingsUnload)
   contactsRequest += 1
   contactsController?.abort()
 })

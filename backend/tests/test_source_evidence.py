@@ -18,8 +18,10 @@ from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from config import settings_scope
 from db.models import Base, ReviewItem, ReviewRun, ReviewTask, System
 from services.review_store import save_full_review
+from services.runtime_settings import document_tools
 from services.source_evidence import (
     EvidencePreviewError,
     _annotate_pdf,
@@ -208,14 +210,23 @@ class SourceEvidenceTest(unittest.TestCase):
         pdf_bytes = pdf.tobytes()
         pdf.close()
 
+        installed = Path(self.temp_dir.name) / document_tools._LIBREOFFICE_NAMES[0]
+        installed.touch()
+        installed.chmod(0o755)
+
         def fake_convert(command, **kwargs):
+            self.assertEqual(command[0], str(installed.resolve()))
             self.assertIn("--headless", command)
             self.assertTrue(kwargs["check"])
+            self.assertEqual(kwargs["timeout"], 19)
             output_dir = Path(command[command.index("--outdir") + 1])
             (output_dir / "source.pdf").write_bytes(pdf_bytes)
 
-        with patch("services.source_evidence.shutil.which", return_value="soffice"), \
-             patch("services.source_evidence.subprocess.run", side_effect=fake_convert):
+        with (
+            settings_scope({"LIBREOFFICE_PATH": str(installed), "OFFICE_AUTOMATION_TIMEOUT": 19}),
+            patch.object(document_tools, "_TOOL_ROOTS", (str(installed.parent),)),
+            patch("services.source_evidence.subprocess.run", side_effect=fake_convert),
+        ):
             for extension, content in (
                 (".doc", docx_stream.getvalue()),
                 (".docx", docx_stream.getvalue()),

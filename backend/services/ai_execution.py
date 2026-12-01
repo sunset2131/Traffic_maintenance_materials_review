@@ -11,7 +11,7 @@ from pathlib import Path
 
 from openai.types.chat import ChatCompletion
 
-from config import AI_TOTAL_TIMEOUT
+from config import AI_TOTAL_TIMEOUT, setting, settings_scope
 from services.process_control import InstanceLock, OwnedProcess, _closing
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,9 @@ class ModelRequestError(RuntimeError):
         self.status_code = result.get("status_code")
 
 
+@settings_scope()
 def execute_model_request(kwargs, *, purpose="review", attempt=1):
+    timeout = setting("AI_TOTAL_TIMEOUT", AI_TOTAL_TIMEOUT)
     review = bool(os.environ.get("REVIEW_TASK_ID"))
     slots = [InstanceLock(f"ai-review-{position}") for position in range(3)] if review else [InstanceLock("ai-summary")]
     started = time.monotonic()
@@ -39,7 +41,7 @@ def execute_model_request(kwargs, *, purpose="review", attempt=1):
                     break
                 slot.close()
             if acquired is None:
-                if time.monotonic() - started > AI_TOTAL_TIMEOUT:
+                if time.monotonic() - started > timeout:
                     raise TimeoutError("等待 AI 并发槽超时")
                 time.sleep(0.1)
         wait_ms = round((time.monotonic() - started) * 1000)
@@ -48,9 +50,9 @@ def execute_model_request(kwargs, *, purpose="review", attempt=1):
         with tempfile.TemporaryDirectory(prefix="review-ai-", dir=os.environ.get("REVIEW_WORKSPACE_PARENT")) as temporary:
             source, output = Path(temporary) / "request.json", Path(temporary) / "response.json"
             source.write_text(json.dumps(kwargs, ensure_ascii=False), encoding="utf-8")
-            with OwnedProcess("ai", [str(source), str(output)]) as process:
+            with OwnedProcess("ai", [str(source), str(output)], input_timeout=min(10, timeout)) as process:
                 try:
-                    process.wait(AI_TOTAL_TIMEOUT)
+                    process.wait(max(0, timeout - (time.monotonic() - started)))
                 except subprocess.TimeoutExpired as exc:
                     raise TimeoutError("AI 请求超过整体响应时限") from exc
                 result = json.loads(output.read_text(encoding="utf-8"))

@@ -79,3 +79,5 @@ desktop.ini
 *.temp
 
 skills-lock.json
+.env.settings-backup
+.settings-*

@@ -37,6 +37,26 @@ api.interceptors.response.use(response => response, async (error) => {
   return api.request(config)
 })
 
+export function fetchSettings(signal) {
+  return api.get('/settings', { signal }).then((response) => response.data)
+}
+
+export function saveSettingsGroup(group, payload, signal) {
+  return api.patch(`/settings/groups/${encodeURIComponent(group)}`, payload, { signal }).then((response) => response.data)
+}
+
+export function reloadSettingsEnv(signal) {
+  return api.post('/settings/reload-env', undefined, { signal }).then((response) => response.data)
+}
+
+export function testSettingsGroup(group, payload, signal) {
+  return api.post(`/settings/groups/${encodeURIComponent(group)}/test`, payload, { signal }).then((response) => response.data)
+}
+
+export function fetchSettingsHistory(params, signal) {
+  return api.get('/settings/history', { params, signal }).then((response) => response.data)
+}
+
 // 材料投递走上传会话：先创建会话，再以原始 ZIP 二进制上传内容，校验通过后服务端自动创建审核任务。
 // 内容请求不是 multipart，也不要把整个文件读进 JSON；进度只能取 Axios/XHR 的上传回调。
 export function createReviewUpload(payload) {

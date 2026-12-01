@@ -143,6 +143,7 @@ def assemble(tools, selected, highlights):
 
 
 def answer_with_tools(factory, request, context, deadline, cancelled):
+    max_model_calls = asset_qa_ai.max_model_calls()
     from services.asset_chat import answer_chat, explicit_addresses
     publish = request.get("_publish_progress", lambda *args, **kwargs: None)
     question = request.get("question", "")
@@ -171,13 +172,13 @@ def answer_with_tools(factory, request, context, deadline, cancelled):
         except (ValueError, TypeError, KeyError) as exc:
             errors.append({"code": "ASSET_TOOL_INVALID", "message": "明确查询条件暂时无法执行，请缩小系统范围后重试。"})
             logger.warning("asset_explicit_lookup_failed error_type=%s", type(exc).__name__)
-    while configured and budget[0] < asset_qa_ai.ASSET_QA_MAX_MODEL_CALLS and time.monotonic() < deadline and not cancelled():
+    while configured and budget[0] < max_model_calls and time.monotonic() < deadline and not cancelled():
         try:
             if not hasattr(tools, "catalog"):
                 catalog = tools.field_catalog()
             else:
                 catalog = {"items": list(tools.catalog.values())[:160], "truncated": len(tools.catalog) > 160 or getattr(tools, "catalog_truncated", False)}
-            payload = {"question": question, "scope": tools.scope, "context": context, "field_catalog": catalog, "available_systems": list(tools.systems.values())[:100], "observations": observations, "remaining_tools": 8 - len(tools.calls), "remaining_model_calls": asset_qa_ai.ASSET_QA_MAX_MODEL_CALLS - budget[0]}
+            payload = {"question": question, "scope": tools.scope, "context": context, "field_catalog": catalog, "available_systems": list(tools.systems.values())[:100], "observations": observations, "remaining_tools": 8 - len(tools.calls), "remaining_model_calls": max_model_calls - budget[0]}
             if len(encode(payload)) > 50000:
                 payload["field_catalog"] = {"items": [{key: value for key, value in field.items() if key != "samples"} for field in catalog["items"]], "truncated": catalog["truncated"]}
                 payload["observations"] = [{**tools.preview(key), "records": tools.preview(key)["records"][:6]} for key in tools.results]
@@ -285,7 +286,7 @@ def answer_with_tools(factory, request, context, deadline, cancelled):
             result["ambiguities"] = candidates(list(detail_rows.values()))
             clarification = True
     result["warnings"].extend(errors)
-    if not finish and not clarification and configured and (budget[0] >= asset_qa_ai.ASSET_QA_MAX_MODEL_CALLS or len(tools.calls) >= 8 or time.monotonic() >= deadline):
+    if not finish and not clarification and configured and (budget[0] >= max_model_calls or len(tools.calls) >= 8 or time.monotonic() >= deadline):
         result["warnings"].append({"code": "QUERY_BUDGET_EXHAUSTED", "message": "已返回完成的查询结果；达到工具或模型预算，未继续扩展。"})
     if clarification:
         result["answer"] += "\n\n请补充具体系统、主机或登记对象后继续查询。"

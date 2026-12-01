@@ -14,7 +14,7 @@ from contextvars import ContextVar
 
 from openpyxl import load_workbook
 
-from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, IGNORE_FILE_SUFFIXES, ZIP_FILENAME_ENCODING
+from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, IGNORE_FILE_SUFFIXES, ZIP_FILENAME_ENCODING, setting, settings_scope
 
 logger = logging.getLogger(__name__)
 ZIP_METADATA_FILE = ".review_zip_metadata.json"
@@ -109,13 +109,14 @@ def _fix_filename(member: zipfile.ZipInfo) -> str:
 
     # 尝试 CP437 → 目标编码 的反转
     try:
-        return member.filename.encode("cp437").decode(ZIP_FILENAME_ENCODING)
+        return member.filename.encode("cp437").decode(setting("ZIP_FILENAME_ENCODING", ZIP_FILENAME_ENCODING))
     except (UnicodeDecodeError, UnicodeEncodeError, LookupError):
         # 恢复失败，返回原始文件名
         logger.debug(f"文件名编码恢复失败，使用原始名称: {member.filename}")
         return member.filename
 
 
+@settings_scope()
 def extract_and_filter(zip_bytes: bytes) -> str:
     """
     解压 ZIP 文件到临时目录，并过滤临时文件和系统文件。

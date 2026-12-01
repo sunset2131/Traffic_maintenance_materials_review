@@ -9,10 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Callable
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, load_only
 
-from config import NOTIFICATION_ENABLED
+from config import NOTIFICATION_ENABLED, setting, settings_scope
 from services.notification_service import send_review_run_notification
 from db.models import ReviewMilestoneSummary, ReviewRun
 from db.transactions import begin_write
@@ -26,6 +26,18 @@ from services.milestone_summary_service import (
 
 
 logger = logging.getLogger(__name__)
+
+
+def discard_pending_notifications(db: Session) -> None:
+    """Consume outstanding automatic delivery requests in the caller's transaction."""
+    db.execute(
+        update(ReviewMilestoneSummary)
+        .where(
+            ReviewMilestoneSummary.notification_requested.is_(True),
+            ReviewMilestoneSummary.notification_dispatched.is_(False),
+        )
+        .values(notification_dispatched=True)
+    )
 
 
 class MilestoneSummaryManager:
@@ -79,7 +91,8 @@ class MilestoneSummaryManager:
                         self._upgrade_legacy_batch()
                         maintenance_at = time.monotonic() + 60
                     self._dispatch_pending_notifications()
-                    summary_id = claim_next_summary(self._session_factory)
+                    with settings_scope() as values:
+                        summary_id = claim_next_summary(self._session_factory)
                 except Exception:
                     logger.exception("里程碑摘要队列轮询失败")
                     self._wake_event.wait(timeout=1)
@@ -88,7 +101,8 @@ class MilestoneSummaryManager:
                     self._wake_event.wait(timeout=1)
                     continue
                 try:
-                    process_milestone_summary(self._session_factory, summary_id)
+                    with settings_scope(values):
+                        process_milestone_summary(self._session_factory, summary_id)
                     self._dispatch_terminal_notification(summary_id)
                 except Exception:
                     logger.exception("里程碑摘要处理失败: summary_id=%s", summary_id)
@@ -98,8 +112,6 @@ class MilestoneSummaryManager:
                 self._ready = False
 
     def _dispatch_terminal_notification(self, summary_id: int) -> None:
-        if not NOTIFICATION_ENABLED:
-            return
         with self._session_factory() as db:
             begin_write(db)
             summary = db.get(ReviewMilestoneSummary, summary_id)
@@ -111,7 +123,10 @@ class MilestoneSummaryManager:
                 return
             summary.notification_dispatched = True
             run_id = summary.review_run_id
+            enabled = setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED)
             db.commit()
+        if not enabled:
+            return
         try:
             with self._session_factory() as db:
                 outcome = send_review_run_notification(db, run_id)
@@ -119,20 +134,26 @@ class MilestoneSummaryManager:
                 with self._session_factory() as db:
                     begin_write(db)
                     summary = db.get(ReviewMilestoneSummary, summary_id)
-                    if summary is not None:
+                    if summary is not None and setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
                         summary.notification_dispatched = False
                         db.commit()
         except Exception:
             with self._session_factory() as db:
                 begin_write(db)
                 summary = db.get(ReviewMilestoneSummary, summary_id)
-                if summary is not None:
+                if summary is not None and setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
                     summary.notification_dispatched = False
                     db.commit()
-            logger.exception("进度说明终态后通知调度失败: summary_id=%s", summary_id)
+            logger.error("进度说明终态后通知调度失败: summary_id=%s", summary_id)
 
     def _dispatch_pending_notifications(self, limit: int = 100) -> None:
         with self._session_factory() as db:
+            if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
+                begin_write(db)
+                if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
+                    discard_pending_notifications(db)
+                    db.commit()
+                    return
             pending = db.execute(
                 select(ReviewMilestoneSummary.id)
                 .where(

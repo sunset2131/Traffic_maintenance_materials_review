@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from sqlalchemy import select
 
-from config import ASSET_INDEX_TIMEOUT_SECONDS, REVIEW_FILE_TIMEOUT, UPLOAD_DIR
+from config import ASSET_INDEX_TIMEOUT_SECONDS, REVIEW_FILE_TIMEOUT, UPLOAD_DIR, setting, settings_scope
 from db.models import ReviewRun, ReviewTask
 from pipeline.archive_handler import _fix_filename
 from pipeline.doc_parser import SUPPORTED_EXTS
@@ -47,8 +47,11 @@ def canonical_path(name):
     return "/".join(parts)
 
 
+@settings_scope()
 def build_document_payload(chain):
     started = time.monotonic()
+    index_timeout = setting("ASSET_INDEX_TIMEOUT_SECONDS", ASSET_INDEX_TIMEOUT_SECONDS)
+    file_timeout = setting("REVIEW_FILE_TIMEOUT", REVIEW_FILE_TIMEOUT)
     errors, manifest, blocks = [], {}, []
     root = UPLOAD_DIR.resolve()
     for item in chain:
@@ -83,7 +86,7 @@ def build_document_payload(chain):
         directory = Path(temporary)
         cache = {}
         for item in manifest.values():
-            if time.monotonic() - started > ASSET_INDEX_TIMEOUT_SECONDS - 2:
+            if time.monotonic() - started > index_timeout - 2:
                 errors.append({"code": "INDEX_TIMEOUT"})
                 break
             name = item["name"]
@@ -99,7 +102,7 @@ def build_document_payload(chain):
                     output = directory / (digest + ".json")
                     source.write_bytes(content)
                     with OwnedProcess("parse", [str(source), name, str(output)]) as process:
-                        process.wait(min(REVIEW_FILE_TIMEOUT, max(1, ASSET_INDEX_TIMEOUT_SECONDS - (time.monotonic() - started))))
+                        process.wait(min(file_timeout, max(1, index_timeout - (time.monotonic() - started))))
                     cache[cache_key] = json.loads(output.read_text(encoding="utf-8"))
                 parsed = cache[cache_key]
                 file_blocks = parsed.get("blocks", [])

@@ -5,28 +5,40 @@
 
 export const DEFAULT_OS_HOST_COUNT = 100
 
-// 中间件 A/B/C 级系统系数 G 为固定参数，不支持前端修改
+// 系统数量固定为 1，不再提供前端自定义输入
+export const FIXED_MIDDLEWARE_SYSTEM_COUNT = 1
+
+// 中间件 A/B/C 级系统系数 G 为固定参数，前端改为单选下拉筛选（只会存在其中一个等级）
+export const MIDDLEWARE_GRADE_OPTIONS = Object.freeze([
+  Object.freeze({ value: 'A', label: 'A级', factor: 1.4 }),
+  Object.freeze({ value: 'B', label: 'B级', factor: 1 }),
+  Object.freeze({ value: 'C', label: 'C级', factor: 0.8 }),
+])
+
 export const MIDDLEWARE_GRADE_FACTORS = Object.freeze({
+  A: 1.4,
+  B: 1,
+  C: 0.8,
   factorA: 1.4,
   factorB: 1,
   factorC: 0.8,
 })
 
 export const DEFAULT_MIDDLEWARE_PARAMS = Object.freeze({
-  countA: 30,
-  countB: 0,
-  countC: 0,
+  grade: 'A',
+  middlewareCount: 30,
   monthlyProjects: 1,
-  systemCount: 1,
 })
 
-export const MIDDLEWARE_PARAM_FIELDS = [
-  { key: 'countA', label: 'A级中间件数量（个/套）', step: '1' },
-  { key: 'countB', label: 'B级中间件数量（个/套）', step: '1' },
-  { key: 'countC', label: 'C级中间件数量（个/套）', step: '1' },
-  { key: 'monthlyProjects', label: '工程数量(每月)', step: '1' },
-  { key: 'systemCount', label: '系统数量', step: '1' },
-]
+export function normalizeMiddlewareGrade(grade) {
+  if (grade === 'A' || grade === 'B' || grade === 'C') return grade
+  return DEFAULT_MIDDLEWARE_PARAMS.grade
+}
+
+export function getMiddlewareGradeOption(grade) {
+  const normalized = normalizeMiddlewareGrade(grade)
+  return MIDDLEWARE_GRADE_OPTIONS.find((item) => item.value === normalized) || MIDDLEWARE_GRADE_OPTIONS[0]
+}
 
 export function toSafeNumber(value) {
   if (value === '' || value === null || value === undefined) return 0
@@ -47,6 +59,16 @@ export function formatWorkload(value) {
 export function formatFactor(value) {
   const safe = roundWorkload(value)
   return Number.isInteger(safe) ? safe.toFixed(1) : String(safe)
+}
+
+export function getWorkloadTrend(current, baseline) {
+  if (baseline === null || baseline === undefined) {
+    return { direction: 'none', delta: 0 }
+  }
+  const diff = Number((roundWorkload(current) - roundWorkload(baseline)).toFixed(4))
+  if (diff > 0) return { direction: 'up', delta: diff }
+  if (diff < 0) return { direction: 'down', delta: Math.abs(diff) }
+  return { direction: 'none', delta: 0 }
 }
 
 // 对应《维护工作汇总情况-100台内》工作表（A2 为主机数 X）
@@ -389,32 +411,38 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
 ]
 
 export function calculateMiddlewareWorkload(rawParams) {
+  const gradeOption = getMiddlewareGradeOption(rawParams?.grade)
+  const grade = gradeOption.value
+  const middlewareCount = toSafeNumber(rawParams?.middlewareCount)
+  const monthlyProjects = toSafeNumber(rawParams?.monthlyProjects)
+
   const params = {
-    countA: toSafeNumber(rawParams?.countA),
-    countB: toSafeNumber(rawParams?.countB),
-    countC: toSafeNumber(rawParams?.countC),
-    factorA: MIDDLEWARE_GRADE_FACTORS.factorA,
-    factorB: MIDDLEWARE_GRADE_FACTORS.factorB,
-    factorC: MIDDLEWARE_GRADE_FACTORS.factorC,
-    monthlyProjects: toSafeNumber(rawParams?.monthlyProjects),
-    systemCount: toSafeNumber(rawParams?.systemCount),
+    grade,
+    middlewareCount,
+    countA: grade === 'A' ? middlewareCount : 0,
+    countB: grade === 'B' ? middlewareCount : 0,
+    countC: grade === 'C' ? middlewareCount : 0,
+    factorA: MIDDLEWARE_GRADE_FACTORS.A,
+    factorB: MIDDLEWARE_GRADE_FACTORS.B,
+    factorC: MIDDLEWARE_GRADE_FACTORS.C,
+    monthlyProjects,
+    systemCount: FIXED_MIDDLEWARE_SYSTEM_COUNT,
   }
 
-  let gradeATotal = 0
-  let gradeBTotal = 0
-  let gradeCTotal = 0
+  let gradeTotal = 0
   let summaryTotal = 0
 
   const rows = MIDDLEWARE_WORKLOAD_DEFINITIONS.map((item) => {
     const computed = item.compute(params)
-    const gradeA = roundWorkload(computed.gradeA)
-    const gradeB = roundWorkload(computed.gradeB)
-    const gradeC = roundWorkload(computed.gradeC)
+    const rawGradeValue = grade === 'A'
+      ? computed.gradeA
+      : grade === 'B'
+        ? computed.gradeB
+        : computed.gradeC
+    const gradeValue = roundWorkload(rawGradeValue)
     const summary = roundWorkload(computed.summary)
     if (item.includeInGradeTotal) {
-      gradeATotal += computed.gradeA
-      gradeBTotal += computed.gradeB
-      gradeCTotal += computed.gradeC
+      gradeTotal += rawGradeValue
     }
     summaryTotal += computed.summary
     return {
@@ -425,21 +453,20 @@ export function calculateMiddlewareWorkload(rawParams) {
       frequency: item.frequency,
       formulaDesc: item.formulaDesc,
       note: item.note,
-      gradeA,
-      gradeB,
-      gradeC,
+      gradeValue,
       summary,
     }
   })
 
   return {
     params,
-    totalCount: roundWorkload(params.countA + params.countB + params.countC),
+    grade,
+    gradeLabel: gradeOption.label,
+    gradeFactor: gradeOption.factor,
+    totalCount: roundWorkload(middlewareCount),
     rows,
     totals: {
-      gradeA: roundWorkload(gradeATotal),
-      gradeB: roundWorkload(gradeBTotal),
-      gradeC: roundWorkload(gradeCTotal),
+      grade: roundWorkload(gradeTotal),
       summary: roundWorkload(summaryTotal),
     },
   }

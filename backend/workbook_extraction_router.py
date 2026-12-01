@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import load_only
 from starlette.concurrency import run_in_threadpool
 
-from config import MATERIAL_PRIVACY_REDACTION_ENABLED
+from config import MATERIAL_PRIVACY_REDACTION_ENABLED, setting
 from db.session import SessionLocal
 from db.models import ReviewRun, System, WorkbookExtraction
 from services.domain_catalog import ReviewDomainError, category_fields, normalize_review_domain_filter, stored_review_domain
@@ -84,7 +84,7 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
                     "headers": sheet.get("headers", []),
                     "row_count": sheet.get("row_count", len(sheet.get("rows", []))),
                     **({"images": sheet.get("images", []),
-                        "image_preview_restricted": MATERIAL_PRIVACY_REDACTION_ENABLED}
+                        "image_preview_restricted": setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED)}
                        if sheet["name"] == TOPOLOGY_SHEET else {}),
                 }
                 for sheet in workbook["sheets"]
@@ -150,7 +150,7 @@ def _topology_picture_response(system_id: int, run_id: int, image_id: str):
 
 @router.get("/systems/{system_id}/runs/{run_id}/extractions/topology/{image_id}")
 async def get_topology_picture(system_id: int, run_id: int, image_id: str = Path(pattern="^[0-9a-f]{64}$")):
-    if MATERIAL_PRIVACY_REDACTION_ENABLED:
+    if setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED):
         raise HTTPException(403, detail={"code": "TOPOLOGY_PREVIEW_RESTRICTED", "message": "当前环境已启用材料脱敏，无法查看拓扑原图。"})
     return await run_heavy(_topology_picture_response, system_id, run_id, image_id, wait_timeout=1)
 

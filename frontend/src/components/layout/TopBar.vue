@@ -12,12 +12,12 @@
         <span class="text-[15px] font-bold tracking-tight text-slate-800">纳管材料预审平台</span>
       </button>
 
-      <nav class="ml-1 hidden shrink-0 items-center gap-0.5 xl:ml-2 lg:flex" aria-label="主导航">
+      <nav class="ml-1 hidden shrink-0 items-center gap-0.5 2xl:ml-2 lg:flex" aria-label="主导航">
         <button
           v-for="item in nav"
           :key="item.key"
           type="button"
-          class="h-8.5 shrink-0 whitespace-nowrap rounded-[var(--radius-ctl)] px-2 text-[13px] font-medium transition-[background-color,color] xl:px-2.5 2xl:text-sm"
+          class="h-8.5 shrink-0 whitespace-nowrap rounded-[var(--radius-ctl)] px-1.5 text-[13px] font-medium transition-[background-color,color] xl:px-2 2xl:px-2.5 2xl:text-sm"
           :class="active === item.key
             ? 'bg-blue-50/90 text-blue-700 font-semibold shadow-[inset_0_0_0_1px_rgba(191,219,254,0.9)]'
             : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900'"
@@ -27,7 +27,7 @@
         </button>
       </nav>
 
-      <div class="ml-auto flex shrink-0 items-center gap-1.5 xl:gap-2">
+      <div class="ml-auto flex shrink-0 items-center gap-1.5 2xl:gap-2">
         <div ref="searchWrap" class="relative hidden md:block">
           <label class="flex h-9 items-center gap-1.5 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/70 px-2.5 transition-all duration-200 focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15">
             <Search :size="15" class="shrink-0 text-slate-400" />
@@ -35,7 +35,7 @@
               v-model="term"
               type="search"
               placeholder="搜索系统或域..."
-              class="h-full w-24 bg-transparent text-xs outline-none transition-[width] duration-200 ease-out placeholder:text-slate-400 focus:w-36 xl:w-28 xl:text-sm xl:focus:w-44 2xl:w-32 2xl:focus:w-48"
+              class="h-full w-20 bg-transparent text-xs outline-none transition-[width] duration-200 ease-out placeholder:text-slate-400 focus:w-32 xl:w-24 xl:text-[13px] xl:focus:w-36 2xl:w-32 2xl:text-sm 2xl:focus:w-48"
               @focus="searchOpen = true"
               @input="searchOpen = true"
               @keydown.esc="closeResults"

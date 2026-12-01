@@ -3,11 +3,44 @@
 敏感信息通过环境变量读取，开发阶段可创建 .env 文件配合使用
 """
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from types import MappingProxyType
 
 # --- 项目根路径 ---
 BASE_DIR = Path(__file__).resolve().parent.parent  # AI-1/
 BACKEND_DIR = Path(__file__).resolve().parent       # AI-1/backend/
+STARTUP_ENV = MappingProxyType(dict(os.environ))
+_settings_provider = None
+_settings_context = ContextVar("runtime_settings", default=None)
+
+
+def configure_settings_provider(provider):
+    global _settings_provider
+    _settings_provider = provider
+
+
+def settings_values():
+    active = _settings_context.get()
+    return dict(active if active is not None else (_settings_provider() if _settings_provider else {}))
+
+
+def setting(name, fallback=None):
+    active = _settings_context.get()
+    if active is None and _settings_provider is not None:
+        active = _settings_provider()
+    return active.get(name, fallback) if active is not None else fallback
+
+
+@contextmanager
+def settings_scope(values=None):
+    active = MappingProxyType(settings_values() if values is None else dict(values))
+    token = _settings_context.set(active)
+    try:
+        yield active
+    finally:
+        _settings_context.reset(token)
 
 
 def _load_root_env() -> None:
@@ -16,7 +49,7 @@ def _load_root_env() -> None:
     if not env_path.exists():
         return
 
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

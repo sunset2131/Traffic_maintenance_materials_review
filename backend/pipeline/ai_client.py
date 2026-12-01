@@ -5,19 +5,23 @@ unsupported-format probe is not paid on every check item.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import threading
+from collections import OrderedDict
 
 from openai import OpenAI
 
-from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, openai_chat_extra_body
+from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, openai_chat_extra_body, setting, settings_scope, settings_values
 
 logger = logging.getLogger(__name__)
 
-_client: OpenAI | None = None
+_client: _ReviewClient | None = None
+_client_key: bytes | None = None
 _client_lock = threading.Lock()
 _json_object_lock = threading.Lock()
-_json_object_supported: bool | None = None
+_json_object_support: OrderedDict[bytes, bool] = OrderedDict()
 
 _UNSUPPORTED_MARKERS = (
     "response_format",
@@ -30,35 +34,97 @@ _UNSUPPORTED_MARKERS = (
 )
 
 
-def get_client() -> OpenAI:
-    """Thread-safe lazy OpenAI client. Key is not validated until the first call."""
-    global _client
-    if _client is None:
-        with _client_lock:
-            if _client is None:
-                _client = OpenAI(
-                    api_key=AI_API_KEY,
-                    base_url=AI_BASE_URL,
-                    timeout=AI_TIMEOUT,
-                    max_retries=0,
-                )
-    return _client
+def build_openai_client(
+    target_field, api_key, base_url, timeout, *, max_retries: int = 0, managed: bool | None = None,
+) -> OpenAI:
+    options = {}
+    if managed is None:
+        managed = bool(settings_values())
+    if managed:
+        from services.runtime_settings.boundary import ai_http_client, validate_target
+
+        options["http_client"] = ai_http_client(validate_target(target_field, base_url))
+    try:
+        return OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=max_retries, **options)
+    except Exception:
+        if options:
+            options["http_client"].close()
+        raise
 
 
+def _review_connection():
+    return (
+        setting("AI_API_KEY", AI_API_KEY),
+        setting("AI_BASE_URL", AI_BASE_URL),
+        setting("AI_TIMEOUT", AI_TIMEOUT),
+    )
+
+
+def _cache_key(*values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).digest()
+
+
+class _ReviewClient:
+    def __init__(self, connection, managed):
+        self._connection = connection
+        self._managed = managed
+        self._lock = threading.Lock()
+        self._sdk = None
+
+    @property
+    def chat(self):
+        with self._lock:
+            if self._sdk is None:
+                self._sdk = build_openai_client("AI_BASE_URL", *self._connection, managed=self._managed)
+            return self._sdk.chat
+
+
+@settings_scope()
+def get_client() -> _ReviewClient:
+    """Cache the client for the effective review connection."""
+    global _client, _client_key
+    connection = _review_connection()
+    managed = bool(settings_values())
+    key = _cache_key(managed, connection)
+    with _client_lock:
+        if key != _client_key:
+            _client = _ReviewClient(connection, managed)
+            _client_key = key
+        return _client
+
+
+def review_chat_extra_body():
+    body = openai_chat_extra_body()
+    return {
+        **body,
+        "thinking": {"type": setting("AI_THINKING_TYPE", body.get("thinking", {}).get("type"))},
+        "reasoning_effort": setting("AI_REASONING_EFFORT", body.get("reasoning_effort")),
+    }
+
+
+def _capability_key(model, extra_body):
+    return _cache_key(bool(settings_values()), _review_connection(), model, extra_body)
+
+
+@settings_scope()
 def json_object_supported() -> bool | None:
-    """True/False after the first probe; None if the endpoint has not been probed."""
-    return _json_object_supported
+    """Return the probe result for the current default review request."""
+    key = _capability_key(setting("AI_MODEL", AI_MODEL), review_chat_extra_body())
+    with _json_object_lock:
+        return _json_object_support.get(key)
 
 
 def reset_runtime_state() -> None:
     """Clear cached client and json_object probe result. Intended for tests."""
-    global _client, _json_object_supported
+    global _client, _client_key
     with _client_lock:
         with _json_object_lock:
             _client = None
-            _json_object_supported = None
+            _client_key = None
+            _json_object_support.clear()
 
 
+@settings_scope()
 def create_chat_completion(
     *,
     messages: list[dict],
@@ -77,11 +143,12 @@ def create_chat_completion(
     Timeouts and other transport/server errors are not treated as unsupported.
     """
     kwargs = {
-        "model": model or AI_MODEL,
+        "model": model or setting("AI_MODEL", AI_MODEL),
         "messages": messages,
         "temperature": temperature,
-        "extra_body": extra_body if extra_body is not None else openai_chat_extra_body(),
+        "extra_body": extra_body if extra_body is not None else review_chat_extra_body(),
     }
+    capability = _capability_key(kwargs["model"], kwargs["extra_body"])
     client = get_client()
     def request(**parameters):
         if request_budget is not None:
@@ -89,11 +156,13 @@ def create_chat_completion(
                 raise RuntimeError("AI 请求次数预算已耗尽")
             request_budget[0] -= 1
         logger.info("ai_attempt purpose=%s attempt=%s remaining=%s", purpose, attempt, request_budget[0] if request_budget else None)
-        if not isinstance(client, OpenAI):
+        if not isinstance(client, _ReviewClient):
             return client.chat.completions.create(**parameters)
         from services.ai_execution import execute_model_request
         return execute_model_request(parameters, purpose=purpose, attempt=attempt)
-    if not json_object or _json_object_supported is False:
+    with _json_object_lock:
+        supported = _json_object_support.get(capability)
+    if not json_object or supported is False:
         return request(**kwargs)
 
     try:
@@ -104,24 +173,23 @@ def create_chat_completion(
     except Exception as exc:
         if not _is_unsupported_json_object(exc):
             raise
-        _remember_json_object_support(False)
+        _remember_json_object_support(capability, False)
         logger.warning(
             "当前模型接口不支持 response_format=json_object，后续请求将不再携带该参数: %s",
             type(exc).__name__,
         )
         return request(**kwargs)
 
-    _remember_json_object_support(True)
+    _remember_json_object_support(capability, True)
     return response
 
 
-def _remember_json_object_support(supported: bool) -> None:
-    global _json_object_supported
+def _remember_json_object_support(key: bytes, supported: bool) -> None:
     with _json_object_lock:
-        if _json_object_supported is None:
-            _json_object_supported = supported
-        elif _json_object_supported is True and supported is False:
-            _json_object_supported = False
+        _json_object_support[key] = _json_object_support.get(key, True) and supported
+        _json_object_support.move_to_end(key)
+        if len(_json_object_support) > 32:
+            _json_object_support.popitem(last=False)
 
 
 def _is_unsupported_json_object(exc: BaseException) -> bool:

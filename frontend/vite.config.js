@@ -10,20 +10,33 @@ const rootEnvDir = resolve(__dirname, '..')
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, rootEnvDir, '')
+  const entityInformationEnabled = ['1', 'true', 'yes', 'y', 'on'].includes(
+    String(env.ENTITY_INFORMATION_ENABLED || 'false').trim().toLowerCase(),
+  )
 
   return {
-    plugins: [vue(), tailwindcss()],
+    plugins: [
+      vue(),
+      tailwindcss(),
+      {
+        name: 'settings-build-status',
+        apply: 'build',
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'settings-build.json',
+            source: JSON.stringify({ ENTITY_INFORMATION_ENABLED: entityInformationEnabled }),
+          })
+        },
+      },
+    ],
     // Charts.css 使用 @property 自定义属性，lightningcss 压缩器无法解析其语法，
     // 改用 esbuild 压缩 CSS。
     build: {
       cssMinify: 'esbuild',
     },
     define: {
-      __ENTITY_INFORMATION_ENABLED__: JSON.stringify(
-        ['1', 'true', 'yes', 'y', 'on'].includes(
-          String(env.ENTITY_INFORMATION_ENABLED || 'false').trim().toLowerCase(),
-        ),
-      ),
+      __ENTITY_INFORMATION_ENABLED__: JSON.stringify(entityInformationEnabled),
     },
     server: {
       host: env.FRONTEND_HOST || '127.0.0.1',
@@ -34,6 +47,16 @@ export default defineConfig(({ mode }) => {
           changeOrigin: true,
           timeout: 0,
           proxyTimeout: 0,
+          configure(proxy) {
+            proxy.on('proxyReq', (outgoing, request) => {
+              if (!/^\/api\/settings(?:[/?]|$)/.test(request.url || '')) return
+              for (const name of ['x-settings-client', 'x-settings-authority', 'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto']) {
+                outgoing.removeHeader(name)
+              }
+              outgoing.setHeader('x-settings-client', request.socket.remoteAddress || 'unknown')
+              outgoing.setHeader('x-settings-authority', `http://${request.headers.host || ''}`)
+            })
+          },
         },
       },
     },

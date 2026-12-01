@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+from alembic import command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
@@ -19,7 +20,7 @@ from sqlalchemy.orm import sessionmaker
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import asset_ledger_router as api
 from db.models import ReviewRun, System, WorkbookExtraction
-from db.schema import upgrade_schema
+from db.schema import migration_config, upgrade_schema
 from services.asset_ledger.registry import HEADER_VARIANTS, REGISTRY_VERSION, TABLES, UPDATED_TEMPLATE_HEADERS, allowed_tables, db_columns
 from services.asset_ledger.sync import _audit, _headers_match, _is_certificate_example, sync_run
 
@@ -576,20 +577,23 @@ class LedgerPostgreSQLTests(unittest.TestCase):
         self.assertEqual(row["log_path"], "/var/log/nginx")
 
     def test_asset_columns_and_catalog_migration(self):
-        with self.engine.begin() as connection:
-            connection.execute(text("DELETE FROM asset.asset_field_catalog WHERE (table_code,field_code) IN (('physical_host','handover_status'),('physical_host','mapped_ip'),('cloud_host','handover_status'),('cloud_host','mapped_ip'),('middleware','middleware_path'))"))
-            connection.execute(text("ALTER TABLE asset.asset_physical_hosts DROP COLUMN handover_status"))
-            connection.execute(text("ALTER TABLE asset.asset_physical_hosts DROP COLUMN mapped_ip"))
-            connection.execute(text("ALTER TABLE asset.asset_cloud_hosts DROP COLUMN handover_status"))
-            connection.execute(text("ALTER TABLE asset.asset_cloud_hosts DROP COLUMN mapped_ip"))
-            connection.execute(text("ALTER TABLE asset.asset_middlewares DROP COLUMN middleware_path"))
-            connection.execute(text("ALTER TABLE asset.asset_system_profiles DROP COLUMN architecture"))
-            connection.execute(text("ALTER TABLE asset.asset_cloud_hosts DROP COLUMN memory_gb, DROP COLUMN memory_gb_number"))
-            connection.execute(text("ALTER TABLE asset.asset_filesystem_plans DROP COLUMN ip_address"))
-            connection.execute(text("DELETE FROM asset.asset_field_catalog WHERE (table_code,field_code) IN (('system_profile','architecture'),('cloud_host','memory_gb'),('filesystem_plan','ip_address'))"))
-            connection.execute(text("UPDATE alembic_version SET version_num='20261026_01'"))
-        upgrade_schema(self.engine)
-        with self.engine.connect() as connection:
+        database = "review_test_ledger_upgrade_" + uuid4().hex
+        with self.admin.connect() as connection:
+            connection.exec_driver_sql(f'CREATE DATABASE "{database}"')
+
+        def drop_database():
+            with self.admin.connect() as connection:
+                connection.exec_driver_sql(f'DROP DATABASE "{database}"')
+
+        self.addCleanup(drop_database)
+        engine = create_engine(self.admin.url.set(database=database), hide_parameters=True)
+        self.addCleanup(engine.dispose)
+        with engine.begin() as connection:
+            migration = migration_config()
+            migration.attributes["connection"] = connection
+            command.upgrade(migration, "20261026_01")
+        upgrade_schema(engine)
+        with engine.connect() as connection:
             columns = set(connection.execute(text("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='asset' AND table_name IN ('asset_physical_hosts','asset_cloud_hosts','asset_middlewares')")).all())
             catalog = set(connection.execute(text("SELECT table_code,field_code,field_label FROM asset.asset_field_catalog WHERE (table_code,field_code) IN (('physical_host','handover_status'),('physical_host','mapped_ip'),('cloud_host','handover_status'),('cloud_host','mapped_ip'),('middleware','middleware_path'))")).all())
         self.assertIn(("asset_physical_hosts", "handover_status"), columns)
@@ -600,7 +604,7 @@ class LedgerPostgreSQLTests(unittest.TestCase):
         self.assertIn(("asset_cloud_hosts", "memory_gb"), columns)
         self.assertIn(("asset_cloud_hosts", "memory_gb_number"), columns)
         self.assertEqual(catalog, {("physical_host", "handover_status", "交维情况"), ("physical_host", "mapped_ip", "映射IP"), ("cloud_host", "handover_status", "交维情况"), ("cloud_host", "mapped_ip", "映射IP"), ("middleware", "middleware_path", "中间件路径")})
-        with self.engine.connect() as connection:
+        with engine.connect() as connection:
             newer_fields = set(connection.execute(text("SELECT table_code,field_code FROM asset.asset_field_catalog WHERE (table_code,field_code) IN (('system_profile','architecture'),('cloud_host','memory_gb'),('filesystem_plan','ip_address'))")).all())
         self.assertEqual(newer_fields, {("system_profile", "architecture"), ("cloud_host", "memory_gb"), ("filesystem_plan", "ip_address")})
 

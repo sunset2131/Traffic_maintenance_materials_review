@@ -19,6 +19,7 @@ from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import config
 from db.models import Base, ReviewRun, ReviewTask, ReviewUpload, System
 import review_task_router as router_module
 import services.review_upload_service as upload_service
@@ -362,10 +363,76 @@ class ReviewUploadTest(unittest.TestCase):
                 self.assertFalse((self.upload_dir / "review-tasks" / ".tmp" / f"{upload_id}.upload").exists())
 
     def test_queue_full_has_retry_header(self):
-        with patch.object(upload_service, "REVIEW_MAX_QUEUED_TASKS", 0):
+        with config.settings_scope({"REVIEW_MAX_QUEUED_TASKS": 0}):
             response = self.client.post("/api/review-uploads", json=self._session_payload(10))
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.headers["Retry-After"], "30")
+
+    def test_session_size_survives_limit_change_before_proxy_admission_and_put(self):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr("material.txt", b"x" * (1024 * 1024 + 10))
+        content = stream.getvalue()
+        values = {"REVIEW_MAX_UPLOAD_BYTES": len(content)}
+        application = request_runtime.RequestRuntimeMiddleware(self.app)
+        with patch.object(config, "_settings_provider", lambda: values), TestClient(application) as client:
+            created = client.post("/api/review-uploads", json=self._session_payload(len(content)))
+            self.assertEqual(created.status_code, 201, created.text)
+            upload_id = created.json()["upload"]["id"]
+            path = f"/api/review-uploads/{upload_id}/content"
+            values["REVIEW_MAX_UPLOAD_BYTES"] = 1
+            rejected = client.post("/api/review-uploads", json=self._session_payload(len(content)))
+            self.assertEqual(rejected.status_code, 413)
+            oversized = client.post("/api/upload-admissions", json={
+                "path": path, "method": "PUT", "content_length": len(content) + 1,
+            })
+            self.assertEqual(oversized.status_code, 413)
+            admitted = client.post("/api/upload-admissions", json={
+                "path": path, "method": "PUT", "content_length": len(content),
+            })
+            self.assertEqual(admitted.status_code, 201, admitted.text)
+            completed = client.put(path, content=content, headers={"X-Upload-Admission": admitted.json()["token"]})
+            self.assertEqual(completed.status_code, 202, completed.text)
+
+    def test_multipart_request_keeps_limit_when_it_changes_during_body_read(self):
+        content = self._zip_bytes()
+        values = {"REVIEW_MAX_UPLOAD_BYTES": len(content)}
+
+        async def change_limit_before_reading_body(scope, receive, send):
+            async def receive_with_update():
+                if scope["type"] == "http":
+                    values["REVIEW_MAX_UPLOAD_BYTES"] = 1
+                return await receive()
+
+            await self.app(scope, receive_with_update, send)
+
+        with (
+            patch.object(config, "_settings_provider", lambda: values),
+            TestClient(request_runtime.RequestRuntimeMiddleware(change_limit_before_reading_body)) as client,
+        ):
+            for expected in (202, 413):
+                response = client.post(
+                    "/api/review/full",
+                    data={"contacts_json": '[{"email":"owner@example.com"}]'},
+                    files={"file": ("test.zip", content)},
+                )
+                self.assertEqual(response.status_code, expected, response.text)
+
+    def test_queue_capacity_is_rechecked_after_zip_validation(self):
+        content = self._zip_bytes()
+        first_id = self._create_session(len(content))
+        second_id = self._create_session(len(content))
+        with config.settings_scope({"REVIEW_MAX_QUEUED_TASKS": 1}):
+            first = self.client.put(f"/api/review-uploads/{first_id}/content", content=content)
+            second = self.client.put(f"/api/review-uploads/{second_id}/content", content=content)
+
+        self.assertEqual(first.status_code, 202, first.text)
+        self.assertEqual(second.status_code, 429, second.text)
+        self.assertEqual(second.headers["Retry-After"], "30")
+        with self.Session() as db:
+            self.assertEqual(db.query(ReviewTask).count(), 1)
+            self.assertEqual(db.get(ReviewUpload, second_id).error_code, "REVIEW_QUEUE_FULL")
+        self.assertFalse((self.upload_dir / "review-tasks" / f"{second_id}.zip").exists())
 
     def test_malformed_identity_returns_client_error(self):
         for field, value in (("task_type", []), ("system_id", {}), ("file_size", True)):

@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import shutil
 import subprocess
 import tempfile
 import zipfile
@@ -19,10 +17,11 @@ except ModuleNotFoundError:  # pragma: no cover - compatibility with older PyMuP
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from config import MATERIAL_PRIVACY_REDACTION_ENABLED, UPLOAD_DIR
+from config import MATERIAL_PRIVACY_REDACTION_ENABLED, UPLOAD_DIR, setting, settings_scope
 from db.models import ReviewItem, ReviewRun, ReviewTask
 from pipeline.archive_handler import OS_ACCOUNT_WORKBOOK, _fix_filename, sanitize_os_account_workbook_bytes
 from services.material_privacy import redact_material_payload
+from services.runtime_settings.document_tools import resolve_document_tools
 
 
 MAX_SOURCE_MEMBER_BYTES = 100 * 1024 * 1024
@@ -39,7 +38,9 @@ class EvidencePreviewError(Exception):
         self.http_status = http_status
 
 
+@settings_scope()
 def list_item_evidence(db: Session, run_id: int, item_id: int) -> dict:
+    redact_sensitive = setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED)
     run, item = _load_run_item(db, run_id, item_id)
     item_data = _item_data(item)
     fields = item_data.get("fields")
@@ -51,23 +52,24 @@ def list_item_evidence(db: Session, run_id: int, item_id: int) -> dict:
             evidence = _clean_text(raw_entry.get("evidence"))
             source_name = _clean_text(raw_entry.get("source"))
             evidence_run_id = _resolve_evidence_run(db, run, item_data, source_name, evidence) if evidence else None
-            display_entry = redact_material_payload(raw_entry, redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED)
+            display_entry = redact_material_payload(raw_entry, redact_sensitive_values=redact_sensitive)
             evidence_id = hashlib.sha256(f"{item.id}:{field_name}:{evidence}".encode("utf-8")).hexdigest()[:24]
             evidences.append({
                 "id": evidence_id,
-                "field_name": redact_material_payload(str(field_name), redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED),
+                "field_name": redact_material_payload(str(field_name), redact_sensitive_values=redact_sensitive),
                 "value": _clean_text(display_entry.get("value")),
                 "source_file_name": PurePosixPath(_clean_text(display_entry.get("source")).replace("\\", "/")).name,
                 "evidence": _clean_text(display_entry.get("evidence")),
                 "evidence_run_id": evidence_run_id,
-                "status": "privacy_redacted" if MATERIAL_PRIVACY_REDACTION_ENABLED else _initial_status(db, evidence_run_id, source_name, evidence),
+                "status": "privacy_redacted" if redact_sensitive else _initial_status(db, evidence_run_id, source_name, evidence),
             })
     return {"run_id": run.id, "item_id": item.id, "item_name": item.item_name, "evidences": evidences}
 
 
+@settings_scope()
 def build_evidence_preview(db: Session, run_id: int, item_id: int, evidence_id: str) -> tuple[bytes, list[tuple[int, int, int]], str]:
     _load_run_item(db, run_id, item_id)
-    if MATERIAL_PRIVACY_REDACTION_ENABLED:
+    if setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED):
         raise EvidencePreviewError("privacy_redacted", "当前环境已启用材料脱敏，无法展示源文件原文。")
     data = list_item_evidence(db, run_id, item_id)
     evidence = next((row for row in data["evidences"] if row["id"] == evidence_id), None)
@@ -215,8 +217,7 @@ def _initial_status(db: Session, run_id: int | None, source: str, evidence: str)
 
 
 def office_converter_available() -> bool:
-    executable = os.environ.get("LIBREOFFICE_PATH") or shutil.which("soffice") or shutil.which("libreoffice")
-    return bool(executable and (Path(executable).is_file() or shutil.which(executable)))
+    return bool(resolve_document_tools().libreoffice)
 
 
 def _archive_for_run(db: Session, run: ReviewRun | None) -> Path:
@@ -329,7 +330,8 @@ def _content_contains_quote(content: bytes, suffix: str, quote: str) -> bool:
 
 
 def _convert_office_to_pdf(content: bytes, suffix: str, filename: str) -> bytes:
-    executable = os.environ.get("LIBREOFFICE_PATH") or shutil.which("soffice") or shutil.which("libreoffice")
+    tools = resolve_document_tools(fallback_timeout=CONVERSION_TIMEOUT_SECONDS)
+    executable = tools.libreoffice
     if not executable or suffix not in {".doc", ".docx", ".xls", ".xlsx"}:
         raise EvidencePreviewError("conversion_failed", "Office 预览转换器不可用。")
     with tempfile.TemporaryDirectory(prefix="review_preview_") as temp_name:
@@ -355,7 +357,7 @@ def _convert_office_to_pdf(content: bytes, suffix: str, filename: str) -> bytes:
             str(input_path),
         ]
         try:
-            subprocess.run(command, check=True, capture_output=True, timeout=CONVERSION_TIMEOUT_SECONDS)
+            subprocess.run(command, check=True, capture_output=True, timeout=tools.timeout)
         except (OSError, subprocess.SubprocessError):
             raise EvidencePreviewError("conversion_failed", "Office 文件转换 PDF 失败。") from None
         result = output_dir / "source.pdf"

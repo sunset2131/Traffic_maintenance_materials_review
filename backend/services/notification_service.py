@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from config import NOTIFICATION_ENABLED
+from config import NOTIFICATION_ENABLED, setting
 from db.models import ReviewMilestoneSummary, ReviewNotification, ReviewRun, SystemContact
 
 from .contact_service import get_enabled_contacts
@@ -63,7 +63,7 @@ def _send_review_run_notification(db: Session, run_id: int) -> dict:
     if system is None:
         return {"status": "skipped", "reason": "system_not_found", "run_id": run.id}
 
-    if not NOTIFICATION_ENABLED:
+    if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
         return {"status": "skipped", "reason": "notification_disabled", "run_id": run.id}
 
     contacts = get_enabled_contacts(db, run.system_id)
@@ -87,15 +87,16 @@ def _send_review_run_notification(db: Session, run_id: int) -> dict:
 
     try:
         pdf_bytes = build_review_pdf(run, merged_report, progress=progress)
-    except Exception as exc:
-        error_message = f"PDF 报告生成失败: {exc}"
+    except Exception:
+        if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
+            return {"status": "skipped", "reason": "notification_disabled", "run_id": run.id}
         results = [
             _write_notification(
                 db=db,
                 run=run,
                 contact=contact,
                 status="failed",
-                error_message=error_message,
+                error_message="PDF 报告生成失败",
             )
             for contact in contacts
         ]
@@ -109,32 +110,41 @@ def _send_review_run_notification(db: Session, run_id: int) -> dict:
     }
 
     results = []
+    reason = None
     for contact in contacts:
+        if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
+            reason = "notification_disabled"
+            break
         try:
-            send_email(
+            outcome = send_email(
                 to_addresses=[contact.email],
                 subject=subject,
                 html_body=html_body,
                 attachments=[attachment],
             )
+            if isinstance(outcome, dict) and outcome.get("status") == "skipped":
+                reason = outcome.get("reason", "notification_disabled")
+                break
             result = _write_notification(
                 db=db,
                 run=run,
                 contact=contact,
                 status="sent",
             )
-        except Exception as exc:
+        except Exception:
             result = _write_notification(
                 db=db,
                 run=run,
                 contact=contact,
                 status="failed",
-                error_message=str(exc),
+                error_message="SMTP 邮件发送失败",
             )
         db.commit()
         results.append(result)
 
-    return _summary(run, results)
+    if reason and not results:
+        return {"status": "skipped", "reason": reason, "run_id": run.id}
+    return _summary(run, results, reason=reason)
 
 
 def _write_notification(

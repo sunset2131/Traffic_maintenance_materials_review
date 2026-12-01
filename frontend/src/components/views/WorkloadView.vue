@@ -9,16 +9,40 @@
               <span class="num rounded-full border border-blue-200/60 bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-600">
                 主机数（X）：{{ formatWorkload(osData.hostCount) }}
               </span>
-              <span class="num rounded-full border border-slate-200/80 bg-slate-100/80 px-2 py-0.5 text-xs font-semibold text-slate-700">
-                合计：{{ formatWorkload(osData.total) }} 年/人天
+              <span
+                class="num inline-flex items-center gap-1 rounded-full border border-slate-200/80 bg-slate-100/80 px-2 py-0.5 text-xs font-semibold text-slate-700"
+                :title="trendTitle(osTotalTrend)"
+              >
+                <span>合计：{{ formatWorkload(osData.total) }} 年/人天</span>
+                <span
+                  v-if="osTotalTrend.direction !== 'none'"
+                  class="inline-flex items-center gap-0.5 font-semibold"
+                  :class="trendColorClass(osTotalTrend)"
+                >
+                  <ArrowUp v-if="osTotalTrend.direction === 'up'" :size="12" :stroke-width="2.5" />
+                  <ArrowDown v-else :size="12" :stroke-width="2.5" />
+                  {{ formatTrendDelta(osTotalTrend) }}
+                </span>
               </span>
             </template>
             <template v-else>
               <span class="num rounded-full border border-blue-200/60 bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-600">
-                中间件总数：{{ formatWorkload(mwData.totalCount) }} 个/套
+                {{ mwData.gradeLabel }}（G={{ formatFactor(mwData.gradeFactor) }}）· {{ formatWorkload(mwData.totalCount) }} 个/套
               </span>
-              <span class="num rounded-full border border-slate-200/80 bg-slate-100/80 px-2 py-0.5 text-xs font-semibold text-slate-700">
-                合计：{{ formatWorkload(mwData.totals.summary) }} 人天
+              <span
+                class="num inline-flex items-center gap-1 rounded-full border border-slate-200/80 bg-slate-100/80 px-2 py-0.5 text-xs font-semibold text-slate-700"
+                :title="trendTitle(mwSummaryTrend)"
+              >
+                <span>合计：{{ formatWorkload(mwData.totals.summary) }} 人天</span>
+                <span
+                  v-if="mwSummaryTrend.direction !== 'none'"
+                  class="inline-flex items-center gap-0.5 font-semibold"
+                  :class="trendColorClass(mwSummaryTrend)"
+                >
+                  <ArrowUp v-if="mwSummaryTrend.direction === 'up'" :size="12" :stroke-width="2.5" />
+                  <ArrowDown v-else :size="12" :stroke-width="2.5" />
+                  {{ formatTrendDelta(mwSummaryTrend) }}
+                </span>
               </span>
             </template>
           </div>
@@ -50,32 +74,43 @@
       <div v-if="activeTab === 'os'" class="overflow-x-auto">
         <table class="w-full min-w-[960px] border-collapse text-left text-sm">
           <thead>
-            <tr class="border-b border-slate-200/70 bg-slate-50/60">
-              <th class="w-40 border-r border-slate-200/70 px-4 py-2.5 text-xs font-semibold text-slate-700">
-                <label for="os-host-count-input" class="cursor-pointer">主机数（X）</label>
+            <tr class="border-b border-amber-200/80 bg-amber-50/75">
+              <th class="w-48 border-r border-amber-200/80 px-4 py-2.5 text-xs font-semibold text-amber-950">
+                <label for="os-host-count-input" class="inline-flex cursor-pointer items-center gap-1.5">
+                  <span>主机数（X）</span>
+                  <span class="inline-flex items-center gap-0.5 rounded-full bg-amber-500 px-1.5 py-0.5 text-[0.65rem] font-semibold text-white shadow-2xs">
+                    <Pencil :size="9" />
+                    可自定义
+                  </span>
+                </label>
               </th>
-              <th colspan="5" class="px-4 py-2.5 text-xs font-normal text-slate-400">
-                输入自定义主机数，表格内各工作项及合计将按公式实时重算
+              <th colspan="5" class="px-4 py-2.5 text-xs font-medium text-amber-800/90">
+                高亮区域支持自定义输入主机数，修改后表格内各工作项及合计按公式实时重算，并标记红/绿涨跌箭头
               </th>
             </tr>
-            <tr class="border-b border-slate-200/70 bg-white">
-              <td class="border-r border-slate-200/70 px-4 py-2">
-                <div class="flex items-center gap-1.5">
-                  <input
-                    id="os-host-count-input"
-                    v-model="osHostCount"
-                    type="number"
-                    min="0"
-                    step="1"
-                    class="num h-8 w-24 rounded-[var(--radius-ctl)] border border-slate-300/90 bg-white px-2.5 text-sm font-bold text-slate-900 outline-none transition-colors focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
-                  >
-                  <span class="text-xs text-slate-400">台</span>
+            <tr class="border-b border-amber-200/80 bg-amber-50/40">
+              <td class="border-r border-amber-200/80 bg-amber-50/70 px-4 py-2.5">
+                <div class="flex items-center gap-2">
+                  <div class="flex h-9 w-28 items-center gap-1.5 rounded-[var(--radius-ctl)] border-2 border-amber-400 bg-white px-2.5 shadow-xs transition-all hover:border-amber-500 focus-within:border-amber-500 focus-within:ring-4 focus-within:ring-amber-400/20">
+                    <Pencil :size="12" class="shrink-0 text-amber-500" />
+                    <input
+                      id="os-host-count-input"
+                      v-model="osHostCount"
+                      type="number"
+                      min="0"
+                      step="1"
+                      class="num w-full bg-transparent text-sm font-bold text-slate-900 outline-none"
+                      @focus="beginOsEditSession"
+                      @blur="endOsEditSession"
+                    >
+                  </div>
+                  <span class="text-xs font-medium text-amber-900/80">台</span>
                 </div>
               </td>
-              <td colspan="5" class="px-4 py-2">
+              <td colspan="5" class="px-4 py-2.5">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs text-slate-500">
-                    默认值：<span class="num font-medium text-slate-700">{{ DEFAULT_OS_HOST_COUNT }}</span> 台
+                  <span class="text-xs text-slate-600">
+                    默认值：<span class="num font-semibold text-slate-800">{{ DEFAULT_OS_HOST_COUNT }}</span> 台
                   </span>
                   <button
                     v-if="osModified"
@@ -95,7 +130,7 @@
               <th class="min-w-[320px] border-r border-slate-200/70 px-4 py-3 font-semibold">工作内容</th>
               <th class="w-28 border-r border-slate-200/70 px-4 py-3 text-center font-semibold">频率</th>
               <th class="w-72 border-r border-slate-200/70 px-4 py-3 font-semibold">计算方法</th>
-              <th class="w-40 px-4 py-3 text-right font-semibold">预估工作量（年/人天）</th>
+              <th class="w-44 px-4 py-3 text-right font-semibold">预估工作量（年/人天）</th>
             </tr>
           </thead>
 
@@ -122,8 +157,28 @@
               <td class="border-r border-slate-200/70 px-4 py-3 text-xs leading-5 text-slate-600">
                 {{ row.formulaDesc }}
               </td>
-              <td class="num px-4 py-3 text-right font-semibold text-slate-900">
-                {{ formatWorkload(row.workload) }}
+              <td
+                class="num px-4 py-3 text-right font-semibold transition-colors"
+                :class="trendCellClass(osRowTrends[index])"
+                :title="trendTitle(osRowTrends[index])"
+              >
+                <span class="inline-flex items-center justify-end gap-1">
+                  <span>{{ formatWorkload(row.workload) }}</span>
+                  <ArrowUp
+                    v-if="osRowTrends[index].direction === 'up'"
+                    :size="13"
+                    :stroke-width="2.5"
+                    class="shrink-0 text-red-600"
+                    aria-label="上升"
+                  />
+                  <ArrowDown
+                    v-else-if="osRowTrends[index].direction === 'down'"
+                    :size="13"
+                    :stroke-width="2.5"
+                    class="shrink-0 text-emerald-600"
+                    aria-label="下降"
+                  />
+                </span>
               </td>
             </tr>
           </tbody>
@@ -133,8 +188,28 @@
               <td colspan="5" class="border-r border-slate-200/70 px-4 py-3 text-xs font-semibold text-slate-700">
                 合计：
               </td>
-              <td class="num px-4 py-3 text-right text-sm font-bold text-blue-700">
-                {{ formatWorkload(osData.total) }}
+              <td
+                class="num px-4 py-3 text-right text-sm font-bold"
+                :class="osTotalTrend.direction === 'none' ? 'text-blue-700' : trendColorClass(osTotalTrend)"
+                :title="trendTitle(osTotalTrend)"
+              >
+                <span class="inline-flex items-center justify-end gap-1">
+                  <span>{{ formatWorkload(osData.total) }}</span>
+                  <ArrowUp
+                    v-if="osTotalTrend.direction === 'up'"
+                    :size="14"
+                    :stroke-width="2.5"
+                    class="shrink-0 text-red-600"
+                    aria-label="上升"
+                  />
+                  <ArrowDown
+                    v-else-if="osTotalTrend.direction === 'down'"
+                    :size="14"
+                    :stroke-width="2.5"
+                    class="shrink-0 text-emerald-600"
+                    aria-label="下降"
+                  />
+                </span>
               </td>
             </tr>
           </tfoot>
@@ -148,13 +223,16 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-xs font-semibold text-slate-800">基准参数（A/B/C 级中间件数量）</h3>
+                <h3 class="text-xs font-semibold text-slate-800">基准参数设置</h3>
                 <span class="num rounded-md border border-slate-200/80 bg-white px-2 py-0.5 text-[0.7rem] font-medium text-slate-600">
-                  固定系统系数：A级 G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorA) }} · B级 G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorB) }} · C级 G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorC) }}
+                  固定系统系数：A级 G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.A) }} · B级 G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.B) }} · C级 G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.C) }}
+                </span>
+                <span class="num rounded-md border border-slate-200/80 bg-white px-2 py-0.5 text-[0.7rem] font-medium text-slate-600">
+                  系统数量固定：{{ FIXED_MIDDLEWARE_SYSTEM_COUNT }}
                 </span>
               </div>
               <p class="mt-0.5 text-[0.72rem] text-slate-500">
-                自定义各等级中间件数量、每月工程数量与系统数量，下方明细及合计自动重算
+                下拉筛选 A/B/C 级（单选，切换等级将重置涨跌箭头），自定义填写中间件数量与每月工程数量后明细及合计实时重算并展示涨跌箭头
               </p>
             </div>
             <button
@@ -168,36 +246,129 @@
             </button>
           </div>
 
-          <div class="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
+          <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <!-- ABC 等级下拉筛选（高亮可操作） -->
             <label
-              v-for="field in MIDDLEWARE_PARAM_FIELDS"
-              :key="field.key"
-              class="flex flex-col gap-1 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white px-3 py-2 shadow-2xs transition-colors focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15"
+              for="mw-grade-select"
+              class="flex cursor-pointer flex-col gap-1.5 rounded-[var(--radius-ctl)] border-2 border-amber-400/90 bg-amber-50/75 px-3 py-2.5 shadow-xs transition-all hover:border-amber-500 hover:bg-amber-50 focus-within:border-amber-500 focus-within:ring-4 focus-within:ring-amber-400/20"
             >
-              <span class="truncate text-[0.72rem] font-medium text-slate-500" :title="field.label">
-                {{ field.label }}
-              </span>
-              <input
-                v-model="mwParams[field.key]"
-                type="number"
-                min="0"
-                :step="field.step"
-                class="num w-full bg-transparent text-sm font-bold text-slate-900 outline-none"
-              >
+              <div class="flex items-center justify-between gap-1.5">
+                <span class="truncate text-xs font-semibold text-amber-950">
+                  中间件等级（A/B/C 级）
+                </span>
+                <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500 px-1.5 py-0.5 text-[0.65rem] font-semibold text-white">
+                  <SlidersHorizontal :size="9" />
+                  下拉筛选
+                </span>
+              </div>
+              <div class="relative flex items-center rounded-md border border-amber-200/90 bg-white px-2.5 py-1.5">
+                <select
+                  id="mw-grade-select"
+                  v-model="mwParams.grade"
+                  class="num w-full cursor-pointer appearance-none bg-transparent pr-6 text-sm font-bold text-slate-900 outline-none"
+                >
+                  <option
+                    v-for="option in MIDDLEWARE_GRADE_OPTIONS"
+                    :key="option.value"
+                    :value="option.value"
+                  >
+                    {{ option.label }}（系数 G={{ formatFactor(option.factor) }}）
+                  </option>
+                </select>
+                <ChevronDown :size="15" class="pointer-events-none absolute right-2 text-amber-600" />
+              </div>
             </label>
 
-            <div class="flex flex-col justify-center gap-0.5 rounded-[var(--radius-ctl)] border border-blue-200/80 bg-blue-50/60 px-3.5 py-2">
-              <span class="text-[0.72rem] font-medium text-blue-700/80">工作量测算合计（人天）</span>
-              <span class="num text-base font-bold text-blue-700">
-                {{ formatWorkload(mwData.totals.summary) }}
-              </span>
+            <!-- 中间件数量（个/套）（高亮可自定义） -->
+            <label
+              for="mw-count-input"
+              class="flex cursor-text flex-col gap-1.5 rounded-[var(--radius-ctl)] border-2 border-amber-400/90 bg-amber-50/75 px-3 py-2.5 shadow-xs transition-all hover:border-amber-500 hover:bg-amber-50 focus-within:border-amber-500 focus-within:ring-4 focus-within:ring-amber-400/20"
+            >
+              <div class="flex items-center justify-between gap-1.5">
+                <span class="truncate text-xs font-semibold text-amber-950">
+                  中间件数量（个/套）
+                </span>
+                <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500 px-1.5 py-0.5 text-[0.65rem] font-semibold text-white">
+                  <Pencil :size="9" />
+                  可自定义
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5 rounded-md border border-amber-200/90 bg-white px-2.5 py-1.5">
+                <Pencil :size="12" class="shrink-0 text-amber-500" />
+                <input
+                  id="mw-count-input"
+                  v-model="mwParams.middlewareCount"
+                  type="number"
+                  min="0"
+                  step="1"
+                  class="num w-full bg-transparent text-sm font-bold text-slate-900 outline-none"
+                  @focus="beginMwEditSession"
+                  @blur="endMwEditSession"
+                >
+              </div>
+            </label>
+
+            <!-- 工程数量(每月)（高亮可自定义） -->
+            <label
+              for="mw-projects-input"
+              class="flex cursor-text flex-col gap-1.5 rounded-[var(--radius-ctl)] border-2 border-amber-400/90 bg-amber-50/75 px-3 py-2.5 shadow-xs transition-all hover:border-amber-500 hover:bg-amber-50 focus-within:border-amber-500 focus-within:ring-4 focus-within:ring-amber-400/20"
+            >
+              <div class="flex items-center justify-between gap-1.5">
+                <span class="truncate text-xs font-semibold text-amber-950">
+                  工程数量(每月)
+                </span>
+                <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500 px-1.5 py-0.5 text-[0.65rem] font-semibold text-white">
+                  <Pencil :size="9" />
+                  可自定义
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5 rounded-md border border-amber-200/90 bg-white px-2.5 py-1.5">
+                <Pencil :size="12" class="shrink-0 text-amber-500" />
+                <input
+                  id="mw-projects-input"
+                  v-model="mwParams.monthlyProjects"
+                  type="number"
+                  min="0"
+                  step="1"
+                  class="num w-full bg-transparent text-sm font-bold text-slate-900 outline-none"
+                  @focus="beginMwEditSession"
+                  @blur="endMwEditSession"
+                >
+              </div>
+            </label>
+
+            <!-- 工作量测算合计卡片 -->
+            <div
+              class="flex flex-col justify-between gap-1 rounded-[var(--radius-ctl)] border border-blue-200/80 bg-blue-50/65 px-3.5 py-2.5"
+              :title="trendTitle(mwSummaryTrend)"
+            >
+              <div class="flex items-center justify-between gap-1.5">
+                <span class="text-xs font-medium text-blue-700/85">工作量测算合计（人天）</span>
+                <span class="rounded-full border border-blue-200/80 bg-white/80 px-1.5 py-0.5 text-[0.65rem] font-medium text-blue-600">
+                  自动计算
+                </span>
+              </div>
+              <div class="flex items-baseline gap-1.5 py-0.5">
+                <span class="num text-lg font-bold text-blue-700">
+                  {{ formatWorkload(mwData.totals.summary) }}
+                </span>
+                <span
+                  v-if="mwSummaryTrend.direction !== 'none'"
+                  class="num inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[0.7rem] font-semibold"
+                  :class="trendBadgeClass(mwSummaryTrend)"
+                >
+                  <ArrowUp v-if="mwSummaryTrend.direction === 'up'" :size="11" :stroke-width="2.5" />
+                  <ArrowDown v-else :size="11" :stroke-width="2.5" />
+                  {{ formatTrendDelta(mwSummaryTrend) }}
+                </span>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- 中间件明细表 -->
+        <!-- 中间件明细表（仅展示当前筛选的 A/B/C 等级列 + 汇总列） -->
         <div class="overflow-x-auto">
-          <table class="w-full min-w-[1220px] border-collapse text-left text-sm">
+          <table class="w-full min-w-[1060px] border-collapse text-left text-sm">
             <thead>
               <tr class="border-b border-slate-200/80 bg-slate-50/90 text-xs font-semibold text-slate-600">
                 <th class="w-36 border-r border-slate-200/70 px-3.5 py-3 font-semibold">类别</th>
@@ -205,16 +376,10 @@
                 <th class="min-w-[260px] border-r border-slate-200/70 px-3.5 py-3 font-semibold">工作内容</th>
                 <th class="w-24 border-r border-slate-200/70 px-3.5 py-3 text-center font-semibold">频率</th>
                 <th class="min-w-[240px] border-r border-slate-200/70 px-3.5 py-3 font-semibold">计算方法</th>
-                <th class="num w-28 border-r border-slate-200/70 px-3 py-3 text-right font-semibold">
-                  A级(G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorA) }})
+                <th class="num w-36 border-r border-slate-200/70 bg-blue-50/40 px-3 py-3 text-right font-semibold text-blue-700">
+                  {{ mwData.gradeLabel }}(G={{ formatFactor(mwData.gradeFactor) }})
                 </th>
-                <th class="num w-28 border-r border-slate-200/70 px-3 py-3 text-right font-semibold">
-                  B级(G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorB) }})
-                </th>
-                <th class="num w-28 border-r border-slate-200/70 px-3 py-3 text-right font-semibold">
-                  C级(G={{ formatFactor(MIDDLEWARE_GRADE_FACTORS.factorC) }})
-                </th>
-                <th class="w-28 border-r border-slate-200/70 px-3 py-3 text-right font-semibold">汇总（人天）</th>
+                <th class="w-36 border-r border-slate-200/70 px-3 py-3 text-right font-semibold">汇总（人天）</th>
                 <th class="w-40 px-3.5 py-3 font-semibold">备注</th>
               </tr>
             </thead>
@@ -242,17 +407,51 @@
                 <td class="border-r border-slate-200/70 px-3.5 py-3 text-xs leading-5 text-slate-600">
                   {{ row.formulaDesc }}
                 </td>
-                <td class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs text-slate-700">
-                  {{ formatWorkload(row.gradeA) }}
+                <td
+                  class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs font-medium transition-colors"
+                  :class="trendCellClass(mwRowTrends[index].grade, 'text-slate-700')"
+                  :title="trendTitle(mwRowTrends[index].grade)"
+                >
+                  <span class="inline-flex items-center justify-end gap-1">
+                    <span>{{ formatWorkload(row.gradeValue) }}</span>
+                    <ArrowUp
+                      v-if="mwRowTrends[index].grade.direction === 'up'"
+                      :size="12"
+                      :stroke-width="2.5"
+                      class="shrink-0 text-red-600"
+                      aria-label="上升"
+                    />
+                    <ArrowDown
+                      v-else-if="mwRowTrends[index].grade.direction === 'down'"
+                      :size="12"
+                      :stroke-width="2.5"
+                      class="shrink-0 text-emerald-600"
+                      aria-label="下降"
+                    />
+                  </span>
                 </td>
-                <td class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs text-slate-700">
-                  {{ formatWorkload(row.gradeB) }}
-                </td>
-                <td class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs text-slate-700">
-                  {{ formatWorkload(row.gradeC) }}
-                </td>
-                <td class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs font-semibold text-slate-900">
-                  {{ formatWorkload(row.summary) }}
+                <td
+                  class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs font-semibold transition-colors"
+                  :class="trendCellClass(mwRowTrends[index].summary)"
+                  :title="trendTitle(mwRowTrends[index].summary)"
+                >
+                  <span class="inline-flex items-center justify-end gap-1">
+                    <span>{{ formatWorkload(row.summary) }}</span>
+                    <ArrowUp
+                      v-if="mwRowTrends[index].summary.direction === 'up'"
+                      :size="12"
+                      :stroke-width="2.5"
+                      class="shrink-0 text-red-600"
+                      aria-label="上升"
+                    />
+                    <ArrowDown
+                      v-else-if="mwRowTrends[index].summary.direction === 'down'"
+                      :size="12"
+                      :stroke-width="2.5"
+                      class="shrink-0 text-emerald-600"
+                      aria-label="下降"
+                    />
+                  </span>
                 </td>
                 <td class="px-3.5 py-3 text-xs text-slate-500">
                   <span
@@ -271,17 +470,51 @@
                 <td colspan="5" class="border-r border-slate-200/70 px-3.5 py-3 text-xs font-semibold text-slate-700">
                   合计：
                 </td>
-                <td class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs font-semibold text-slate-800">
-                  {{ formatWorkload(mwData.totals.gradeA) }}
+                <td
+                  class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs font-semibold"
+                  :class="mwGradeTotalTrend.direction === 'none' ? 'text-slate-800' : trendColorClass(mwGradeTotalTrend)"
+                  :title="trendTitle(mwGradeTotalTrend)"
+                >
+                  <span class="inline-flex items-center justify-end gap-1">
+                    <span>{{ formatWorkload(mwData.totals.grade) }}</span>
+                    <ArrowUp
+                      v-if="mwGradeTotalTrend.direction === 'up'"
+                      :size="13"
+                      :stroke-width="2.5"
+                      class="shrink-0 text-red-600"
+                      aria-label="上升"
+                    />
+                    <ArrowDown
+                      v-else-if="mwGradeTotalTrend.direction === 'down'"
+                      :size="13"
+                      :stroke-width="2.5"
+                      class="shrink-0 text-emerald-600"
+                      aria-label="下降"
+                    />
+                  </span>
                 </td>
-                <td class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs font-semibold text-slate-800">
-                  {{ formatWorkload(mwData.totals.gradeB) }}
-                </td>
-                <td class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs font-semibold text-slate-800">
-                  {{ formatWorkload(mwData.totals.gradeC) }}
-                </td>
-                <td class="num border-r border-slate-200/70 px-3 py-3 text-right text-sm font-bold text-blue-700">
-                  {{ formatWorkload(mwData.totals.summary) }}
+                <td
+                  class="num border-r border-slate-200/70 px-3 py-3 text-right text-sm font-bold"
+                  :class="mwSummaryTrend.direction === 'none' ? 'text-blue-700' : trendColorClass(mwSummaryTrend)"
+                  :title="trendTitle(mwSummaryTrend)"
+                >
+                  <span class="inline-flex items-center justify-end gap-1">
+                    <span>{{ formatWorkload(mwData.totals.summary) }}</span>
+                    <ArrowUp
+                      v-if="mwSummaryTrend.direction === 'up'"
+                      :size="14"
+                      :stroke-width="2.5"
+                      class="shrink-0 text-red-600"
+                      aria-label="上升"
+                    />
+                    <ArrowDown
+                      v-else-if="mwSummaryTrend.direction === 'down'"
+                      :size="14"
+                      :stroke-width="2.5"
+                      class="shrink-0 text-emerald-600"
+                      aria-label="下降"
+                    />
+                  </span>
                 </td>
                 <td class="px-3.5 py-3" />
               </tr>
@@ -294,18 +527,20 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
-import { Layers, RotateCcw, Server } from 'lucide-vue-next'
+import { computed, reactive, ref, watch } from 'vue'
+import { ArrowDown, ArrowUp, ChevronDown, Layers, Pencil, RotateCcw, Server, SlidersHorizontal } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import {
   DEFAULT_MIDDLEWARE_PARAMS,
   DEFAULT_OS_HOST_COUNT,
+  FIXED_MIDDLEWARE_SYSTEM_COUNT,
   MIDDLEWARE_GRADE_FACTORS,
-  MIDDLEWARE_PARAM_FIELDS,
+  MIDDLEWARE_GRADE_OPTIONS,
   calculateMiddlewareWorkload,
   calculateOsWorkload,
   formatFactor,
   formatWorkload,
+  getWorkloadTrend,
   toSafeNumber,
 } from '../../lib/workload'
 
@@ -321,30 +556,180 @@ const HEADER_META = {
   },
   middleware: {
     title: '维护工作汇总情况-中间件',
-    subtitle: '中间件维护工作内容、分等级工作量与基准参数测算，修改参数后实时重算',
+    subtitle: '中间件维护工作内容与基准参数测算，筛选 A/B/C 级并自定义数量后实时重算',
   },
 }
 
 const activeTab = ref('os')
 const currentHeader = computed(() => HEADER_META[activeTab.value] || HEADER_META.os)
 
-// OS 纳管自定义参数
+function trendColorClass(trend) {
+  if (trend.direction === 'up') return 'text-red-600'
+  if (trend.direction === 'down') return 'text-emerald-600'
+  return ''
+}
+
+function trendCellClass(trend, neutralClass = 'text-slate-900') {
+  if (trend.direction === 'up') return 'bg-red-50/45 text-red-600'
+  if (trend.direction === 'down') return 'bg-emerald-50/45 text-emerald-600'
+  return neutralClass
+}
+
+function trendBadgeClass(trend) {
+  if (trend.direction === 'up') return 'bg-red-100/90 text-red-700'
+  if (trend.direction === 'down') return 'bg-emerald-100/90 text-emerald-700'
+  return ''
+}
+
+function formatTrendDelta(trend) {
+  if (trend.direction === 'up') return `+${formatWorkload(trend.delta)}`
+  if (trend.direction === 'down') return `-${formatWorkload(trend.delta)}`
+  return ''
+}
+
+function trendTitle(trend) {
+  if (trend.direction === 'up') return `较修改前上升 +${formatWorkload(trend.delta)}`
+  if (trend.direction === 'down') return `较修改前下降 -${formatWorkload(trend.delta)}`
+  return undefined
+}
+
+// ===== OS 纳管自定义参数与涨跌追踪 =====
 const osHostCount = ref(DEFAULT_OS_HOST_COUNT)
 const osData = computed(() => calculateOsWorkload(osHostCount.value))
 const osModified = computed(() => toSafeNumber(osHostCount.value) !== DEFAULT_OS_HOST_COUNT || osHostCount.value === '')
 
-function resetOsParams() {
-  osHostCount.value = DEFAULT_OS_HOST_COUNT
+function snapshotOs(data) {
+  return {
+    rows: data.rows.map((row) => row.workload),
+    total: data.total,
+  }
 }
 
-// 中间件纳管自定义基准参数（A/B/C 系统系数 G 固定不可编辑）
+const osBaseline = ref(null)
+let osInputFocused = false
+let osFocusSnapshot = null
+let osEditCommitted = false
+let osResetting = false
+
+function beginOsEditSession() {
+  osInputFocused = true
+  osFocusSnapshot = snapshotOs(osData.value)
+  osEditCommitted = false
+}
+
+function endOsEditSession() {
+  osInputFocused = false
+  osFocusSnapshot = null
+  osEditCommitted = false
+}
+
+watch(
+  osData,
+  (_next, prev) => {
+    if (osResetting) return
+    if (osInputFocused) {
+      if (!osEditCommitted) {
+        osBaseline.value = osFocusSnapshot || (prev ? snapshotOs(prev) : null)
+        osEditCommitted = true
+      }
+      return
+    }
+    osBaseline.value = prev ? snapshotOs(prev) : null
+  },
+  { flush: 'sync' },
+)
+
+const osRowTrends = computed(() =>
+  osData.value.rows.map((row, index) => getWorkloadTrend(row.workload, osBaseline.value?.rows?.[index])),
+)
+const osTotalTrend = computed(() => getWorkloadTrend(osData.value.total, osBaseline.value?.total))
+
+function resetOsParams() {
+  osResetting = true
+  osHostCount.value = DEFAULT_OS_HOST_COUNT
+  osBaseline.value = null
+  osInputFocused = false
+  osFocusSnapshot = null
+  osEditCommitted = false
+  osResetting = false
+}
+
+// ===== 中间件纳管自定义参数与涨跌追踪 =====
 const mwParams = reactive({ ...DEFAULT_MIDDLEWARE_PARAMS })
 const mwData = computed(() => calculateMiddlewareWorkload(mwParams))
-const mwModified = computed(() => MIDDLEWARE_PARAM_FIELDS.some(
-  (field) => toSafeNumber(mwParams[field.key]) !== DEFAULT_MIDDLEWARE_PARAMS[field.key] || mwParams[field.key] === '',
-))
+const mwModified = computed(() =>
+  mwParams.grade !== DEFAULT_MIDDLEWARE_PARAMS.grade
+  || toSafeNumber(mwParams.middlewareCount) !== DEFAULT_MIDDLEWARE_PARAMS.middlewareCount
+  || mwParams.middlewareCount === ''
+  || toSafeNumber(mwParams.monthlyProjects) !== DEFAULT_MIDDLEWARE_PARAMS.monthlyProjects
+  || mwParams.monthlyProjects === '',
+)
+
+function snapshotMw(data) {
+  return {
+    rows: data.rows.map((row) => ({ gradeValue: row.gradeValue, summary: row.summary })),
+    totals: { grade: data.totals.grade, summary: data.totals.summary },
+  }
+}
+
+const mwBaseline = ref(null)
+let mwInputFocused = false
+let mwFocusSnapshot = null
+let mwEditCommitted = false
+let mwResetting = false
+
+function beginMwEditSession() {
+  mwInputFocused = true
+  mwFocusSnapshot = snapshotMw(mwData.value)
+  mwEditCommitted = false
+}
+
+function endMwEditSession() {
+  mwInputFocused = false
+  mwFocusSnapshot = null
+  mwEditCommitted = false
+}
+
+watch(
+  mwData,
+  (next, prev) => {
+    if (mwResetting) return
+    // 切换 A/B/C 等级筛选时，重置所有上升/下降箭头基准
+    if (prev && next.grade !== prev.grade) {
+      mwBaseline.value = null
+      mwInputFocused = false
+      mwFocusSnapshot = null
+      mwEditCommitted = false
+      return
+    }
+    if (mwInputFocused) {
+      if (!mwEditCommitted) {
+        mwBaseline.value = mwFocusSnapshot || (prev ? snapshotMw(prev) : null)
+        mwEditCommitted = true
+      }
+      return
+    }
+    mwBaseline.value = prev ? snapshotMw(prev) : null
+  },
+  { flush: 'sync' },
+)
+
+const mwRowTrends = computed(() =>
+  mwData.value.rows.map((row, index) => ({
+    grade: getWorkloadTrend(row.gradeValue, mwBaseline.value?.rows?.[index]?.gradeValue),
+    summary: getWorkloadTrend(row.summary, mwBaseline.value?.rows?.[index]?.summary),
+  })),
+)
+const mwGradeTotalTrend = computed(() => getWorkloadTrend(mwData.value.totals.grade, mwBaseline.value?.totals?.grade))
+const mwSummaryTrend = computed(() => getWorkloadTrend(mwData.value.totals.summary, mwBaseline.value?.totals?.summary))
 
 function resetMwParams() {
+  mwResetting = true
   Object.assign(mwParams, DEFAULT_MIDDLEWARE_PARAMS)
+  mwBaseline.value = null
+  mwInputFocused = false
+  mwFocusSnapshot = null
+  mwEditCommitted = false
+  mwResetting = false
 }
 </script>

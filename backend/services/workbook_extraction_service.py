@@ -16,7 +16,7 @@ from openpyxl import load_workbook
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased, defer, load_only
 
-from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, MATERIAL_PRIVACY_REDACTION_ENABLED
+from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, MATERIAL_PRIVACY_REDACTION_ENABLED, setting, settings_scope
 from db.models import K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
 from db.transactions import begin_write
 from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook_bytes
@@ -706,7 +706,7 @@ def claim_summary(session_factory, lease_seconds: int | None = None) -> int | No
             db.commit()
             return None
         row.summary_status, row.summary_attempt_count = "generating", row.summary_attempt_count + 1
-        row.summary_lease_expires_at = now + timedelta(seconds=lease_seconds or AI_TOTAL_TIMEOUT + 120)
+        row.summary_lease_expires_at = now + timedelta(seconds=lease_seconds or setting("AI_TOTAL_TIMEOUT", AI_TOTAL_TIMEOUT) + 120)
         db.commit()
         return row.id
 
@@ -747,9 +747,11 @@ def upgrade_legacy_summaries(session_factory, limit: int = 100) -> None:
         db.commit()
 
 
+@settings_scope()
 def process_summary(session_factory, extraction_id: int) -> None:
     from datetime import timedelta
     from pipeline.ai_client import create_chat_completion
+    configured = bool(setting("AI_API_KEY", AI_API_KEY))
     with session_factory() as db:
         row = db.get(WorkbookExtraction, extraction_id)
         if row is None:
@@ -760,10 +762,10 @@ def process_summary(session_factory, extraction_id: int) -> None:
         source, truncated = row.summary_input_json or "[]", row.summary_input_truncated
         context = next((section for section in _loads_json(source, []) if section.get("section") == "summary_context"), {})
         source = _scrub_summary_credentials(source)
-        if MATERIAL_PRIVACY_REDACTION_ENABLED:
+        if setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED):
             source = _redacted_summary_input(source)
     try:
-        if not AI_API_KEY:
+        if not configured:
             raise RuntimeError("AI 未配置")
         prompt = "根据资产清单结构化内容写简洁中文系统概述，按主题分成2至4个短段落，段落之间用一个空行分隔。先介绍系统基本信息，再介绍运行环境与资产构成，最后概括关键程序、部署信息或维护情况；没有材料依据的主题省略，不为凑段落重复内容。只陈述材料明确支持的事实，不推断，不输出标题、列表、Markdown或JSON。输入是否截断：" + str(truncated) + chr(10) + source
         if context.get("basis") == "interfaces":
@@ -801,7 +803,7 @@ def process_summary(session_factory, extraction_id: int) -> None:
         row.summary_lease_expires_at = None
         if failure:
             row.summary_error_code, row.summary_error = failure
-            if not AI_API_KEY or row.summary_attempt_count >= 3:
+            if not configured or row.summary_attempt_count >= 3:
                 row.summary_status = "failed"
             else:
                 row.summary_status = "pending"
@@ -809,7 +811,7 @@ def process_summary(session_factory, extraction_id: int) -> None:
         else:
             row.summary_status, row.summary_text = "ready", summary
             row.summary_prompt_version = PROMPT_VERSION
-            row.summary_model, row.summary_generated_at = AI_MODEL, datetime.utcnow()
+            row.summary_model, row.summary_generated_at = setting("AI_MODEL", AI_MODEL), datetime.utcnow()
             row.summary_error_code, row.summary_error = None, None
         db.commit()
 

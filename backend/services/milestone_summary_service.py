@@ -12,7 +12,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
-from config import AI_API_KEY, AI_MODEL, AI_TIMEOUT, AI_TOTAL_TIMEOUT
+from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, setting, settings_scope
 from db.models import ReviewMilestoneSummary, ReviewRun
 from db.transactions import begin_write
 from services.domain_catalog import category_fields, stored_review_domain
@@ -117,8 +117,9 @@ def build_milestone_facts(run: ReviewRun, report: dict | None = None) -> dict:
     }
 
 
+@settings_scope()
 def generate_milestone_summary(run: ReviewRun) -> tuple[str, str]:
-    if not AI_API_KEY:
+    if not setting("AI_API_KEY", AI_API_KEY):
         raise MilestoneSummaryError("MILESTONE_AI_NOT_CONFIGURED", "AI 服务未配置，进度说明暂无法生成。")
     facts = build_milestone_facts(run)
     prompt = (
@@ -151,7 +152,7 @@ def generate_milestone_summary(run: ReviewRun) -> tuple[str, str]:
         )
     except Exception as exc:
         logger.warning("里程碑 AI 摘要请求失败: run_id=%s error_type=%s", run.id, type(exc).__name__)
-        raise MilestoneSummaryError("MILESTONE_AI_REQUEST_FAILED", "AI 服务暂不可用，进度说明稍后重试。") from exc
+        raise MilestoneSummaryError("MILESTONE_AI_REQUEST_FAILED", "AI 服务暂不可用，进度说明稍后重试。") from None
 
     try:
         summary = str(response.choices[0].message.content or "").strip()
@@ -174,11 +175,11 @@ def generate_milestone_summary(run: ReviewRun) -> tuple[str, str]:
     ]
     if missing_names:
         raise MilestoneSummaryError("MILESTONE_AI_RESPONSE_INCOMPLETE", "AI 返回的进度说明未覆盖全部未通过项。")
-    return "\n\n".join(paragraphs), AI_MODEL
+    return "\n\n".join(paragraphs), setting("AI_MODEL", AI_MODEL)
 
 
 def claim_next_summary(session_factory, *, lease_seconds: int | None = None) -> int | None:
-    lease_seconds = lease_seconds or max(120, AI_TOTAL_TIMEOUT + 120)
+    lease_seconds = lease_seconds or max(120, setting("AI_TOTAL_TIMEOUT", AI_TOTAL_TIMEOUT) + 120)
     now = datetime.utcnow()
     eligible = (
         ReviewMilestoneSummary.attempt_count < MAX_ATTEMPTS,
@@ -231,6 +232,7 @@ def _is_eligible(row: ReviewMilestoneSummary, now: datetime) -> bool:
     )
 
 
+@settings_scope()
 def process_milestone_summary(session_factory, summary_id: int) -> None:
     with session_factory() as db:
         _begin_immediate(db)

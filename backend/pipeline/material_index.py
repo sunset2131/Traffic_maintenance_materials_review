@@ -8,8 +8,9 @@ import logging
 import threading
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 
-from config import AI_API_KEY, AI_MAX_RETRIES, MATERIAL_CLASSIFICATION_CHUNK_SIZE, MATERIAL_CLASSIFICATION_CONCURRENCY, MATERIAL_CLASSIFICATION_MAX_CHUNKS
+from config import AI_API_KEY, AI_MAX_RETRIES, MATERIAL_CLASSIFICATION_CHUNK_SIZE, MATERIAL_CLASSIFICATION_CONCURRENCY, MATERIAL_CLASSIFICATION_MAX_CHUNKS, setting, settings_scope
 from .ai_client import create_chat_completion
 from .material_security import scrub_classification_text
 
@@ -106,9 +107,13 @@ class MaterialIndex:
             and (prefix == "." or path.startswith(prefix + "/"))
         ]
 
+    @settings_scope()
     def classify_with_ai(self) -> None:
-        if not AI_API_KEY:
+        if not setting("AI_API_KEY", AI_API_KEY):
             return
+        chunk_size = setting("MATERIAL_CLASSIFICATION_CHUNK_SIZE", MATERIAL_CLASSIFICATION_CHUNK_SIZE)
+        max_chunks = setting("MATERIAL_CLASSIFICATION_MAX_CHUNKS", MATERIAL_CLASSIFICATION_MAX_CHUNKS)
+        retries = max(1, setting("AI_MAX_RETRIES", AI_MAX_RETRIES))
         from services.review_observability import progress
         progress("classifying", current_file=None)
         batches = []
@@ -129,22 +134,22 @@ class MaterialIndex:
             entry = {key: scrub_classification_text(value) if isinstance(value, str) else value for key, value in entry.items()}
             entry["headers"] = [scrub_classification_text(str(value))[:80] for value in entry["headers"][:8]]
             encoded_size = len(json.dumps(entry, ensure_ascii=False))
-            if current and size + encoded_size > MATERIAL_CLASSIFICATION_CHUNK_SIZE:
+            if current and size + encoded_size > chunk_size:
                 batches.append(current)
                 current, size = [], 0
             current.append(entry)
             size += encoded_size
         if current:
             batches.append(current)
-        if len(batches) > MATERIAL_CLASSIFICATION_MAX_CHUNKS:
-            skipped = [entry for batch in batches[MATERIAL_CLASSIFICATION_MAX_CHUNKS:] for entry in batch]
+        if len(batches) > max_chunks:
+            skipped = [entry for batch in batches[max_chunks:] for entry in batch]
             locations = "、".join(f"{entry['file']}#{entry['id']}" for entry in skipped[:8])
             self.warnings.append(f"分类预览超过处理上限，{len(skipped)} 个未处理块保留规则分类：{locations}。")
-            batches = batches[:MATERIAL_CLASSIFICATION_MAX_CHUNKS]
+            batches = batches[:max_chunks]
 
         def classify_batch(batch):
-            request_budget = [max(1, AI_MAX_RETRIES)]
-            for _attempt in range(max(1, AI_MAX_RETRIES)):
+            request_budget = [retries]
+            for _attempt in range(retries):
                 if request_budget[0] <= 0:
                     break
                 try:
@@ -166,8 +171,9 @@ class MaterialIndex:
 
         if not batches:
             return
-        with ThreadPoolExecutor(max_workers=max(1, min(MATERIAL_CLASSIFICATION_CONCURRENCY, len(batches)))) as pool:
-            futures = {pool.submit(classify_batch, batch): position for position, batch in enumerate(batches)}
+        workers = setting("MATERIAL_CLASSIFICATION_CONCURRENCY", MATERIAL_CLASSIFICATION_CONCURRENCY)
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(batches)))) as pool:
+            futures = {pool.submit(copy_context().run, classify_batch, batch): position for position, batch in enumerate(batches)}
             results = []
             for future in as_completed(futures):
                 results.append(future.result())

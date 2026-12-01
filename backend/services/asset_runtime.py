@@ -6,22 +6,25 @@ import logging
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import select
-from config import ASSET_INDEX_TIMEOUT_SECONDS, ASSET_QA_AI_CONCURRENCY, ASSET_QA_ANSWER_TIMEOUT_SECONDS
+from config import ASSET_INDEX_TIMEOUT_SECONDS, ASSET_QA_ANSWER_TIMEOUT_SECONDS, setting, settings_scope
 from db.models import AssetIndex, AssetQuestion, ReviewRun, System
 from services.asset_answer import answer_question
 from services.asset_documents import source_archives
 from services.asset_index import INDEX_VERSION, build_assets, publish_documents
 from services.review_domain_lock import lock_domain
-from services.asset_qa_service import RUNNING, begin_asset_write, claim_question, finish_question, maintain_questions, recover_questions
+from services.asset_qa_service import RUNNING, begin_asset_write, claim_question, finish_question, maintain_questions, question_concurrency, recover_questions
 from services.process_control import OwnedProcess
 
 logger = logging.getLogger(__name__)
+
+MAX_QUESTION_WORKERS = 32
 
 
 def _locked_index(db, identifier, token=None):
@@ -48,11 +51,9 @@ class AssetRuntime:
             for index in db.scalars(select(AssetIndex).where(AssetIndex.status == "building")):
                 index.status, index.lease_token = "pending", None
             db.commit()
-        self.executor = ThreadPoolExecutor(max_workers=ASSET_QA_AI_CONCURRENCY + 2, thread_name_prefix="asset-only")
+        self.executor = ThreadPoolExecutor(max_workers=MAX_QUESTION_WORKERS + 2, thread_name_prefix="asset-only")
         self.executor.submit(self.index_loop)
-        self.executor.submit(self.maintenance_loop)
-        for _position in range(ASSET_QA_AI_CONCURRENCY):
-            self.executor.submit(self.question_loop)
+        self.executor.submit(self.question_loop)
 
     def stop(self, wait=False):
         self.stopping.set()
@@ -65,27 +66,53 @@ class AssetRuntime:
     def wake(self):
         return None
 
-    def maintenance_loop(self):
-        while not self.stopping.wait(1):
-            try:
-                maintain_questions(self.factory)
-            except Exception as exc:
-                logger.warning("asset_maintenance_failed error_type=%s", type(exc).__name__)
-
     def question_loop(self):
+        active = {}
+        failed = {}
+        next_maintenance = 0
         while not self.stopping.is_set():
             try:
-                claimed = claim_question(self.factory)
-                if claimed:
-                    self.run_question(*claimed)
+                for future in tuple(active):
+                    if future.done():
+                        token, deadline = active.pop(future)
+                        try:
+                            future.result()
+                        except Exception as exc:
+                            failed[token] = deadline
+                            logger.warning("asset_question_worker_failed error_type=%s", type(exc).__name__)
+                now = time.monotonic()
+                if now >= next_maintenance:
+                    expired = {token for token, deadline in active.values() if now >= deadline}
+                    expired.update(token for token, deadline in failed.items() if now >= deadline)
+                    maintain_questions(self.factory, expired_tokens=expired)
+                    for token in expired:
+                        failed.pop(token, None)
+                    next_maintenance = now + 1
+                with settings_scope():
+                    capacity = min(MAX_QUESTION_WORKERS, question_concurrency())
+                    claimed = claim_question(self.factory) if len(active) < capacity else None
+                    if claimed:
+                        question_id, token, request = claimed
+                        deadline = time.monotonic() + setting("ASSET_QA_ANSWER_TIMEOUT_SECONDS", ASSET_QA_ANSWER_TIMEOUT_SECONDS)
+                        with self.guard:
+                            if not self.stopping.is_set():
+                                future = self.executor.submit(copy_context().run, self.run_question, question_id, token, request, deadline=deadline)
+                                active[future] = (token, deadline)
+                                continue
+                        finish_question(self.factory, question_id, token, {}, {}, "failed", "ASSET_QA_INTERRUPTED")
+                if active:
+                    wait(active, timeout=0.5, return_when=FIRST_COMPLETED)
                 else:
                     self.stopping.wait(0.5)
             except Exception as exc:
                 logger.warning("asset_question_poll_failed error_type=%s", type(exc).__name__)
                 self.stopping.wait(1)
 
-    def run_question(self, question_id, token, request):
+    @settings_scope()
+    def run_question(self, question_id, token, request, *, deadline=None):
         started = time.monotonic()
+        if deadline is None:
+            deadline = started + setting("ASSET_QA_ANSWER_TIMEOUT_SECONDS", ASSET_QA_ANSWER_TIMEOUT_SECONDS)
         last_checked = [0.0, False]
 
         def cancelled():
@@ -111,7 +138,6 @@ class AssetRuntime:
                     existing = set(db.scalars(select(ReviewRun.id).where(ReviewRun.id.in_(context["run_ids"]))))
                     if existing != set(context["run_ids"]):
                         request["context"] = {}
-            deadline = started + ASSET_QA_ANSWER_TIMEOUT_SECONDS
             from services.asset_progress import ProgressPublisher
             request["_publish_progress"] = ProgressPublisher(self.factory, question_id, token)
             request["_publish_progress"]("started")
@@ -173,7 +199,9 @@ class AssetRuntime:
                         logger.warning("asset_index_failure_save_failed index_id=%s error_type=%s", identifier, type(recovery_error).__name__)
                 self.stopping.wait(1)
 
+    @settings_scope()
     def run_index(self, identifier, token):
+        timeout = setting("ASSET_INDEX_TIMEOUT_SECONDS", ASSET_INDEX_TIMEOUT_SECONDS)
         logger.info("asset_index_started index_id=%s", identifier)
         with self.factory() as db:
             index = _locked_index(db, identifier, token)
@@ -188,13 +216,13 @@ class AssetRuntime:
         with tempfile.TemporaryDirectory(prefix="asset-index-") as temporary:
             source, output = Path(temporary) / "source.json", Path(temporary) / "result.json"
             source.write_text(json.dumps(chain, ensure_ascii=False), encoding="utf-8")
-            with OwnedProcess("asset-documents", [str(source), str(output)]) as process:
+            started, heartbeat = time.monotonic(), 0.0
+            with OwnedProcess("asset-documents", [str(source), str(output)], input_timeout=min(10, timeout)) as process:
                 with self.guard:
                     self.processes.add(process)
                 try:
-                    started, heartbeat = time.monotonic(), 0.0
                     while process.poll() is None:
-                        if self.stopping.wait(0.25) or time.monotonic() - started > ASSET_INDEX_TIMEOUT_SECONDS:
+                        if self.stopping.wait(0.25) or time.monotonic() - started > timeout:
                             process.terminate()
                             raise TimeoutError()
                         if time.monotonic() - heartbeat > 5:

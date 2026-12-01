@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from db.schema import require_current_schema, upgrade_schema
+from db.schema import SchemaStateError, require_current_schema, upgrade_schema
 from db.session import engine
 
 
@@ -20,6 +20,9 @@ def main():
             upgrade_schema(engine)
         require_current_schema(engine)
         print("PostgreSQL schema: OK")
+    except SchemaStateError as error:
+        print(f"数据库操作失败：{error}", file=sys.stderr)
+        raise SystemExit(1)
     except Exception as error:
         print(f"数据库操作失败（{type(error).__name__}），请检查连接配置、权限及数据库版本。", file=sys.stderr)
         raise SystemExit(1)

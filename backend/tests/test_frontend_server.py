@@ -1,5 +1,6 @@
 import asyncio
 import gzip
+import json
 import sys
 import tempfile
 import unittest
@@ -57,6 +58,10 @@ class FrontendServerTests(unittest.TestCase):
             self.assertEqual(index.status_code, 200)
             self.assertEqual(index.headers["cache-control"], "no-store")
             self.assertNotIn("/@vite/client", index.text)
+            settings = client.get("/settings")
+            self.assertEqual(settings.status_code, 200)
+            self.assertEqual(settings.headers["cache-control"], "no-store")
+            self.assertEqual(index.text, settings.text)
             asset = client.get("/assets/index-abc123.js")
             self.assertEqual(asset.status_code, 200)
             self.assertEqual(asset.headers["content-encoding"], "gzip")
@@ -70,6 +75,27 @@ class FrontendServerTests(unittest.TestCase):
         (self.dist / "assets" / "index-abc123.js").unlink()
         with self.assertRaisesRegex(RuntimeError, "Missing or invalid frontend asset"):
             check_frontend_build(self.dist)
+
+    def test_settings_proxy_replaces_untrusted_forwarded_headers(self):
+        async def backend(request):
+            payload = {
+                "client": request.headers.get("x-settings-client"),
+                "authority": request.headers.get("x-settings-authority"),
+                "forwarded_for": request.headers.get("x-forwarded-for"),
+            }
+            return httpx.Response(200, stream=ProxyBody(json.dumps(payload).encode()))
+
+        app = create_frontend_app(self.dist, "http://backend:8005", httpx.MockTransport(backend))
+        with TestClient(app, base_url="http://192.168.1.2", client=("203.0.113.4", 5000)) as client:
+            result = client.get("/api/settings", headers={
+                "x-settings-client": "127.0.0.1",
+                "x-settings-authority": "https://example.com",
+                "x-forwarded-for": "127.0.0.1",
+                "x-forwarded-proto": "https",
+            })
+            self.assertEqual(result.json(), {
+                "client": "203.0.113.4", "authority": "http://192.168.1.2", "forwarded_for": None,
+            })
 
     def test_upload_query_headers_and_backend_status_are_preserved(self):
         observed = {}

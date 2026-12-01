@@ -8,7 +8,7 @@ from typing import Any, Callable
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
-from config import REVIEW_MAX_QUEUED_TASKS
+from config import REVIEW_MAX_QUEUED_TASKS, setting
 from db.models import ReviewRun, ReviewTask, ReviewUpload, System
 from db.transactions import begin_write
 from services.domain_catalog import ReviewDomainError, business_domain, category_fields, normalize_review_domain, stored_review_domain
@@ -503,7 +503,7 @@ def _ensure_queue_capacity(db: Session) -> None:
     queued = db.execute(
         select(func.count(ReviewTask.id)).where(ReviewTask.status == "queued")
     ).scalar_one()
-    if int(queued or 0) >= REVIEW_MAX_QUEUED_TASKS:
+    if int(queued or 0) >= setting("REVIEW_MAX_QUEUED_TASKS", REVIEW_MAX_QUEUED_TASKS):
         raise ReviewTaskError(
             429,
             "REVIEW_QUEUE_FULL",

@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from threading import RLock
 
-from config import OFFICE_AUTOMATION_ENABLED, OFFICE_AUTOMATION_TIMEOUT
+from config import OFFICE_AUTOMATION_ENABLED, OFFICE_AUTOMATION_TIMEOUT, setting, settings_scope
 from .office_worker import terminate_owned_application
 
 logger = logging.getLogger(__name__)
@@ -54,10 +54,11 @@ class OfficeConversionSession:
                 logger.warning("Office 临时文件仍被占用，清理失败；不影响已解析的材料结果。", exc_info=True)
         self.cache.clear()
 
+    @settings_scope()
     def convert(self, source: str, kind: str) -> tuple[str | None, str]:
         if kind not in {"word", "excel"}:
             raise ValueError("unsupported Office application")
-        if not OFFICE_AUTOMATION_ENABLED or sys.platform != "win32":
+        if not setting("OFFICE_AUTOMATION_ENABLED", OFFICE_AUTOMATION_ENABLED) or sys.platform != "win32":
             return None, "本机 Office 自动化未启用或当前不是 Windows"
         path = Path(source).resolve()
         try:
@@ -90,14 +91,15 @@ class OfficeConversionSession:
     def _run_worker(self, source: Path, target: Path, identity: Path, kind: str) -> tuple[str | None, str]:
         started = time.monotonic()
         outcome = "failed"
-        logger.info("office_conversion_started task_id=%s kind=%s file=%s timeout=%s", os.environ.get("REVIEW_TASK_ID"), kind, source.name, OFFICE_AUTOMATION_TIMEOUT)
+        timeout = setting("OFFICE_AUTOMATION_TIMEOUT", OFFICE_AUTOMATION_TIMEOUT)
+        logger.info("office_conversion_started task_id=%s kind=%s file=%s timeout=%s", os.environ.get("REVIEW_TASK_ID"), kind, source.name, timeout)
         worker = Path(__file__).with_name("office_worker.py")
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
         try:
             result = subprocess.run(
                 [sys.executable, "-B", str(worker), kind, str(source), str(target), str(identity)],
                 capture_output=True,
-                timeout=OFFICE_AUTOMATION_TIMEOUT,
+                timeout=timeout,
                 check=False,
                 env=env,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -109,7 +111,7 @@ class OfficeConversionSession:
             return str(target), ""
         except subprocess.TimeoutExpired:
             outcome = "timeout"
-            return None, f"{kind} 转换超过 {OFFICE_AUTOMATION_TIMEOUT} 秒"
+            return None, f"{kind} 转换超过 {timeout} 秒"
         except Exception as exc:
             return None, f"{kind} 转换进程不可用：{type(exc).__name__}"
         finally:
@@ -132,7 +134,8 @@ def office_conversion_session():
     session = OfficeConversionSession()
     token = _current_session.set(session)
     try:
-        yield session
+        with settings_scope():
+            yield session
     finally:
         _current_session.reset(token)
         session.close()

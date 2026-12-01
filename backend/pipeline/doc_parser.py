@@ -11,7 +11,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import zipfile
@@ -28,7 +27,8 @@ import chardet
 # 与 orchestrator 的 `from config import ...` 风格一致。
 from utils.text_utils import clean_text
 from utils.time_utils import empty_time_entry, extract_document_time_info, make_time_entry
-from config import ANTIWORD_MAP, ANTIWORD_PATH
+from config import REVIEW_FILE_TIMEOUT, setting, settings_scope, settings_values
+from services.runtime_settings.document_tools import resolve_document_tools
 from .office_converter import convert_office_file, office_conversion_session
 
 logger = logging.getLogger(__name__)
@@ -161,10 +161,8 @@ def _parse_doc(file_path: str) -> str | None:
 
 def _parse_doc_with_antiword(file_path: str) -> str | None:
     """Use antiword as the compatibility fallback for legacy .doc files."""
-    import subprocess
-
-    antiword = _resolve_antiword_path()
-    if not antiword or not os.path.exists(antiword):
+    tools = resolve_document_tools()
+    if not tools.antiword:
         logger.warning(
             "antiword 未找到，.doc 解析失败: %s。请设置 ANTIWORD_PATH 或将 antiword 加入 PATH",
             file_path,
@@ -173,8 +171,8 @@ def _parse_doc_with_antiword(file_path: str) -> str | None:
 
     try:
         result = subprocess.run(
-            [antiword, "-m", ANTIWORD_MAP, file_path],
-            capture_output=True, timeout=60,
+            [tools.antiword, "-m", tools.antiword_map, file_path],
+            capture_output=True, timeout=tools.timeout,
             env=_antiword_env(),
         )
         if result.returncode != 0:
@@ -290,13 +288,6 @@ def _convert_office_file(file_path: str, kind: str) -> str | None:
     if error:
         logger.info("本机 Office 不可用，保留解析回退: %s — %s", file_path, error)
     return converted
-
-
-def _resolve_antiword_path() -> str | None:
-    """解析 antiword 路径：配置优先，其次 PATH。"""
-    if ANTIWORD_PATH:
-        return ANTIWORD_PATH
-    return shutil.which("antiword")
 
 
 def _antiword_env() -> dict:
@@ -595,7 +586,8 @@ def _is_incomplete_docx_package(file_path: str) -> bool:
 
 
 def _convert_office_to_text(file_path: str) -> tuple[str, str]:
-    executable = os.environ.get("LIBREOFFICE_PATH") or shutil.which("soffice") or shutil.which("libreoffice")
+    tools = resolve_document_tools(fallback_timeout=12)
+    executable = tools.libreoffice
     if not executable:
         return "", "未配置 LIBREOFFICE_PATH，且 PATH 中未找到 soffice/libreoffice"
     try:
@@ -616,7 +608,7 @@ def _convert_office_to_text(file_path: str) -> tuple[str, str]:
                     file_path,
                 ],
                 capture_output=True,
-                timeout=12,
+                timeout=tools.timeout,
                 check=False,
             )
             output_path = os.path.join(output_dir, os.path.splitext(os.path.basename(file_path))[0] + ".txt")
@@ -951,10 +943,12 @@ def parse_file_bundle(file_path: str, relative_path: str) -> dict:
         _bundle_cache.reset(token)
 
 
+@settings_scope()
 def parse_material_directory(root_dir: str, paths=None) -> tuple[list[dict], list[dict]]:
-    from config import REVIEW_FILE_TIMEOUT
     from services.process_control import OwnedProcess
     from services.review_observability import progress
+    timeout = setting("REVIEW_FILE_TIMEOUT", REVIEW_FILE_TIMEOUT)
+    values = settings_values()
     paths = sorted(paths if paths is not None else (path for path in Path(root_dir).rglob("*") if path.is_file() and path.suffix.lower() in SUPPORTED_EXTS and not path.name.startswith("~$")))
     docs, blocks = [], []
     for position, path in enumerate(paths):
@@ -964,8 +958,8 @@ def parse_material_directory(root_dir: str, paths=None) -> tuple[list[dict], lis
             if os.environ.get("REVIEW_TASK_ID"):
                 with tempfile.TemporaryDirectory(prefix="review-parser-", dir=os.environ.get("REVIEW_WORKSPACE_PARENT")) as temporary:
                     output = Path(temporary) / "result.json"
-                    with OwnedProcess("parse", [str(path), relative, str(output)]) as process:
-                        process.wait(REVIEW_FILE_TIMEOUT)
+                    with OwnedProcess("parse", [str(path), relative, str(output)], settings=values) as process:
+                        process.wait(timeout)
                         result = json.loads(output.read_text(encoding="utf-8"))
             else:
                 result = parse_file_bundle(str(path), relative)

@@ -22,10 +22,13 @@ from config import (
     HANDOVER_PROFILE_AI_MODEL,
     HANDOVER_PROFILE_AI_TIMEOUT,
     HANDOVER_PROFILE_LEASE_SECONDS,
-    openai_chat_extra_body,
+    setting,
+    settings_scope,
+    settings_values,
 )
 from db.handover_models import SystemInformationProfile
 from db.models import ReviewRun
+from pipeline.ai_client import review_chat_extra_body
 from .handover_errors import conflict, not_found
 from .handover_security import SECRET_RULE_VERSION, scan_secret
 
@@ -79,6 +82,7 @@ def get_latest_profile(db: Session, run_id: int) -> dict:
     return profile_resource(row, run_id) if row else not_requested_resource(run_id)
 
 
+@settings_scope()
 def generate_profile(db: Session, run_id: int, retry: bool = False) -> tuple[dict, bool]:
     run = db.get(ReviewRun, run_id)
     if run is None:
@@ -109,10 +113,10 @@ def generate_profile(db: Session, run_id: int, retry: bool = False) -> tuple[dic
         status="generating",
         generation_no=generation_no,
         attempt_id=str(uuid.uuid4()),
-        lease_expires_at=now + timedelta(seconds=HANDOVER_PROFILE_LEASE_SECONDS),
+        lease_expires_at=now + timedelta(seconds=setting("HANDOVER_PROFILE_LEASE_SECONDS", HANDOVER_PROFILE_LEASE_SECONDS)),
         source_report_hash=hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
         provider_type="internal_ai" if _internal_ai_available() else "deterministic",
-        model_name=HANDOVER_PROFILE_AI_MODEL or None,
+        model_name=setting("HANDOVER_PROFILE_AI_MODEL", HANDOVER_PROFILE_AI_MODEL) or None,
         prompt_version=PROMPT_VERSION,
         profile_schema_version=PROFILE_SCHEMA_VERSION,
         profile_json="{}",
@@ -476,22 +480,34 @@ def _profile_stats(profile: dict) -> dict:
     }
 
 
+@settings_scope()
 def _resolve_with_internal_ai(candidates: list[dict]) -> dict | None:
     if not _internal_ai_available():
         return None
     try:
-        client = OpenAI(api_key=HANDOVER_PROFILE_AI_API_KEY, base_url=HANDOVER_PROFILE_AI_BASE_URL, timeout=HANDOVER_PROFILE_AI_TIMEOUT)
+        base_url = setting("HANDOVER_PROFILE_AI_BASE_URL", HANDOVER_PROFILE_AI_BASE_URL)
+        options = {}
+        if settings_values():
+            from services.runtime_settings.boundary import ai_http_client
+
+            options["http_client"] = ai_http_client(_managed_internal_endpoint(base_url))
         payload = [{"index": i, "value": c["value"], "evidence": c["evidence"]} for i, c in enumerate(candidates)]
-        response = client.chat.completions.create(
-            model=HANDOVER_PROFILE_AI_MODEL,
-            messages=[
-                {"role": "system", "content": "只能依据候选证据选择一个候选索引；无法确定时返回 {\"index\":null}。只返回 JSON。"},
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ],
-            temperature=0,
-            response_format={"type": "json_object"},
-            extra_body=openai_chat_extra_body(),
-        )
+        with OpenAI(
+            api_key=setting("HANDOVER_PROFILE_AI_API_KEY", HANDOVER_PROFILE_AI_API_KEY),
+            base_url=base_url,
+            timeout=setting("HANDOVER_PROFILE_AI_TIMEOUT", HANDOVER_PROFILE_AI_TIMEOUT),
+            **options,
+        ) as client:
+            response = client.chat.completions.create(
+                model=setting("HANDOVER_PROFILE_AI_MODEL", HANDOVER_PROFILE_AI_MODEL),
+                messages=[
+                    {"role": "system", "content": "只能依据候选证据选择一个候选索引；无法确定时返回 {\"index\":null}。只返回 JSON。"},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                ],
+                temperature=0,
+                response_format={"type": "json_object"},
+                extra_body=review_chat_extra_body(),
+            )
         parsed = json.loads(response.choices[0].message.content or "{}")
         index = parsed.get("index")
         return candidates[index] if isinstance(index, int) and 0 <= index < len(candidates) else None
@@ -502,21 +518,36 @@ def _resolve_with_internal_ai(candidates: list[dict]) -> dict | None:
 
 
 def _internal_ai_available() -> bool:
-    if not (HANDOVER_PROFILE_AI_BASE_URL and HANDOVER_PROFILE_AI_MODEL and HANDOVER_PROFILE_AI_API_KEY):
+    base_url = setting("HANDOVER_PROFILE_AI_BASE_URL", HANDOVER_PROFILE_AI_BASE_URL)
+    if not (base_url and setting("HANDOVER_PROFILE_AI_MODEL", HANDOVER_PROFILE_AI_MODEL) and setting("HANDOVER_PROFILE_AI_API_KEY", HANDOVER_PROFILE_AI_API_KEY)):
         return False
-    if HANDOVER_PROFILE_AI_TIMEOUT <= 0 or HANDOVER_PROFILE_LEASE_SECONDS <= HANDOVER_PROFILE_AI_TIMEOUT:
+    timeout = setting("HANDOVER_PROFILE_AI_TIMEOUT", HANDOVER_PROFILE_AI_TIMEOUT)
+    if timeout <= 0 or setting("HANDOVER_PROFILE_LEASE_SECONDS", HANDOVER_PROFILE_LEASE_SECONDS) <= timeout:
         return False
-    parsed = urlparse(HANDOVER_PROFILE_AI_BASE_URL)
+    parsed = urlparse(base_url)
     if parsed.scheme != "https" or not parsed.hostname:
         return False
-    networks = _networks(HANDOVER_PROFILE_AI_ALLOWED_CIDRS)
+    networks = _networks(setting("HANDOVER_PROFILE_AI_ALLOWED_CIDRS", HANDOVER_PROFILE_AI_ALLOWED_CIDRS))
     if not networks:
         return False
     try:
+        if settings_values():
+            _managed_internal_endpoint(base_url)
+            return True
         addresses = {item[4][0] for item in socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)}
         return bool(addresses) and all(any(ipaddress.ip_address(address) in network for network in networks) for address in addresses)
     except (OSError, ValueError):
         return False
+
+
+def _managed_internal_endpoint(url):
+    from services.runtime_settings.boundary import validate_target
+
+    endpoint = validate_target("HANDOVER_PROFILE_AI_BASE_URL", url)
+    networks = _networks(setting("HANDOVER_PROFILE_AI_ALLOWED_CIDRS", HANDOVER_PROFILE_AI_ALLOWED_CIDRS))
+    if not any(ipaddress.ip_address(endpoint.ip) in network for network in networks):
+        raise ValueError("交维预填 AI 地址不在允许的网络内")
+    return endpoint
 
 
 def _networks(value: str) -> list:

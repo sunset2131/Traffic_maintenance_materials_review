@@ -8,6 +8,10 @@ higher-level services.
 from __future__ import annotations
 
 import smtplib
+import socket
+import ssl
+from collections.abc import Mapping
+from contextlib import contextmanager
 from email.message import EmailMessage
 from email.utils import getaddresses
 from typing import Any
@@ -21,11 +25,17 @@ from config import (
     SMTP_TIMEOUT,
     SMTP_USERNAME,
     SMTP_USE_SSL,
+    setting,
+    settings_scope,
 )
 
 
 class EmailConfigError(RuntimeError):
     """Raised when SMTP configuration or payload is incomplete."""
+
+
+class EmailDeliveryError(RuntimeError):
+    """Raised when SMTP delivery fails."""
 
 
 def send_email(
@@ -44,19 +54,14 @@ def send_email(
         "mime_type": "application/pdf",
     }
     """
-    if not NOTIFICATION_ENABLED:
+    if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
         return {"status": "skipped", "reason": "notification_disabled"}
 
     recipients = _normalize_addresses(to_addresses)
     if not recipients:
         raise EmailConfigError("邮件收件人不能为空")
-    if not SMTP_HOST:
-        raise EmailConfigError("SMTP_HOST 未配置")
-    if not SMTP_FROM:
-        raise EmailConfigError("SMTP_FROM 未配置")
 
     message = EmailMessage()
-    message["From"] = SMTP_FROM
     message["To"] = ", ".join(recipients)
     message["Subject"] = str(subject or "").strip() or "交维材料审核通知"
     message.set_content(_html_to_plain_text(html_body))
@@ -65,23 +70,72 @@ def send_email(
     for attachment in attachments or []:
         _attach_file(message, attachment)
 
-    with _smtp_client() as smtp:
-        if SMTP_USERNAME:
-            smtp.login(SMTP_USERNAME, SMTP_PASSWORD)
-        smtp.send_message(message)
+    with settings_scope() as snapshot:
+        if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
+            return {"status": "skipped", "reason": "notification_disabled"}
+        values = {
+            "SMTP_HOST": setting("SMTP_HOST", SMTP_HOST),
+            "SMTP_PORT": setting("SMTP_PORT", SMTP_PORT),
+            "SMTP_FROM": setting("SMTP_FROM", SMTP_FROM),
+            "SMTP_USERNAME": setting("SMTP_USERNAME", SMTP_USERNAME),
+            "SMTP_PASSWORD": setting("SMTP_PASSWORD", SMTP_PASSWORD),
+            "SMTP_USE_SSL": setting("SMTP_USE_SSL", SMTP_USE_SSL),
+            "SMTP_TIMEOUT": setting("SMTP_TIMEOUT", SMTP_TIMEOUT),
+        }
+        if not values["SMTP_FROM"]:
+            raise EmailConfigError("SMTP_FROM 未配置")
+        message["From"] = values["SMTP_FROM"]
+        try:
+            with smtp_session(values, validate=bool(snapshot.keys() & {"SMTP_HOST", "SMTP_PORT"})) as smtp:
+                smtp.send_message(message)
+        except EmailConfigError:
+            raise
+        except Exception:
+            raise EmailDeliveryError("SMTP 邮件发送失败") from None
 
     return {"status": "sent", "to": recipients}
 
 
-def _smtp_client():
-    if SMTP_USE_SSL:
-        return smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT)
+@contextmanager
+def smtp_session(values: Mapping, *, validate: bool = True, timeout_limit: int | None = None):
+    host = values.get("SMTP_HOST")
+    if not host:
+        raise EmailConfigError("SMTP_HOST 未配置")
+    use_ssl = values.get("SMTP_USE_SSL", True)
+    port = values.get("SMTP_PORT", 465)
+    timeout = values.get("SMTP_TIMEOUT", 30)
+    if timeout_limit is not None:
+        timeout = min(timeout, timeout_limit)
+    address = host
+    if validate:
+        from services.runtime_settings.boundary import validate_target
 
-    smtp = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT)
-    smtp.ehlo()
-    smtp.starttls()
-    smtp.ehlo()
-    return smtp
+        endpoint = validate_target("SMTP_HOST", host, port=port)
+        host, address, port = endpoint.host, endpoint.ip, endpoint.port
+
+    tls_context = ssl.create_default_context()
+    kwargs = {"timeout": timeout, "local_hostname": socket.gethostname()}
+    smtp = smtplib.SMTP_SSL(context=tls_context, **kwargs) if use_ssl else smtplib.SMTP(**kwargs)
+    try:
+        smtp._host = host
+        code, response = smtp.connect(address, port)
+        if code != 220:
+            raise smtplib.SMTPConnectError(code, response)
+        if not use_ssl:
+            smtp.starttls(context=tls_context)
+        smtp.ehlo_or_helo_if_needed()
+        username = values.get("SMTP_USERNAME")
+        if username:
+            smtp.login(username, values.get("SMTP_PASSWORD", ""))
+        yield smtp
+    finally:
+        try:
+            if smtp.sock is not None:
+                smtp.quit()
+        except (OSError, smtplib.SMTPException):
+            pass
+        finally:
+            smtp.close()
 
 
 def _normalize_addresses(value) -> list[str]:

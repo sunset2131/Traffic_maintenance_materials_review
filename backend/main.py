@@ -19,12 +19,16 @@ from config import (
     BACKEND_HOST,
     BACKEND_PORT,
     BACKEND_RELOAD,
+    BASE_DIR,
     DATABASE_URL,
     DEBUG_REVIEW_ENDPOINTS_ENABLED,
     UPLOAD_DIR,
     OUTPUT_DIR,
     MATERIAL_PRIVACY_REDACTION_ENABLED,
     ASSET_QA_ENABLED,
+    STARTUP_ENV,
+    configure_settings_provider,
+    setting,
 )
 from db.init_db import init_db
 from db.models import ReviewMilestoneSummary, ReviewRun, System
@@ -79,6 +83,8 @@ from workbook_extraction_router import router as workbook_extraction_router
 from material_template_router import router as material_template_router
 import asset_router
 import asset_ledger_router
+from settings_router import router as settings_router
+from services.runtime_settings.runtime import SettingsRuntime
 from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
 from services.review_observability import configure_logging
@@ -101,11 +107,19 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("同一数据库已有审核协调服务运行，禁止重复启动或增加 API workers")
     managers = []
     upload_housekeeper = None
+    settings_housekeeper = None
     try:
         start_process_runtime()
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         init_db()
+        runtime_settings = SettingsRuntime(
+            SessionLocal, BASE_DIR / ".env", STARTUP_ENV,
+            build_path=BASE_DIR / "frontend" / "dist" / "settings-build.json",
+        )
+        app.state.runtime_settings = runtime_settings
+        configure_settings_provider(runtime_settings.live)
+        settings_housekeeper = asyncio.create_task(_maintain_runtime_settings(runtime_settings))
         asset_engine = None
         ledger_engine = None
         if engine.dialect.name == "postgresql":
@@ -142,6 +156,12 @@ async def lifespan(app: FastAPI):
         upload_housekeeper = asyncio.create_task(_maintain_upload_sessions())
         yield
     finally:
+        if settings_housekeeper is not None:
+            settings_housekeeper.cancel()
+            try:
+                await settings_housekeeper
+            except asyncio.CancelledError:
+                pass
         if upload_housekeeper is not None:
             upload_housekeeper.cancel()
             try:
@@ -159,6 +179,7 @@ async def lifespan(app: FastAPI):
             if locals().get("ledger_engine") is not None:
                 ledger_engine.dispose()
         finally:
+            configure_settings_provider(None)
             coordinator.close()
 
 
@@ -179,6 +200,15 @@ async def _maintain_upload_sessions():
             logger.exception("上传会话清理失败，将在下次重试")
 
 
+async def _maintain_runtime_settings(runtime):
+    while True:
+        await asyncio.sleep(2)
+        try:
+            await run_in_threadpool(runtime.refresh, wait_for_stability=True)
+        except Exception:
+            logger.warning("设置文件重载失败，将在下次重试")
+
+
 app = FastAPI(
     title="交维材料 AI 审核系统",
     description="上传交维材料压缩包，自动解析并生成 AI 审核报告",
@@ -192,6 +222,7 @@ app.include_router(workbook_extraction_router, prefix="/api")
 app.include_router(material_template_router, prefix="/api")
 app.include_router(asset_router.router, prefix="/api")
 app.include_router(asset_ledger_router.router, prefix="/api")
+app.include_router(settings_router, prefix="/api")
 app.add_middleware(RequestRuntimeMiddleware)
 
 
@@ -284,7 +315,7 @@ async def review_archive(file: UploadFile = File(...)):
 
     return redact_material_report(
         report,
-        redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
+        redact_sensitive_values=setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED),
     )
 
 
@@ -610,7 +641,7 @@ def _load_review_export(db, run_id: int) -> tuple[ReviewRun, System | None, dict
     merged_report.update(category_fields(stored_review_domain(getattr(run, "review_domain", None), run.domain)))
     merged_report = redact_material_report(
         merged_report,
-        redact_sensitive_values=MATERIAL_PRIVACY_REDACTION_ENABLED,
+        redact_sensitive_values=setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED),
     )
     return run, db.get(System, run.system_id), merged_report
 

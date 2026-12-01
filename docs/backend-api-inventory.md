@@ -462,6 +462,10 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 无需请求体。成功 `200 {"system":System,"run":{"id":2,"system_id":1,"run_no":2,"review_type":"force_pass","status":"passed","result_message":"人工确认通过","domain":"S","review_domain":"S-OS","system_type":"OS纳管"},"report":Report,"message":"已人工确认通过。"}`。精简 run 及报告使用被确认轮次的业务域、审核类别和类型。报告脱敏、JSON 编码和台账继承准备在写锁外完成；保存时锁内再次校验最新轮次和活动上传/任务，避免并发确认生成重复轮次或覆盖新提交。`400` 当前状态不允许、`404` 系统不存在、`409` 存在活动审核/上传或最新轮次已改变、`429 HEAVY_REQUEST_BUSY` 处理槽繁忙、`500` 持久化错误。进度说明进入 ready 或 failed 终态后，后台发送本轮审核通知；邮件和 PDF 含进度段落，发送状态不在此响应中返回。
 
+## 运行设置接口
+
+设置页使用 `GET /api/settings`、`PATCH /api/settings/groups/{group}`、`POST /api/settings/reload-env`、`POST /api/settings/groups/{group}/test` 和 `GET /api/settings/history`。字段版本、内网访问规则、配置恢复及部署说明见[运行设置接口与部署](runtime-settings.md)。
+
 ## 负责人接口
 
 ### 可复用负责人列表

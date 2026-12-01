@@ -14,7 +14,7 @@ import json
 import logging
 import re
 
-from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH
+from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH, setting, settings_scope
 from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
 from services.handover_security import scrub_secret
@@ -172,6 +172,7 @@ def _excerpt_around_terms(content: str, terms: list[str], limit: int) -> str:
 
 
 def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms: dict) -> str:
+    text_limit = setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH)
     """在全局截断前优先保留与当前 required_fields 最相关的文档内容。"""
     terms = _collect_priority_terms(required_fields, synonyms)
     scored_docs = []
@@ -183,7 +184,7 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
 
     file_catalog = "\n".join(
         f"- {d.get('file_name', '')}" for d in docs if d.get("file_name")
-    )[:max(0, MAX_TEXT_LENGTH // 4)]
+    )[:max(0, text_limit // 4)]
     chunks = [f"【文件清单】\n{file_catalog}"] if file_catalog else []
     used = sum(len(c) for c in chunks)
 
@@ -193,7 +194,7 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
         if not content.strip():
             continue
 
-        remaining = MAX_TEXT_LENGTH - used - 32
+        remaining = text_limit - used - 32
         if remaining <= 500:
             break
 
@@ -206,6 +207,7 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
     return "\n\n".join(chunks)
 
 
+@settings_scope()
 def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = None, material_index=None, directory: str | None = None) -> dict:
     program_fields = set(check_item.get("program_verified_fields", []))
     required = list(dict.fromkeys([
@@ -225,7 +227,7 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
         if not missing:
             break
         try:
-            candidates = docs if level == 3 else material_index.retrieve({**check_item, "required_fields": missing}, synonyms or {}, level=level, directory=directory, limit=MAX_TEXT_LENGTH)
+            candidates = docs if level == 3 else material_index.retrieve({**check_item, "required_fields": missing}, synonyms or {}, level=level, directory=directory, limit=setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
         except Exception:
             logger.warning("材料索引检索失败，回退原检查项目录全文。", exc_info=True)
             continue
@@ -270,7 +272,7 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
 
     # 拼接文档前先按当前检查项字段相关性排序，避免关键材料被长文档截断挤出上下文。
     joined = _build_evidence_text(docs, required_fields, synonyms or {})
-    text, _was_truncated = truncate_text(joined, MAX_TEXT_LENGTH)
+    text, _was_truncated = truncate_text(joined, setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
 
     field_prompt = build_field_prompt(required_fields, synonyms or {})
     if "OS" in check_item.get("domains", []):
@@ -279,8 +281,9 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
     user_msg = COMMON_PROMPT + field_prompt + "\n\n【材料内容】\n" + text
 
     last_raw = ""
-    request_budget = [AI_MAX_RETRIES]
-    for attempt in range(AI_MAX_RETRIES):
+    retries = setting("AI_MAX_RETRIES", AI_MAX_RETRIES)
+    request_budget = [retries]
+    for attempt in range(retries):
         if request_budget[0] <= 0:
             break
         try:
@@ -299,7 +302,7 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
             )
             last_raw = resp.choices[0].message.content or ""
         except Exception as e:
-            logger.warning(f"AI 调用失败 (attempt {attempt + 1}/{AI_MAX_RETRIES}): {e}")
+            logger.warning("AI 调用失败 (attempt %s/%s) error_type=%s", attempt + 1, retries, type(e).__name__)
             last_raw = ""
 
         parsed = _parse_ai_json(last_raw)

@@ -15,7 +15,7 @@ from services.notification_service import send_review_run_notification
 from services.review_task_runner import run_review_task
 from services.review_task_service import claim_next_task, mark_task_failed
 from services.process_control import OwnedProcess
-from config import REVIEW_TASK_TIMEOUT
+from config import REVIEW_TASK_TIMEOUT, setting, settings_scope
 
 
 logger = logging.getLogger(__name__)
@@ -119,28 +119,36 @@ class ReviewTaskManager:
                     self._wake_event.wait(timeout=1)
                     continue
                 logger.info("review_task_started task_id=%s", task_id)
-                if self._task_runner is run_review_task:
-                    self._run_process(task_id)
-                else:
-                    self._task_runner(self._session_factory, task_id, notification_scheduler=self._notification_scheduler)
+                with settings_scope():
+                    if self._task_runner is run_review_task:
+                        self._run_process(task_id)
+                    else:
+                        self._task_runner(self._session_factory, task_id, notification_scheduler=self._notification_scheduler)
         except Exception:
             logger.critical("审核任务消费循环异常终止", exc_info=True)
             with self._state_lock:
                 self._ready = False
                 self._accepting = False
 
+    @settings_scope()
     def _run_process(self, task_id):
+        timeout = setting("REVIEW_TASK_TIMEOUT", REVIEW_TASK_TIMEOUT)
+        started = time.monotonic()
         try:
-            with tempfile.TemporaryDirectory(prefix="review-owned-") as workspace, OwnedProcess("review", [str(task_id)], env={"REVIEW_TASK_ID": str(task_id), "REVIEW_WORKSPACE_PARENT": workspace}) as process:
+            with tempfile.TemporaryDirectory(prefix="review-owned-") as workspace, OwnedProcess(
+                "review",
+                [str(task_id)],
+                env={"REVIEW_TASK_ID": str(task_id), "REVIEW_WORKSPACE_PARENT": workspace},
+                input_timeout=min(10, timeout),
+            ) as process:
                 with self._state_lock:
                     self._process = process
-                started = time.monotonic()
                 while process.poll() is None:
                     if self._stopping.wait(0.5):
                         process.terminate()
                         mark_task_failed(self._session_factory, task_id, "REVIEW_TASK_INTERRUPTED", "服务停止导致审核任务中断，请重新提交。")
                         return
-                    if time.monotonic() - started >= REVIEW_TASK_TIMEOUT:
+                    if time.monotonic() - started >= timeout:
                         process.terminate()
                         mark_task_failed(self._session_factory, task_id, "REVIEW_TASK_TIMEOUT", "审核超过整体时限，请检查日志后重新提交。")
                         return

@@ -19,6 +19,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from config import BACKEND_PORT, BASE_DIR, PROXY_READ_TIMEOUT, UPLOAD_IDLE_TIMEOUT
+from services.runtime_settings.boundary import proxy_authority, proxy_client_address
 
 logger = logging.getLogger(__name__)
 HOP_HEADERS = {
@@ -129,6 +130,17 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
             headers=_forward_headers(request.headers, exclude_host=True),
             content=upload_stream() if upload else request.stream(),
         )
+        if request.url.path == "/api/settings" or request.url.path.startswith("/api/settings/"):
+            for key in ("x-settings-client", "x-settings-authority", "forwarded", "x-forwarded-for",
+                        "x-forwarded-host", "x-forwarded-proto"):
+                upstream_request.headers.pop(key, None)
+            peer = request.client.host if request.client else ""
+            upstream_request.headers["x-settings-client"] = proxy_client_address(
+                peer, request.headers.get("x-forwarded-for", "")
+            ) or "unknown"
+            upstream_request.headers["x-settings-authority"] = proxy_authority(
+                peer, request.url.scheme, request.headers.get("host", ""), request.headers.get("x-forwarded-proto", "")
+            )
         try:
             if raw_path.startswith("/api/upload-admissions"):
                 return JSONResponse({"detail": "Not found"}, status_code=404)
@@ -182,12 +194,18 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         response.raw_headers = _forward_headers(upstream.headers)
         return response
 
-    static_app = GZipMiddleware(FrontendFiles(directory=dist_dir, html=True), minimum_size=1024)
+    frontend_files = FrontendFiles(directory=dist_dir, html=True)
+    static_app = GZipMiddleware(frontend_files, minimum_size=1024)
+
+    async def settings_page(request):
+        return await frontend_files.get_response("index.html", request.scope)
+
     return Starlette(
         lifespan=lifespan,
         routes=[
             Route("/api", proxy_api, methods=PROXY_METHODS),
             Route("/api/{path:path}", proxy_api, methods=PROXY_METHODS),
+            Route("/settings", settings_page, methods=["GET", "HEAD"]),
             Mount("/", app=static_app),
         ],
     )

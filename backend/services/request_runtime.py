@@ -15,12 +15,21 @@ from starlette.responses import JSONResponse
 from starlette.formparsers import MultiPartException
 from starlette.concurrency import run_in_threadpool
 
-from config import API_HEAVY_CONCURRENCY, API_UPLOAD_CONCURRENCY, REVIEW_MAX_UPLOAD_BYTES, UPLOAD_IDLE_TIMEOUT
+from config import API_HEAVY_CONCURRENCY, API_UPLOAD_CONCURRENCY, REVIEW_MAX_UPLOAD_BYTES, UPLOAD_IDLE_TIMEOUT, setting, settings_scope
 
 logger = logging.getLogger(__name__)
 _heavy_pool = ThreadPoolExecutor(max_workers=API_HEAVY_CONCURRENCY, thread_name_prefix="api-heavy")
 _heavy_slots = threading.BoundedSemaphore(API_HEAVY_CONCURRENCY)
 _heavy_waiters = threading.BoundedSemaphore(API_HEAVY_CONCURRENCY * 4)
+_MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+
+
+def _is_streamed_review_upload(path: str, method: str) -> bool:
+    return method == "PUT" and path.startswith("/api/review-uploads/") and path.endswith("/content")
+
+
+def _multipart_request_limit() -> int:
+    return setting("REVIEW_MAX_UPLOAD_BYTES", REVIEW_MAX_UPLOAD_BYTES) + _MULTIPART_OVERHEAD_BYTES
 
 
 async def _acquire_heavy_slot(wait_timeout):
@@ -104,9 +113,7 @@ class RequestRuntimeMiddleware:
                 raise ValueError("invalid content length")
         except (ValueError, KeyError, TypeError, asyncio.TimeoutError):
             return await JSONResponse({"detail": "Invalid upload admission"}, status_code=400)(scope, receive, send)
-        if length is not None and length > REVIEW_MAX_UPLOAD_BYTES + 1024 * 1024:
-            return await JSONResponse({"detail": {"code": "REVIEW_UPLOAD_TOO_LARGE", "message": "上传请求超过大小限制。"}}, status_code=413)(scope, receive, send)
-        if method == "PUT" and path.startswith("/api/review-uploads/") and path.endswith("/content"):
+        if _is_streamed_review_upload(path, method):
             from review_task_router import _preflight_upload, ReviewUploadError
             try:
                 upload = await run_in_threadpool(_preflight_upload, path.split("/")[-2])
@@ -114,6 +121,11 @@ class RequestRuntimeMiddleware:
                 return await JSONResponse({"detail": exc.detail()}, status_code=exc.status_code, headers=exc.headers)(scope, receive, send)
             if upload is None or upload["status"] != "created":
                 return await JSONResponse({"detail": {"code": "REVIEW_UPLOAD_NOT_WRITABLE" if upload else "REVIEW_UPLOAD_NOT_FOUND", "message": "上传会话不存在或已结束，请重新创建。"}}, status_code=409 if upload else 404)(scope, receive, send)
+            limit = upload["file_size"]
+        else:
+            limit = _multipart_request_limit()
+        if length is not None and length > limit:
+            return await JSONResponse({"detail": {"code": "REVIEW_UPLOAD_TOO_LARGE", "message": "上传请求超过大小限制。"}}, status_code=413)(scope, receive, send)
         self._expire_reservations()
         if method == "PUT" and any(reservation[:2] == (path, method) for reservation in self.reservations.values()):
             return await JSONResponse({"detail": {"code": "REVIEW_UPLOAD_ALREADY_ACTIVE", "message": "当前上传会话已预留接收名额。"}}, status_code=409)(scope, receive, send)
@@ -126,6 +138,10 @@ class RequestRuntimeMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        with settings_scope():
+            return await self._handle_request(scope, receive, send)
+
+    async def _handle_request(self, scope, receive, send):
         if scope.get("path", "").startswith("/api/upload-admissions"):
             return await self._admission(scope, receive, send)
         started = time.monotonic()
@@ -133,8 +149,10 @@ class RequestRuntimeMiddleware:
         request_id = incoming_id if len(incoming_id) == 32 and all(character in "0123456789abcdef" for character in incoming_id) else uuid.uuid4().hex
         path = scope.get("path", "")
         multipart = any(name == b"content-type" and b"multipart/form-data" in value.lower() for name, value in scope.get("headers", []))
-        streamed_review_upload = scope["method"] == "PUT" and path.startswith("/api/review-uploads/") and path.endswith("/content")
+        streamed_review_upload = _is_streamed_review_upload(path, scope["method"])
         upload = (scope["method"] in {"POST", "PUT"} and multipart) or streamed_review_upload
+        request_limit = _multipart_request_limit() if upload and not streamed_review_upload else None
+        idle_timeout = setting("UPLOAD_IDLE_TIMEOUT", UPLOAD_IDLE_TIMEOUT)
         acquired = False
         responded = False
         received = 0
@@ -163,7 +181,7 @@ class RequestRuntimeMiddleware:
         async def limited_receive():
             nonlocal received, exceeded, timed_out
             try:
-                message = await asyncio.wait_for(receive(), timeout=UPLOAD_IDLE_TIMEOUT) if upload else await receive()
+                message = await asyncio.wait_for(receive(), timeout=idle_timeout) if upload else await receive()
             except asyncio.TimeoutError as exc:
                 timed_out = True
                 raise UploadIdleTimeout("上传长时间未收到数据，请重新上传。") from exc
@@ -171,7 +189,7 @@ class RequestRuntimeMiddleware:
                 raise MultiPartException("上传连接已断开。")
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if upload and received > REVIEW_MAX_UPLOAD_BYTES + 1024 * 1024:
+                if request_limit is not None and received > request_limit:
                     exceeded = True
                     raise UploadLimitExceeded("上传请求超过大小限制。")
             return message
@@ -198,7 +216,7 @@ class RequestRuntimeMiddleware:
                     declared_size = int(content_length)
                 except ValueError:
                     return await JSONResponse({"detail": "无效的 Content-Length"}, status_code=400)(scope, receive, tracked_send)
-                if declared_size > REVIEW_MAX_UPLOAD_BYTES + 1024 * 1024:
+                if request_limit is not None and declared_size > request_limit:
                     exceeded = True
                     return await limit_response(scope, receive, tracked_send)
             await self.app(scope, limited_receive, tracked_send)

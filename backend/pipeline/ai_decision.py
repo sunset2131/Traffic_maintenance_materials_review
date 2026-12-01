@@ -7,7 +7,7 @@ import logging
 import re
 from copy import deepcopy
 
-from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH
+from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH, setting, settings_scope
 from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
 
@@ -26,6 +26,7 @@ SCORE_LIMITS = {
 }
 
 
+@settings_scope()
 def make_decision(
     check_item: dict,
     extracted: dict,
@@ -120,7 +121,7 @@ def make_decision(
             program_findings=program_findings,
         )
     except Exception as e:
-        logger.warning(f"AI 评分决策失败，使用规则降级评分: {check_item.get('name')} - {e}")
+        logger.warning("AI 评分决策失败，使用规则降级评分: %s error_type=%s", check_item.get("name"), type(e).__name__)
         decision = _fallback_decision(
             fields=fields,
             required_fields=required_fields,
@@ -189,7 +190,7 @@ def _request_ai_score(
 ) -> dict:
     """请求 AI 输出除完整性基础分外的评分依据，并允许语义补全建议。"""
     required_fields = check_item.get("required_fields", [])
-    evidence_text, _ = truncate_text(evidence or "", MAX_TEXT_LENGTH)
+    evidence_text, _ = truncate_text(evidence or "", setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
 
     payload = {
         "item_name": check_item.get("name", ""),
@@ -233,8 +234,9 @@ def _request_ai_score(
     )
 
     last_raw = ""
-    request_budget = [AI_MAX_RETRIES]
-    for attempt in range(AI_MAX_RETRIES):
+    retries = setting("AI_MAX_RETRIES", AI_MAX_RETRIES)
+    request_budget = [retries]
+    for attempt in range(retries):
         if request_budget[0] <= 0:
             break
         try:
@@ -253,7 +255,7 @@ def _request_ai_score(
             )
             last_raw = resp.choices[0].message.content or ""
         except Exception as e:
-            logger.warning(f"AI 决策调用失败 (attempt {attempt + 1}/{AI_MAX_RETRIES}): {e}")
+            logger.warning("AI 决策调用失败 (attempt %s/%s) error_type=%s", attempt + 1, retries, type(e).__name__)
             last_raw = ""
 
         parsed = _parse_decision_json(last_raw)

@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
 
-from config import REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR
+from config import REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR, setting
 from db.session import SessionLocal
 from db.models import System
 from services.contact_service import ContactValidationError, validate_contacts_payload
@@ -464,6 +464,10 @@ def _preflight_upload(upload_id: str) -> dict | None:
 
 
 async def _stream_upload(request: Request, upload, destination: Path) -> int:
+    size_limit = upload.file_size
+    declared_size = request.headers.get("content-length")
+    if declared_size is not None and declared_size.isdecimal() and int(declared_size) > size_limit:
+        raise ReviewUploadError(413, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过声明大小或系统限制。")
     received = 0
     last_update = time.monotonic()
     last_log = last_update
@@ -472,7 +476,7 @@ async def _stream_upload(request: Request, upload, destination: Path) -> int:
             if not chunk:
                 continue
             received += len(chunk)
-            if received > upload.file_size or received > REVIEW_MAX_UPLOAD_BYTES:
+            if received > size_limit:
                 raise ReviewUploadError(413, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过声明大小或系统限制。")
             for offset in range(0, len(chunk), UPLOAD_CHUNK_BYTES):
                 await output.write(chunk[offset:offset + UPLOAD_CHUNK_BYTES])
@@ -561,6 +565,7 @@ def _list_tasks(active: bool, limit: int) -> dict:
 
 
 def _copy_upload(source, destination: Path) -> int:
+    size_limit = setting("REVIEW_MAX_UPLOAD_BYTES", REVIEW_MAX_UPLOAD_BYTES)
     source.seek(0)
     total = 0
     try:
@@ -570,7 +575,7 @@ def _copy_upload(source, destination: Path) -> int:
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > REVIEW_MAX_UPLOAD_BYTES:
+                if total > size_limit:
                     raise ReviewTaskError(413, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过大小限制。")
                 output.write(chunk)
     except Exception:

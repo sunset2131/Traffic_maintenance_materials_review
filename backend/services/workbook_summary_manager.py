@@ -4,6 +4,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from config import settings_scope
 from services.workbook_extraction_service import backfill_interface_summaries, claim_summary, process_summary, upgrade_legacy_summaries
 
 logger = logging.getLogger(__name__)
@@ -47,10 +48,11 @@ class WorkbookSummaryManager:
                         upgrade_legacy_summaries(self._session_factory)
                         backfill_cursor = backfill_interface_summaries(self._session_factory, backfill_cursor)
                         maintenance_at = time.monotonic() + 60
-                    extraction_id = claim_summary(self._session_factory)
-                    if extraction_id is not None:
-                        process_summary(self._session_factory, extraction_id)
-                    else:
+                    with settings_scope():
+                        extraction_id = claim_summary(self._session_factory)
+                        if extraction_id is not None:
+                            process_summary(self._session_factory, extraction_id)
+                    if extraction_id is None:
                         self._wake.wait(timeout=1)
                 except Exception:
                     logger.exception("资产概述队列处理异常")

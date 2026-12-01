@@ -16,12 +16,15 @@ import tempfile
 import zipfile
 from functools import wraps
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from pathlib import Path
 
 from config import (
     BACKEND_DIR,
     MATERIAL_CLASSIFICATION_ENABLED,
     REVIEW_ITEM_CONCURRENCY,
+    setting,
+    settings_scope,
 )
 
 from .archive_handler import extract_and_filter, sanitize_os_account_workbooks, material_workspace
@@ -185,6 +188,7 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
     return matched
 
 
+@settings_scope()
 @_owned_workspace
 def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None, *, legacy_bm=False) -> dict:
     """
@@ -244,7 +248,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
 
     initial_directories = [item["dir"]["path"] for item in items if item["dir"].get("path")] if target_item_names is not None else None
     try:
-        material_index = build_material_index(extract_dir, classify_ai=MATERIAL_CLASSIFICATION_ENABLED, initial_directories=initial_directories)
+        material_index = build_material_index(extract_dir, classify_ai=setting("MATERIAL_CLASSIFICATION_ENABLED", MATERIAL_CLASSIFICATION_ENABLED), initial_directories=initial_directories)
     except Exception:
         logger.exception("material index build failed; using legacy parsing")
         material_index = None
@@ -291,12 +295,13 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
     return report
 
 
+@settings_scope()
 def _run_check_items(items: list[dict], synonyms: dict, material_index: MaterialIndex | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """Review check items with limited concurrency; preserve match order."""
     if not items:
         return [], [], []
 
-    workers = max(1, min(REVIEW_ITEM_CONCURRENCY, len(items)))
+    workers = max(1, min(setting("REVIEW_ITEM_CONCURRENCY", REVIEW_ITEM_CONCURRENCY), len(items)))
     logger.info("检查项并行: workers=%s items=%s", workers, len(items))
 
     if workers == 1:
@@ -309,7 +314,7 @@ def _run_check_items(items: list[dict], synonyms: dict, material_index: Material
         errors: list[tuple[int, BaseException]] = []
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review-item") as pool:
             future_map = {
-                pool.submit(_review_one_item, item, synonyms, material_index): index
+                pool.submit(copy_context().run, _review_one_item, item, synonyms, material_index): index
                 for index, item in enumerate(items)
             }
             for future in as_completed(future_map):

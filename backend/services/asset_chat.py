@@ -128,7 +128,7 @@ def make_plan(question, context, deadline, cancelled, budget, cached=None, skip_
 
 
 def describe_facts(result, deadline, cancelled, budget):
-    if not asset_qa_ai.configured() or budget[0] >= asset_qa_ai.ASSET_QA_MAX_MODEL_CALLS or cancelled() or time.monotonic() + 5 >= deadline:
+    if not asset_qa_ai.configured() or budget[0] >= asset_qa_ai.max_model_calls() or cancelled() or time.monotonic() + 5 >= deadline:
         return
     facts = [{"id": source["fact_id"], "name": source.get("system_name"), "fields": source.get("values", {})} for source in result.get("sources", []) if source.get("fact_id")][:30]
     if not facts:
