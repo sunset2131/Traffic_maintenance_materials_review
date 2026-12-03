@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from db.models import Base, K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
 from services import workbook_extraction_service as extraction
+from services.asset_ledger.registry import CURRENT_HEADERS
+from services.material_workbooks import TEMPLATE_VERSION
 import workbook_extraction_router as router_module
 from services.monitor_command_service import generate_monitor_commands
 from services.workbook_export import build_extractions_xlsx
@@ -371,6 +373,24 @@ class WorkbookExtractionTest(unittest.TestCase):
             self.assertEqual(inherited.status, "inherited")
             self.assertEqual(inherited.source_run_id, first.id)
 
+    def test_current_recheck_does_not_use_old_target_as_evidence(self):
+        with self.Session() as db:
+            system = System(system_key="current_partial_B", system_name="current", normalized_name="current", domain="B")
+            db.add(system)
+            db.flush()
+            first = self._run(db, system, 1)
+            ready = {"status": "ready", "sheets": []}
+            extraction.stage_run_extractions(db, first, {"interfaces": ready, "assets": ready})
+            db.flush()
+            second = self._run(db, system, 2)
+            prepared = extraction.prepare_run_extractions(db, second, {"interfaces": {"status": "missing"}},
+                                                          first.id, template_version=extraction.TEMPLATE_VERSION)
+            snapshot = {item.workbook_type: item for item in prepared}
+            self.assertEqual(snapshot["interfaces"].status, "missing")
+            self.assertIsNone(snapshot["interfaces"].source_run_id)
+            self.assertEqual(snapshot["assets"].status, "inherited")
+            self.assertEqual(snapshot["assets"].source_run_id, first.id)
+
     def test_api_hides_cross_system_run(self):
         with self.Session() as db:
             first = System(system_key="one_BM", system_name="one", normalized_name="one", domain="BM")
@@ -625,7 +645,7 @@ class WorkbookExtractionTest(unittest.TestCase):
                 self.assertEqual(result["interfaces"]["status"], "ready")
                 self.assertEqual(result["assets"]["status"], "ready")
                 self.assertEqual(result["k8s"]["status"], "ready")
-                self.assertEqual(result["k8s"]["source_file"], extraction.TEMPLATES[domain]["k8s"])
+                self.assertEqual(result["k8s"]["source_file"], extraction.NEW_FILENAMES[domain]["k8s"])
                 self.assertEqual(len(result["k8s"]["sheets"][0]["headers"]), 19)
 
     def test_retry_endpoint_is_idempotent_and_keeps_table_data(self):
@@ -676,6 +696,68 @@ class WorkbookExtractionTest(unittest.TestCase):
             row.summary_lease_expires_at = datetime.utcnow() - timedelta(seconds=1)
             db.commit()
         self.assertEqual(extraction.claim_summary(self.Session), summary_id)
+
+    def test_current_os_overview_is_generated_inherited_exposed_and_retryable(self):
+        workbook = Workbook()
+        info = workbook.active
+        info.title = "系统信息"
+        headers = CURRENT_HEADERS["system_profile"]
+        info.append([label for label, _ in headers])
+        profile = {"system_name": "运维测试系统", "business_domain": "S域"}
+        info.append([profile.get(key) for _, key in headers])
+        source = extraction.TEMPLATES["OS"]["devices"]
+        parsed = extraction.extract_workbooks(self._archive({source: self._xlsx(workbook)}), "S-OS", new_review=True)
+        self.assertEqual(parsed["devices"]["sheets"], [])
+        self.assertIn("运维测试系统", parsed["devices"]["summary_input"])
+        for cell in info[2]:
+            cell.value = "待填写"
+        self.assertIsNone(extraction.parse_workbook(self._xlsx(workbook), "devices", source, new_review=True)["summary_input"])
+        with self.Session() as db:
+            system = System(system_key="os_overview", system_name="运维测试系统", normalized_name="运维测试系统", domain="S", review_domain="S-OS")
+            db.add(system)
+            db.flush()
+            b_run = self._domain_run(db, system, 1, "B")
+            b_run.review_domain = "B"
+            extraction.stage_run_extractions(db, b_run, {"assets": {"status": "ready", "sheets": [], "summary_input": "[]"}})
+            db.flush()
+            b_row = db.query(WorkbookExtraction).filter_by(review_run_id=b_run.id, workbook_type="assets").one()
+            b_row.summary_status, b_row.summary_text = "ready", "B 域概述。"
+            run = self._domain_run(db, system, 2, "S")
+            run.review_domain = "S-OS"
+            prepared = extraction.prepare_run_extractions(db, run, parsed, template_version=TEMPLATE_VERSION)
+            extraction.stage_run_extractions(db, run, prepared=prepared)
+            db.flush()
+            inherited = self._domain_run(db, system, 3, "S")
+            inherited.review_domain = "S-OS"
+            extraction.stage_inherited_extractions(db, run.id, inherited)
+            db.commit()
+            system_id, run_id, inherited_id = system.id, run.id, inherited.id
+        summary_id = extraction.claim_summary(self.Session)
+        self.assertIsNotNone(summary_id)
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="系统名称为运维测试系统。"))])
+        with patch.object(extraction, "AI_API_KEY", "test"), patch("pipeline.ai_client.create_chat_completion", return_value=response) as ai:
+            extraction.process_summary(self.Session, summary_id)
+        self.assertIn("运维测试系统", ai.call_args.kwargs["messages"][-1]["content"])
+
+        app = FastAPI()
+        app.include_router(router_module.router, prefix="/api")
+        app.state.workbook_summary_manager = SimpleNamespace(ready=True, wake=lambda: None)
+        path = f"/api/systems/{system_id}/extractions"
+        with patch.object(router_module, "SessionLocal", self.Session), TestClient(app) as client:
+            for suffix in ("", "/metadata", "/assets-summary"):
+                with self.subTest(suffix=suffix):
+                    data = client.get(path + suffix, params={"run_id": inherited_id}).json()
+                    self.assertEqual(data["summary"]["text"], "系统名称为运维测试系统。")
+                    self.assertEqual(data["summary"]["source_run_id"], run_id)
+            merged = client.get(path + "/assets-summary", params={"review_domain": "all"}).json()
+            summaries = merged["summary"]["domain_summaries"]
+            self.assertEqual({item["review_domain"]: item["status"] for item in summaries}, {"B": "ready", "S-OS": "ready"})
+            retry = client.post(f"/api/systems/{system_id}/runs/{inherited_id}/extractions/assets-summary/retry")
+            self.assertEqual(retry.status_code, 202)
+            self.assertEqual(retry.json()["status"], "pending")
+        with self.Session() as db:
+            self.assertEqual(db.get(WorkbookExtraction, summary_id).summary_status, "ready")
+        self.assertIsNotNone(extraction.claim_summary(self.Session))
 
     def test_summary_input_redaction_uses_asset_column_names(self):
         raw = json.dumps([{"sheet": "用户规划", "headers": ["帐号名", "用户ID", "用途"], "rows": [["root", 1000, "运维联系 user@example.com"]]}, {"section": "system", "headers": ["系统名称"], "rows": [["订单"]]}], ensure_ascii=False)

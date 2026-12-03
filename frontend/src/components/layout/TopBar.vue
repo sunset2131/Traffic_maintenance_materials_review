@@ -1,79 +1,71 @@
 <template>
-  <header class="sticky top-0 z-40 border-b border-slate-200/60 bg-white/75 backdrop-blur-md transition-colors">
-    <div class="mx-auto flex h-14 w-full max-w-[1600px] items-center gap-2 px-3 lg:px-4 2xl:px-5">
-      <button type="button" class="btn btn-soft h-9 w-9 p-0 lg:hidden" aria-label="切换导航" @click="$emit('toggle-nav')">
+  <header class="sticky top-0 z-40 border-b border-slate-200/60 bg-white/80 backdrop-blur-md transition-colors">
+    <div class="mx-auto flex h-14 w-full max-w-[1600px] items-center gap-2 px-3 lg:px-5">
+      <!-- 移动端侧栏开关 -->
+      <button type="button" class="btn btn-soft h-9 w-9 shrink-0 p-0 lg:hidden" aria-label="切换导航" @click="$emit('toggle-nav')">
         <Menu :size="19" />
       </button>
 
-      <button type="button" class="group flex min-w-0 items-center gap-2 whitespace-nowrap transition-transform active:scale-[0.98] sm:shrink-0" @click="$emit('go-home')">
-        <span class="chip h-8.5 w-8.5 shrink-0 border border-blue-500/15 bg-blue-50/80 text-[color:var(--color-primary)] shadow-xs">
-          <ShieldCheck :size="18" />
-        </span>
-        <span class="truncate text-[15px] font-bold tracking-tight text-slate-800">纳管材料预审平台</span>
+      <!-- 详情 / 设置页快捷返回 -->
+      <button
+        v-if="canGoBack"
+        type="button"
+        class="btn btn-soft h-8.5 shrink-0 gap-1 px-2.5 text-xs font-medium text-slate-600"
+        title="返回上一页"
+        @click="$emit('go-back')"
+      >
+        <ArrowLeft :size="14" />
+        <span class="hidden sm:inline">返回</span>
       </button>
 
-      <nav class="ml-1 hidden shrink-0 items-center gap-0.5 2xl:ml-2 lg:flex" aria-label="主导航">
-        <button
-          v-for="item in nav"
-          :key="item.key"
-          type="button"
-          class="h-8.5 shrink-0 whitespace-nowrap rounded-[var(--radius-ctl)] px-1.5 text-[13px] font-medium transition-[background-color,color] xl:px-2 2xl:px-2.5 2xl:text-sm"
-          :class="active === item.key
-            ? 'bg-blue-50/90 text-blue-700 font-semibold shadow-[inset_0_0_0_1px_rgba(191,219,254,0.9)]'
-            : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900'"
-          @click="$emit('navigate', item.key)"
-        >
-          {{ item.label }}
-        </button>
+      <!-- 动态可点击面包屑 -->
+      <nav class="flex min-w-0 items-center gap-1 overflow-hidden text-[13px]" aria-label="当前位置">
+        <template v-for="(crumb, idx) in breadcrumbs" :key="`${crumb.label}-${idx}`">
+          <ChevronRight v-if="idx > 0" :size="13" class="shrink-0 text-slate-300" aria-hidden="true" />
+          <button
+            v-if="crumb.clickable"
+            type="button"
+            class="truncate rounded-md px-1.5 py-1 font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+            @click="$emit('crumb-click', crumb)"
+          >
+            {{ crumb.label }}
+          </button>
+          <span
+            v-else
+            class="truncate px-1 py-1"
+            :class="idx === breadcrumbs.length - 1 ? 'font-semibold text-slate-800' : 'text-slate-400'"
+            :title="crumb.label"
+          >
+            {{ crumb.label }}
+          </span>
+        </template>
       </nav>
 
-      <div class="ml-auto flex shrink-0 items-center gap-1.5 2xl:gap-2">
-        <div ref="searchWrap" class="relative hidden md:block">
-          <label class="flex h-9 items-center gap-1.5 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/70 px-2 transition-all duration-200 focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15 2xl:px-2.5">
-            <Search :size="15" class="shrink-0 text-slate-400" />
-            <input
-              v-model="term"
-              type="search"
-              placeholder="搜索系统或域..."
-              class="h-full w-18 bg-transparent text-xs outline-none transition-[width] duration-200 ease-out placeholder:text-slate-400 focus:w-28 xl:w-20 xl:text-[13px] xl:focus:w-32 2xl:w-32 2xl:text-sm 2xl:focus:w-48"
-              @focus="searchOpen = true; templatesOpen = false; accountOpen = false"
-              @input="searchOpen = true"
-              @keydown.esc="closeResults"
-              @keydown.enter.prevent="openFirst"
-            >
-          </label>
-
-          <div
-            v-if="searchOpen && term.trim()"
-            class="glass-panel absolute right-0 z-50 mt-2 w-84 overflow-hidden rounded-[var(--radius-card)] border border-slate-200/80 shadow-[var(--shadow-pop)]"
-          >
-            <p class="border-b border-slate-100 bg-slate-50/60 px-3.5 py-2 text-[0.68rem] font-semibold text-slate-500">
-              {{ matches.length ? `找到 ${matches.length} 个匹配系统` : '没有匹配的系统' }}
-            </p>
-            <ul v-if="matches.length" class="max-h-80 divide-y divide-slate-100/80 overflow-y-auto">
-              <li v-for="system in matches" :key="system.id">
-                <button type="button" class="row row-hover w-full text-left" @click="pick(system)">
-                  <IconChip :icon="overallStatus(system) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(system) === 'passed' ? 'ok' : 'bad'" size="sm" />
-                  <span class="min-w-0 flex-1">
-                    <span class="block truncate text-sm font-semibold text-slate-800">{{ system.display_name || system.system_name }}</span>
-                    <span class="mt-0.5 block text-xs text-slate-500">{{ domainLabel(system) }} · {{ system.run_count || 0 }} 轮审核</span>
-                  </span>
-                  <span class="num shrink-0 text-sm font-semibold text-slate-700">{{ formatScore(overallScore(system)) }}分</span>
-                </button>
-              </li>
-            </ul>
-            <p v-else class="px-3 py-6 text-center text-sm text-slate-500">换个关键词试试。</p>
-          </div>
-        </div>
+      <!-- 右侧快捷工具条 -->
+      <div class="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <!-- Ctrl+K 全局快捷检索入口 -->
+        <button
+          type="button"
+          class="group flex h-9 items-center gap-2 rounded-[var(--radius-ctl)] border border-slate-200/85 bg-slate-50/75 px-2.5 text-xs text-slate-500 transition-all hover:border-blue-300 hover:bg-white hover:text-slate-700 hover:shadow-2xs md:w-52 lg:w-60"
+          aria-label="打开全局搜索与快捷面板 (Ctrl+K)"
+          title="全局搜索与快捷跳转 (Ctrl+K)"
+          @click="$emit('open-palette')"
+        >
+          <Search :size="14" class="shrink-0 text-slate-400 group-hover:text-blue-500" />
+          <span class="hidden min-w-0 flex-1 truncate text-left md:inline">搜索系统或快捷操作…</span>
+          <kbd class="hidden shrink-0 rounded border border-slate-200/90 bg-white px-1.5 py-0.5 font-sans text-[10px] font-semibold text-slate-400 shadow-2xs md:inline-block">
+            Ctrl K
+          </kbd>
+        </button>
 
         <div ref="templateWrap" class="relative">
           <button
             type="button"
-            class="btn btn-soft h-9 px-2 text-xs xl:px-2.5 xl:text-[13px]"
+            class="btn btn-soft h-9 px-2.5 text-xs xl:text-[13px]"
             aria-label="下载材料模板"
             :aria-expanded="templatesOpen"
             aria-haspopup="menu"
-            @click="accountOpen = false; searchOpen = false; toggleTemplates()"
+            @click="accountOpen = false; toggleTemplates()"
           >
             <Download :size="15" />
             <span class="hidden sm:inline">下载材料模板</span>
@@ -118,8 +110,8 @@
           </div>
         </div>
 
-        <button type="button" class="btn h-9 px-2 text-xs xl:px-2.5 xl:text-[13px]" aria-label="投递纳管材料" :disabled="loading" @click="$emit('upload')">
-          <Plus :size="15" stroke-width="2" />
+        <button type="button" class="btn btn-primary h-9 px-2.5 text-xs xl:px-3 xl:text-[13px]" aria-label="投递纳管材料" :disabled="loading" @click="$emit('upload')">
+          <Plus :size="15" stroke-width="2.2" />
           <span class="hidden sm:inline">投递纳管材料</span>
         </button>
 
@@ -137,13 +129,13 @@
             aria-haspopup="menu"
             :aria-expanded="accountOpen"
             aria-controls="account-actions"
-            @click="templatesOpen = false; searchOpen = false; accountOpen = !accountOpen"
+            @click="templatesOpen = false; accountOpen = !accountOpen"
           >
             <UserRound :size="15" aria-hidden="true" />
-            <span class="hidden max-w-20 truncate xl:inline">{{ username }}</span>
+            <span class="hidden max-w-20 truncate sm:inline">{{ username }}</span>
             <ChevronDown
               :size="13"
-              class="hidden transition-transform duration-150 xl:block"
+              class="hidden transition-transform duration-150 sm:block"
               :class="accountOpen && 'rotate-180'"
               aria-hidden="true"
             />
@@ -187,33 +179,29 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  ChevronDown, CircleCheck, Download, FileArchive, LoaderCircle,
-  KeyRound, LogOut, Menu, Plus, RefreshCw, Search, ShieldCheck, TriangleAlert, UserRound,
+  ArrowLeft, ChevronDown, ChevronRight, Download, FileArchive, LoaderCircle,
+  KeyRound, LogOut, Menu, Plus, RefreshCw, Search, UserRound,
 } from 'lucide-vue-next'
 import IconChip from '../ui/IconChip.vue'
 import { useMaterialTemplates } from '../../composables/useMaterialTemplates'
-import { domainLabel, ensureArray, formatScore, overallScore, overallStatus } from '../../lib/format'
 
-const props = defineProps({
-  active: { type: String, default: 'overview' },
+defineProps({
   loading: { type: Boolean, default: false },
-  query: { type: String, default: '' },
-  nav: { type: Array, default: () => [] },
-  systems: { type: Array, default: () => [] },
   username: { type: String, default: 'admin' },
+  breadcrumbs: { type: Array, default: () => [{ label: '工作台' }] },
+  canGoBack: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['navigate', 'upload', 'refresh', 'toggle-nav', 'go-home', 'update:query', 'open-system', 'notify', 'change-password', 'logout'])
+const emit = defineEmits([
+  'upload', 'refresh', 'toggle-nav', 'go-back', 'crumb-click',
+  'open-palette', 'notify', 'change-password', 'logout',
+])
 
 const accountWrap = ref(null)
 const accountButton = ref(null)
 const accountOpen = ref(false)
-
-const searchWrap = ref(null)
-const term = ref('')
-const searchOpen = ref(false)
 
 const templateWrap = ref(null)
 const templatesOpen = ref(false)
@@ -222,70 +210,31 @@ const {
   loading: templatesLoading,
   error: templateError,
   downloadingId,
-  load: loadTemplates,
-  download: downloadTemplateFile,
+  loadTemplates,
+  download,
 } = useMaterialTemplates()
 
-const matches = computed(() => {
-  const keyword = term.value.trim().toLowerCase()
-  if (!keyword) return []
-  return props.systems
-    .filter((system) => {
-      // 多域系统的域是集合，搜索词匹配集合里的任一域或后端拼好的 domain_label。
-      const haystack = [
-        system.display_name, system.system_name, system.domain_label,
-        system.domain, ...ensureArray(system.review_domains),
-      ].filter(Boolean).join(' ').toLowerCase()
-      return haystack.includes(keyword)
-    })
-    .slice(0, 8)
-})
-
-watch(
-  () => props.query,
-  (value) => { if (!value) term.value = '' },
-)
-
-function pick(system) {
-  emit('open-system', system)
-  closeResults()
-}
-
-function openFirst() {
-  if (matches.value.length) pick(matches.value[0])
-}
-
-function closeResults() {
-  searchOpen.value = false
-  term.value = ''
-}
-
-// 模板列表按需拉取一次，避免每次进入工作台都请求。
 async function toggleTemplates() {
   templatesOpen.value = !templatesOpen.value
-  if (templatesOpen.value) await loadTemplates()
+  if (templatesOpen.value) {
+    await loadTemplates()
+  }
 }
 
 async function downloadTemplate(template) {
-  const result = await downloadTemplateFile(template)
+  const result = await download(template)
   if (result.ok) {
-    emit('notify', { title: '模板已开始下载', message: result.filename, tone: 'ok' })
-    return
-  }
-  if (result.message) {
+    templatesOpen.value = false
+  } else if (result.error) {
     emit('notify', {
       title: '模板下载失败',
-      message: result.message,
+      message: result.error,
       tone: 'bad',
-      icon: TriangleAlert,
     })
   }
 }
 
 function onPointerDown(event) {
-  if (searchOpen.value && !searchWrap.value?.contains(event.target)) {
-    searchOpen.value = false
-  }
   if (templatesOpen.value && !templateWrap.value?.contains(event.target)) {
     templatesOpen.value = false
   }

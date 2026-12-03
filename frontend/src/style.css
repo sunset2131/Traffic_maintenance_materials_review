@@ -185,6 +185,37 @@
     font-feature-settings: "tnum";
   }
 
+  /* 轻量化表单/搜索输入框 */
+  .field {
+    display: block;
+    border-radius: var(--radius-ctl);
+    border: 1px solid rgba(203, 213, 225, 0.85);
+    background: #ffffff;
+    color: var(--color-ink);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    outline: none;
+    transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease);
+  }
+
+  .field::placeholder {
+    color: var(--color-faint);
+  }
+
+  .field:hover:not(:disabled) {
+    border-color: rgba(148, 163, 184, 0.9);
+  }
+
+  .field:focus {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.14);
+  }
+
+  .field:disabled {
+    background: #f8fafc;
+    color: var(--color-faint);
+    cursor: not-allowed;
+  }
+
   /* 浅色精致按钮群 */
   .btn {
     display: inline-flex;
@@ -357,6 +388,12 @@
   /* 左侧栏按屏幕分辨率分级放大：1440 及以下保持 240px，2K/4K 屏下同步放宽宽度与行高，避免显得又窄又小 */
   .side-nav {
     width: 240px;
+  }
+
+  @media (min-width: 1024px) {
+    .side-nav.side-nav--collapsed {
+      width: 72px !important;
+    }
   }
 
   .side-nav-body {

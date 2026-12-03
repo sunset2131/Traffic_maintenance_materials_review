@@ -23,7 +23,7 @@
 
       <div>
         <h1 id="auth-title" class="text-[20px] font-bold tracking-[-0.02em] text-slate-900">{{ title }}</h1>
-        <p class="mt-1 text-[13px] leading-5 text-slate-500">{{ subtitle }}</p>
+        <p v-if="subtitle" class="mt-1 text-[13px] leading-5 text-slate-500">{{ subtitle }}</p>
       </div>
 
       <!-- 状态提醒（改密成功 / 登录过期） -->
@@ -204,7 +204,7 @@ const title = computed(() => ({
 })[props.mode])
 
 const subtitle = computed(() => ({
-  login: '请使用平台管理员账号登录以管理审核与台账。',
+  login: '',
   initial: '首次登录须修改初始或临时密码后，方可进入工作台。',
   change: `当前账号：${props.username}。保存成功后将退出所有设备并重新登录。`,
 })[props.mode])

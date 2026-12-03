@@ -257,6 +257,8 @@ const DIMENSIONS = {
   compliance: '合规性',
   evidence_quality: '证据可信度',
   defect_risk: '历史缺陷风险',
+  optional_missing_fields: '普通项缺失',
+  workbook_required_cap: '必填项缺失调整',
 }
 
 const METHODS = {

@@ -35,7 +35,9 @@ from .rule_prescreener import prescreen
 from .ai_decision import make_decision
 from .report_builder import build_report, analyze_coverage
 from .material_index import MaterialIndex, build_material_index
-from .workbook_review import inferred_domain, review_workbooks
+from .workbook_review import current_review_rule, inferred_domain, review_workbooks, workbook_kinds
+from services.material_workbooks import TEMPLATE_VERSION
+from services.domain_catalog import business_domain
 from utils.time_utils import select_check_item_time
 
 logger = logging.getLogger(__name__)
@@ -190,7 +192,7 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
 
 @settings_scope()
 @_owned_workspace
-def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None, *, legacy_bm=False) -> dict:
+def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None, *, legacy_bm=False, parsed_workbooks=None) -> dict:
     """
     执行审核管道。
 
@@ -210,16 +212,15 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
         raise
     review_domain = domain_info.get("review_domain") or domain_info["domain"]
     domain = rule_family(review_domain)
-    workbooks = extract_workbooks(zip_bytes, review_domain)
+    workbooks = extract_workbooks(zip_bytes, review_domain, new_review=True)
     if requested_domain is None and domain == "BM":
         workbook_domain = inferred_domain(workbooks.get("assets", {}))
         if workbook_domain in {"B", "M"}:
             review_domain = workbook_domain
             domain_info["review_domain"] = workbook_domain
-    allowed_domains = ("B", "M") if legacy_bm and domain == "BM" else (review_domain,)
+    allowed_domains = ("B", "M") if legacy_bm and domain == "BM" else (business_domain(review_domain),)
     check_dirs = domain_info["check_dirs"]
-    if domain == "OS":
-        sanitize_os_account_workbooks(extract_dir)
+    sanitize_os_account_workbooks(extract_dir)
     logger.info(f"解压完成: {extract_dir}")
 
     logger.info(f"域识别: {domain}, 检查项目录数: {len(check_dirs)}")
@@ -245,6 +246,11 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
     for item in items:
         item["workbooks"] = workbooks
         item["allowed_business_domains"] = allowed_domains
+        item["current_template"] = True
+    if parsed_workbooks is not None:
+        selected_kinds = {kind for name in normalized_targets for kind in workbook_kinds(domain, name)}
+        parsed_workbooks.update({kind: value for kind, value in workbooks.items()
+                                 if target_item_names is None or kind in selected_kinds})
 
     initial_directories = [item["dir"]["path"] for item in items if item["dir"].get("path")] if target_item_names is not None else None
     try:
@@ -280,6 +286,10 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
             },
         }
 
+    report["template_version"] = TEMPLATE_VERSION
+    rule_snapshot["template_version"] = TEMPLATE_VERSION
+    for decision in report.get("check_results", ()):
+        decision["template_version"] = TEMPLATE_VERSION
     attach_rule_snapshot(report, rule_snapshot, review_scope=review_scope)
     _apply_review_scope(
         report=report,
@@ -345,6 +355,9 @@ def _run_check_items(items: list[dict], synonyms: dict, material_index: Material
 def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex | None = None) -> tuple[dict, list[dict], list[dict]]:
     """Parse, extract, score one check item. NotImplementedError becomes a placeholder."""
     rule = _certificate_review_rule(item["rule"])
+    current = item.get("current_template", False)
+    if current:
+        rule = current_review_rule(rule, workbook_kinds(rule["domains"][0], rule["name"]))
     logger.info("review_item_started task_id=%s item_name=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"))
     check_dir = item["dir"]
     docs: list[dict] = []
@@ -381,7 +394,7 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
         topology_required = TOPOLOGY_SHEET in rule.get("program_verified_fields", [])
         workbook_result, not_applicable = None, set()
         if "workbooks" in item:
-            workbook_result, not_applicable = review_workbooks(rule, item["workbooks"], item["allowed_business_domains"], extracted)
+            workbook_result, not_applicable = review_workbooks(rule, item["workbooks"], item["allowed_business_domains"], extracted, current=current)
         else:
             _set_certificate_sheet_presence(extracted, docs)
             if topology_required:
@@ -393,6 +406,8 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
             f"--- {d['file_name']} ---\n{d['content']}" for d in docs
         )
         kwargs = {"synonyms": synonyms}
+        if current and workbook_result:
+            kwargs["workbook_score"] = workbook_result
         if not_applicable:
             kwargs["not_applicable"] = not_applicable
         if workbook_result and workbook_result["violations"]:

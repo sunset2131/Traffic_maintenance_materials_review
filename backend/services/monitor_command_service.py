@@ -91,7 +91,8 @@ def generate_monitor_commands(extractions: dict) -> dict:
                 elif name == "文件系统规划":
                     handler = _disk_row
             elif kind == "devices":
-                handler = {"交维设备清单": _host_row, "文件系统规划": _disk_row}.get(name)
+                handler = {"交维设备清单": _host_row, "物理主机清单": _host_row, "云主机清单": _host_row,
+                           "文件系统规划": _disk_row}.get(name)
             elif kind == "interfaces" and name == "接口信息":
                 handler = _interface_row
             elif kind == "k8s" and all(
@@ -139,12 +140,12 @@ def generate_monitor_commands(extractions: dict) -> dict:
 
 
 def _host_row(categories, context, sheet, values):
-    devices = context["workbook"] == "devices"
     name = _normalize(sheet.get("name"))
+    devices = context["workbook"] == "devices" and name == "交维设备清单"
     host_field = _field(sheet, values, HOST_SHEETS.get(name, "主机名")) if not devices else Field()
     login = _field(sheet, values, "登录端口", "登陆端口")
     port, port_reason = _validate(login, _port)
-    address_names = DEVICE_IPS if devices else DATABASE_IPS if name == "数据库及特殊服务器" else ASSET_IPS
+    address_names = DEVICE_IPS if devices else DATABASE_IPS if name == "数据库及特殊服务器" else (*ASSET_IPS, "管理IP")
     address_fields = _address_fields(sheet, values, address_names)
     addresses = [(field, *_validate(field, _ip)) for field in address_fields if _present(field.value) or field.reason]
     valid_ip = any(address is not None for _, address, _ in addresses)
@@ -369,7 +370,7 @@ def _address_fields(sheet, values, names):
 
 
 def _normalize(value):
-    return re.sub(r"\s+", "", value).casefold() if isinstance(value, str) else ""
+    return re.sub(r"\s+", "", value).rstrip("*＊").casefold() if isinstance(value, str) else ""
 
 
 def _present(value):

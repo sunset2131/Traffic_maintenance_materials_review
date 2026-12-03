@@ -17,7 +17,7 @@ from services.workbook_export import build_extractions_xlsx, build_monitor_xlsx
 from services.monitor_command_service import generate_monitor_commands
 from services.source_evidence import EvidencePreviewError, _archive_for_run
 from services.topology_image import TOPOLOGY_SHEET
-from services.workbook_extraction_service import enqueue_summary_retry, list_run_extractions, read_topology_picture
+from services.workbook_extraction_service import enqueue_summary_retry, extraction_summary, list_run_extractions, read_topology_picture
 from services.request_runtime import run_heavy
 
 router = APIRouter(tags=["标准清单信息"])
@@ -77,6 +77,7 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
     category = {key: result[key] for key in ("domain", "review_domain", "system_type")}
     category.update({key: result[key] for key in ("review_domains", "business_domains", "system_types", "source_runs", "domain_run_no") if key in result})
     if mode == "metadata":
+        result["summary"] = extraction_summary(result)
         for workbook in result["workbooks"].values():
             workbook["sheets"] = [
                 {
@@ -90,7 +91,7 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
                 for sheet in workbook["sheets"]
             ]
     elif mode == "summary":
-        result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "summary": result["workbooks"].get("assets", {}).get("summary")}
+        result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "summary": extraction_summary(result)}
     elif mode == "rows":
         workbook = result["workbooks"].get(workbook_type)
         sheet = next((sheet for sheet in (workbook or {}).get("sheets", []) if sheet["name"] == sheet_name), None)
@@ -101,6 +102,8 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
         search = query.strip().casefold()
         matches = [row for row in scoped_rows if any(search in str(value.get("formula", "") if isinstance(value, dict) else value).casefold() for value in row.get("values", []) if value is not None)] if search else scoped_rows
         result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "workbook_type": workbook_type, "sheet_name": sheet_name, "headers": sheet.get("headers", []), "row_count": len(rows), "total": len(matches), "offset": offset, "limit": limit, "source_review_domain": source_domain or "all", "rows": matches[offset:offset + limit]}
+    if mode == "full":
+        result["summary"] = extraction_summary(result)
     result.update(category)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
@@ -192,7 +195,7 @@ def retry_asset_summary(system_id: int, run_id: int, request: Request):
         if result is None:
             raise HTTPException(status_code=404, detail={"code": "REVIEW_RUN_NOT_FOUND", "message": "该系统下审核轮次不存在。"})
         if isinstance(result, str):
-            raise HTTPException(status_code=409, detail={"code": "ASSET_EXTRACTION_UNAVAILABLE", "message": "该轮没有可用于生成概述的资产或接口清单内容。"})
+            raise HTTPException(status_code=409, detail={"code": "ASSET_EXTRACTION_UNAVAILABLE", "message": "该轮没有可用于生成概述的清单内容。"})
         run = db.get(ReviewRun, run_id)
         payload = {"status": result.summary_status, "system_id": system_id, "review_run_id": run_id, **category_fields(stored_review_domain(run.review_domain, run.domain))}
     if payload["status"] == "pending":

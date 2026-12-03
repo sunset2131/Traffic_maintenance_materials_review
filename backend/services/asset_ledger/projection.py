@@ -8,6 +8,7 @@ from services.asset_common import decode, encode, field
 from services.asset_ledger.registry import allowed_tables
 from services.asset_ledger.sync import ERROR_STATES
 from services.review_domain_lock import lock_domain
+from services.material_workbooks import TEMPLATE_VERSION
 
 KINDS = {"system_profile": "system", "system_operations": "owner", "physical_host": "host", "cloud_host": "host", "os_device": "host", "database_server": "database", "filesystem_plan": "disk", "user_plan": "user", "os_host_account": "user", "middleware": "middleware", "interface": "interface", "k8s_service": "container", "certificate": "certificate"}
 
@@ -19,13 +20,20 @@ def build_current_ledger_assets(db, index):
     latest = db.execute(text("SELECT id FROM review_runs WHERE system_id=:system AND coalesce(review_domain,domain)=:domain ORDER BY run_no DESC,id DESC LIMIT 1"), {"system": index.system_id, "domain": index.review_domain}).scalar_one_or_none()
     if latest != index.run_id:
         return False
+    run = db.get(ReviewRun, index.run_id)
+    report = decode(run.raw_report_json, {}) if run else {}
+    current = report.get("template_version") == TEMPLATE_VERSION
+    job_state = db.execute(text("SELECT status FROM asset.asset_ledger_sync_jobs WHERE run_id=:run"), {"run": index.run_id}).scalar_one_or_none() if current else None
     instances = db.execute(text("SELECT table_code,status FROM asset.asset_ledger_workbook_instances WHERE system_id=:system AND review_domain=:domain"), {"system": index.system_id, "domain": index.review_domain}).all()
     has_rows = db.execute(text("SELECT 1 FROM asset.asset_projection_jobs WHERE system_id=:system AND review_domain=:domain"), {"system": index.system_id, "domain": index.review_domain}).first()
-    if not instances and not has_rows:
+    if not current and not instances and not has_rows:
         return False
     db.execute(delete(AssetFact).where(AssetFact.index_id == index.id))
     total, truncated = 0, False
     for code, item in allowed_tables(index.review_domain).items():
+        if index.review_domain == "S-OS" and code == "os_device" and current and any(
+                row.table_code in {"physical_host", "cloud_host"} and row.status == "ready" for row in instances):
+            continue
         rows = db.execute(text(f'SELECT * FROM asset."{item["table"]}" WHERE system_id=:system AND review_domain=:domain AND record_status=\'active\' ORDER BY id LIMIT :limit'), {"system": index.system_id, "domain": index.review_domain, "limit": max(1, 10001 - total)}).mappings()
         for row in rows:
             if total >= 10000:
@@ -47,7 +55,13 @@ def build_current_ledger_assets(db, index):
                                  "ledger_tables": {row.table_code: row.status for row in instances}})
     required = {"os_device", "os_host_account"} if index.review_domain == "S-OS" else {"system_profile"}
     state_map = {row.table_code: row.status for row in instances}
-    index.assets_status = "partial" if truncated or any(state_map.get(code) != "ready" for code in required) or any(row.status in ERROR_STATES for row in instances) else "ready"
+    if current and index.review_domain == "S-OS":
+        required = {"system_profile", "os_host_account"}
+    host_missing = current and index.review_domain == "S-OS" and not any(state_map.get(code) == "ready" for code in ("physical_host", "cloud_host"))
+    validation_failed = current and any((item.get("workbook_validation") or {}).get("status") == "failed" for item in report.get("check_results", ()))
+    index.assets_status = "partial" if (truncated or host_missing or validation_failed or current and job_state != "succeeded"
+                                         or any(state_map.get(code) != "ready" for code in required)
+                                         or any(row.status in ERROR_STATES for row in instances)) else "ready"
     index.updated_at = datetime.utcnow()
     return True
 

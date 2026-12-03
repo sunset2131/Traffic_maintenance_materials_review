@@ -517,10 +517,28 @@ def list_systems(db: Session, *, domain: str | None = None, review_domain: str |
         .order_by(System.latest_review_at.desc().nullslast(), System.updated_at.desc())
     ).scalars().all()
 
+    domain_states = {system.id: _system_domain_state(system) for system in systems}
+    latest_run_ids_all = {
+        run_id
+        for state in domain_states.values()
+        for run_id in state["latest_runs_by_domain"].values()
+        if isinstance(run_id, int)
+    }
+    run_statuses = (
+        dict(
+            db.execute(
+                select(ReviewRun.id, ReviewRun.status).where(ReviewRun.id.in_(latest_run_ids_all))
+            ).all()
+        )
+        if latest_run_ids_all
+        else {}
+    )
+
     items = []
     for system in systems:
         category = stored_review_domain(system.review_domain, system.domain)
-        available_domains = set(_system_domain_state(system)["review_domains"])
+        state = domain_states[system.id]
+        available_domains = set(state["review_domains"])
         available_domains.add(category)
         if domain_filter and not any(category_fields(item)["domain"] == domain_filter for item in available_domains):
             continue
@@ -529,6 +547,14 @@ def list_systems(db: Session, *, domain: str | None = None, review_domain: str |
         if type_filter and not any(category_fields(item)["system_type"] == type_filter for item in available_domains):
             continue
         row = system_to_dict(system)
+        domain_statuses = {
+            dom: run_statuses[rid]
+            for dom, rid in state["latest_runs_by_domain"].items()
+            if rid in run_statuses and run_statuses[rid]
+        }
+        if not domain_statuses and system.latest_status:
+            domain_statuses[category] = system.latest_status
+        row["domain_statuses"] = domain_statuses
         row["run_count"] = int(run_counts.get(system.id, 0))
         items.append(row)
     return {"items": items}
@@ -760,6 +786,8 @@ def item_to_dict(item: ReviewItem) -> dict:
         "optional_missing_fields": _list_or_empty(raw_item.get("optional_missing_fields")),
         "semantic_findings": _list_or_empty(raw_item.get("semantic_findings")),
         "critical_semantic_findings": _list_or_empty(raw_item.get("critical_semantic_findings")),
+        **{key: raw_item[key] for key in ("inherited_from_run_no", "template_version", "workbook_validation",
+                                         "score_detail", "score_before_required_cap", "required_cap_adjustment") if key in raw_item},
         "suggestions": _loads_json(item.suggestions_json) or [],
         "deductions": _loads_json(item.deductions_json) or [],
         "fields": fields,

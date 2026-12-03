@@ -10,11 +10,12 @@ from datetime import datetime
 from sqlalchemy import select, text
 
 from db.models import K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
-from services.asset_ledger.registry import REGISTRY_VERSION, TABLES, WORKBOOK_TABLES, normalize_header
+from services.asset_ledger.registry import NEW_OS_TABLES, REGISTRY_VERSION, TABLES, WORKBOOK_TABLES, normalize_header
 from services.asset_ledger import validation
-from services.domain_catalog import stored_review_domain
+from services.domain_catalog import business_domain, rule_family, stored_review_domain
 from services.review_domain_lock import lock_domain
-from services.workbook_extraction_service import TEMPLATES, match_workbook_path
+from services.workbook_extraction_service import TEMPLATES, match_workbook_path, workbook_candidates
+from services.material_workbooks import TEMPLATE_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +99,11 @@ def run_sync_job(session_factory, job_id: int, run_id: int):
             result = sync_run(db, run_id)
             has_errors = any(item.get("status") in ERROR_STATES for item in result.get("tables", []))
             db.execute(text("UPDATE asset.asset_ledger_sync_jobs SET status=:status, error_code=:error, updated_at=now() WHERE id=:id"), {"id": job_id, "status": "failed" if has_errors else "succeeded", "error": "TABLE_SYNC_ERRORS" if has_errors else None})
+            db.execute(text("""
+                INSERT INTO asset.asset_projection_jobs(system_id,review_domain,updated_at)
+                VALUES (:system,:domain,clock_timestamp())
+                ON CONFLICT(system_id,review_domain) DO UPDATE SET updated_at=EXCLUDED.updated_at
+            """), {"system": result["system_id"], "domain": result["review_domain"]})
             db.commit()
             logger.info("asset_ledger_sync_finished job_id=%s run_id=%s status=%s", job_id, run_id, "failed" if has_errors else "succeeded")
         except LedgerSyncError as error:
@@ -153,16 +159,23 @@ def sync_run(db, run_id: int, *, domain_locked=False):
                       "S": {"assets": by_kind.get("assets"), "interfaces": by_kind.get("interfaces"), "k8s": k8s_row},
                       "OS": {"devices": by_kind.get("devices"), "accounts": by_kind.get("accounts")}}[kinds]
     assets = by_kind.get("assets")
+    current = _json(run.raw_report_json, {}).get("template_version") == TEMPLATE_VERSION
+    profile_source = by_kind.get("devices") if current and kinds == "OS" else assets
+    profile_kind = "devices" if current and kinds == "OS" else "assets"
     assets_error = []
-    if _current(assets, run) and _path_matches(run, assets, "assets"):
-        info = validation.find_sheet(_json(assets.comparison_json, []), "system_profile")
+    if _current(profile_source, run) and _path_matches(run, profile_source, profile_kind):
+        info = validation.find_sheet(_json(profile_source.comparison_json, []), "system_profile")
         assets_error = validation.inspect_table(info or {}, "system_profile",
-                                                allowed_domains=_allowed_domains(run), strict=info is not None)
+                                                allowed_domains=_allowed_domains(run), strict=info is not None, current=current)
     all_results = []
     for workbook_kind, table_codes in WORKBOOK_TABLES.items():
         if workbook_kind not in workbook_types:
             continue
         snapshot = workbook_types[workbook_kind]
+        if current and run.review_type == "recheck" and (snapshot is None or snapshot.status == "inherited"):
+            continue
+        if current and workbook_kind == "devices":
+            table_codes = NEW_OS_TABLES
         for table_code in table_codes:
             item = TABLES[table_code]
             if category not in item["domains"]:
@@ -175,17 +188,22 @@ def sync_run(db, run_id: int, *, domain_locked=False):
                 continue
             try:
                 with db.begin_nested():
-                    if table_code == "k8s_service":
+                    if current and table_code == "k8s_service":
+                        embedded = validation.find_sheet(_json(getattr(assets, "comparison_json", None), []), table_code)
+                        if _current(assets, run) and embedded and validation.inspect_table(embedded, table_code)["rows"]:
+                            raise LedgerValidationError([validation.duplicate_k8s_finding()], assets)
+                        state = _sync_sheet(db, system, run, snapshot, workbook_kind, table_code, current=True)
+                    elif table_code == "k8s_service":
                         state = _sync_container(db, system, run, assets, snapshot, assets_error,
                                                 instance.source_file if instance else None)
-                    elif workbook_kind == "assets" and assets_error and assets_error["violations"]:
+                    elif workbook_kind == profile_kind and assets_error and assets_error["violations"]:
                         raise LedgerValidationError(assets_error["violations"])
-                    elif workbook_kind == "assets" and assets_error and assets_error["schema_mismatch"]:
+                    elif workbook_kind == profile_kind and assets_error and assets_error["schema_mismatch"]:
                         state = _set_instance(db, system.id, run, table_code, "schema_mismatch", snapshot, "系统信息", [], "HEADER_MISMATCH")
-                    elif workbook_kind == "assets" and table_code in {"system_profile", "system_operations"}:
-                        state = _sync_system_info(db, system, run, snapshot, table_code)
+                    elif workbook_kind == profile_kind and table_code in {"system_profile", "system_operations"}:
+                        state = _sync_system_info(db, system, run, snapshot, table_code, workbook_kind, current=current)
                     else:
-                        state = _sync_sheet(db, system, run, snapshot, workbook_kind, table_code)
+                        state = _sync_sheet(db, system, run, snapshot, workbook_kind, table_code, current=current)
             except LedgerValidationError as error:
                 state = _set_instance(db, system.id, run, table_code, "validation_failed", error.snapshot or snapshot,
                                       error.detail["violations"][0]["sheet"] or item["sheet"], [], error.code,
@@ -204,7 +222,7 @@ def _allowed_domains(run):
     report = _json(run.raw_report_json, {})
     if (not run.review_domain and str(run.domain).upper() == "BM") or report.get("asset_domain_policy") == "legacy_bm":
         return ("B", "M")
-    return (stored_review_domain(run.review_domain, run.domain),)
+    return (business_domain(stored_review_domain(run.review_domain, run.domain)),)
 
 
 def _sync_container(db, system, run, assets, standalone, assets_error, previous_source):
@@ -242,12 +260,12 @@ def _sync_container(db, system, run, assets, standalone, assets_error, previous_
     return _set_instance(db, system.id, run, code, "absent", None, None, [], None)
 
 
-def _sync_system_info(db, system, run, snapshot, table_code):
+def _sync_system_info(db, system, run, snapshot, table_code, kind="assets", *, current=False):
     if not _current(snapshot, run):
         state = "stale" if snapshot and snapshot.status in {"inherited", "stale"} else "failed" if snapshot and snapshot.status in {"failed", "ambiguous"} else "absent"
         return _set_instance(db, system.id, run, table_code, state, snapshot, None, [],
                              getattr(snapshot, "error_code", None))
-    if not _path_matches(run, snapshot, "assets"):
+    if not _path_matches(run, snapshot, kind):
         return _set_instance(db, system.id, run, table_code, "schema_mismatch", snapshot, None, [], "SOURCE_PATH_MISMATCH")
     sheets = _json(snapshot.comparison_json, [])
     info = next((sheet for sheet in sheets if normalize_header(sheet.get("name")) == normalize_header("系统信息")), None)
@@ -269,10 +287,10 @@ def _sync_system_info(db, system, run, snapshot, table_code):
             return _set_instance(db, system.id, run, table_code, "schema_mismatch", snapshot, "系统信息", [], "HEADER_MISMATCH")
         selected = [row for row in rows if int(row.get("row_number", 0)) >= 5]
         headers = header_rows[0]["values"]
-    return _sync_sheet_rows(db, system, run, table_code, snapshot, "系统信息", headers, selected)
+    return _sync_sheet_rows(db, system, run, table_code, snapshot, "系统信息", headers, selected, current=current)
 
 
-def _sync_sheet(db, system, run, snapshot, workbook_kind, table_code):
+def _sync_sheet(db, system, run, snapshot, workbook_kind, table_code, *, current=False):
     if snapshot is None:
         return _set_instance(db, system.id, run, table_code, "absent", None, None, [], None)
     if snapshot.status != "ready" or snapshot.source_run_id != run.id:
@@ -284,19 +302,21 @@ def _sync_sheet(db, system, run, snapshot, workbook_kind, table_code):
     sheet = validation.find_sheet(sheets, table_code)
     if sheet is None:
         return _set_instance(db, system.id, run, table_code, "absent", snapshot, None, [], None)
-    return _sync_sheet_rows(db, system, run, table_code, snapshot, sheet.get("name"), sheet.get("headers") or [], sheet.get("rows") or [])
+    return _sync_sheet_rows(db, system, run, table_code, snapshot, sheet.get("name"), sheet.get("headers") or [], sheet.get("rows") or [], current=current)
 
 
-def _sync_sheet_rows(db, system, run, table_code, snapshot, sheet_name, headers, rows):
-    fields = validation.header_fields(table_code, headers)
+def _sync_sheet_rows(db, system, run, table_code, snapshot, sheet_name, headers, rows, *, current=False):
+    fields = validation.header_fields(table_code, headers, current=current)
     if fields is None:
         return _set_instance(db, system.id, run, table_code, "schema_mismatch", snapshot, sheet_name, [], "HEADER_MISMATCH")
-    return _sync_rows(db, system, run, table_code, snapshot, sheet_name, headers, rows, fields)
+    return _sync_rows(db, system, run, table_code, snapshot, sheet_name, headers, rows, fields, current=current)
 
 
 def _path_matches(run, snapshot, kind):
     expected = TEMPLATES[stored_review_domain(run.review_domain, run.domain)][kind]
     source = str(snapshot.source_file or "")
+    if _json(run.raw_report_json, {}).get("template_version") == TEMPLATE_VERSION:
+        return workbook_candidates(source.replace("\\", "/"), rule_family(stored_review_domain(run.review_domain, run.domain)), kind) == "new"
     return match_workbook_path(source, expected, kind) or match_workbook_path(source, expected, kind, fallback=True)
 
 
@@ -320,7 +340,7 @@ def _normalize_expected(value):
     return text_value
 
 
-def _sync_rows(db, system, run, table_code, snapshot, sheet_name, headers, rows, fields=None):
+def _sync_rows(db, system, run, table_code, snapshot, sheet_name, headers, rows, fields=None, *, current=False):
     item = TABLES[table_code]
     fields = fields or item["fields"]
     imported = {}
@@ -342,38 +362,46 @@ def _sync_rows(db, system, run, table_code, snapshot, sheet_name, headers, rows,
             if isinstance(raw, dict):
                 raise LedgerSyncError("FORMULA_WITHOUT_CACHED_VALUE", table_code)
             business[column] = _string_value(raw)
-        if validation.is_ignorable_row(table_code, values, business):
+        if validation.is_ignorable_row(table_code, values, business, current=current):
             continue
         problems, _ = validation.validate_record(table_code, business, sheet=sheet_name, row_number=row_number,
-                                                allowed_domains=allowed_domains)
+                                                allowed_domains=allowed_domains, current=current)
         if problems:
             violations.extend(problems)
             continue
         row_hash = hashlib.sha256(_canonical_json(business).encode("utf-8")).hexdigest()
-        key, quality = _key(item, business, run, row_number, row_hash)
+        key, quality = _key(table_code, business, run, row_number, row_hash)
         if quality == "business":
             key = db.execute(text("SELECT asset.business_key(:code,CAST(:data AS jsonb))"), {"code": table_code, "data": _canonical_json(business)}).scalar_one()
         if key in imported:
+            if current and table_code == "os_host_account":
+                violations.append(validation.duplicate_business_key_finding(table_code, sheet_name, row_number, imported[key]))
+                continue
             raise LedgerSyncError("DUPLICATE_BUSINESS_KEY", table_code)
         imported[key] = row_number
         prepared.append((key, quality, row_number, row_hash, business))
     if violations:
         raise LedgerValidationError(violations, snapshot)
+    if current and not prepared:
+        return _set_instance(db, system.id, run, table_code, "absent", snapshot, sheet_name, [], None)
 
     table_sql = f'asset."{item["table"]}"'
     db_columns = [column for _, column in item["fields"]]
+    if current:
+        present_columns = {column for _, column in fields}
+        db_columns = [column for column in db_columns if column in present_columns]
     if table_code == "system_profile":
         db_columns = [column for column in db_columns if column != "system_name"] + ["system_name"]
     active_keys = []
     for key, quality, row_number, row_hash, business in prepared:
-        current = db.execute(text(f"SELECT id, version FROM {table_sql} WHERE system_id=:system AND review_domain=:domain AND record_key=:key FOR UPDATE"), {"system": system.id, "domain": stored_review_domain(run.review_domain, run.domain), "key": key}).first()
+        existing = db.execute(text(f"SELECT id, version FROM {table_sql} WHERE system_id=:system AND review_domain=:domain AND record_key=:key FOR UPDATE"), {"system": system.id, "domain": stored_review_domain(run.review_domain, run.domain), "key": key}).first()
         metadata = {"record_key": key, "record_key_quality": quality, "source_extraction_id": snapshot.id,
                     "source_run_id": snapshot.source_run_id, "source_file": snapshot.source_file,
                     "source_sheet": sheet_name, "source_row_number": row_number, "source_row_hash": row_hash}
         data = {**business, **metadata, "system_id": system.id, "review_domain": stored_review_domain(run.review_domain, run.domain)}
-        if current:
+        if existing:
             assignments = ",".join(f'"{column}"=:{column}' for column in db_columns + list(metadata))
-            db.execute(text(f"UPDATE {table_sql} SET {assignments},record_status='active' WHERE id=:id"), {**data, "id": current.id})
+            db.execute(text(f"UPDATE {table_sql} SET {assignments},record_status='active' WHERE id=:id"), {**data, "id": existing.id})
         else:
             columns = ["system_id", "review_domain", *db_columns, *metadata]
             binds = ",".join(f":{column}" for column in columns)
@@ -391,7 +419,8 @@ def _sync_rows(db, system, run, table_code, snapshot, sheet_name, headers, rows,
             params[name] = key
             binds.append(f":{name}")
         scope += f" AND record_key NOT IN ({','.join(binds)})"
-    db.execute(text(f"UPDATE {table_sql} SET record_status='inactive' WHERE {scope}"), params)
+    if not current or run.review_type != "recheck":
+        db.execute(text(f"UPDATE {table_sql} SET record_status='inactive' WHERE {scope}"), params)
     status = "ready" if prepared or not rows else "ready"
     signature = hashlib.sha256(_canonical_json([_normalize_expected(value) for value in headers]).encode()).hexdigest()
     return _set_instance(db, system.id, run, table_code, status, snapshot, sheet_name, prepared, None, signature)
@@ -414,17 +443,11 @@ def _set_instance(db, system_id, run, table_code, status, snapshot, sheet_name, 
             "error_code": error_code, "error_detail": error_detail}
 
 
-def _key(item, values, run, row_number, row_hash):
-    identity = [values.get(field) for field in item["keys"]]
-    if all(value is not None and str(value).strip() for value in identity):
-        normalized = [unicodedata.normalize("NFKC", str(value)).strip().casefold() for value in identity]
-        quality = "business"
-        code = next(code for code, definition in TABLES.items() if definition["table"] == item["table"])
-        payload = code + ":" + "".join(str(len(value)) + ":" + value for value in normalized)
-    else:
-        quality = "source_row"
-        payload = _canonical_json([item["table"], run.id, row_number, row_hash])
-    return hashlib.sha256(payload.encode()).hexdigest(), quality
+def _key(table_code, values, run, row_number, row_hash):
+    if validation.business_identity(table_code, values) is not None:
+        return None, "business"
+    payload = _canonical_json([TABLES[table_code]["table"], run.id, row_number, row_hash])
+    return hashlib.sha256(payload.encode()).hexdigest(), "source_row"
 
 
 def _is_certificate_example(values):

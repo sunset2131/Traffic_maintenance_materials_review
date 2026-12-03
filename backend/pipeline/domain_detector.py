@@ -8,6 +8,7 @@ from pathlib import Path
 
 from config import BM_SIGNATURE_DIRS
 from services.domain_catalog import business_domain, normalize_review_domain, rule_family
+from services.material_workbooks import account_filename
 
 logger = logging.getLogger(__name__)
 
@@ -154,8 +155,9 @@ def validate_requested_domain(extract_dir: str, requested_domain: str) -> dict:
 
     evidence = {
         "BM": any(re.search(r"(?:^|/)8\.1\s*.*系统资产(?:表|清单)\.xlsx$", path) for path in paths),
-        "S": any(re.search(r"(?:^|/)5\.1\s*.*系统资产表\.xlsx$", path) or re.search(r"(?:^|/)2\.4\s*.*与其他系统的接口列表\.xlsx$", path) for path in paths),
-        "OS": any(re.search(r"(?:^|/)1\.1\s*.*交维设备清单\.xlsx$", path) or re.search(r"(?:^|/)11\.1\s*.*主机账号清单\.xlsx$", path) for path in paths),
+        "S": any(re.search(r"(?:^|/)5\.1\s*.*系统资产表\.xlsx$", path) or re.search(r"(?:^|/)2\.4\s*(?:与其他系统的接口列表|接口信息)\.xlsx$", path) for path in paths),
+        "OS": any(re.search(r"(?:^|/)1\.1\s*.*交维设备清单(?:-2)?\.xlsx$", path)
+                  or path.startswith("11.后台账号/") and account_filename(path) for path in paths),
     }
     matched_domains = [name for name, matched in evidence.items() if matched]
     if len(matched_domains) > 1:

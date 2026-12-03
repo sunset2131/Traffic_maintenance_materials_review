@@ -4,42 +4,44 @@
       :groups="navGroups"
       :active="activeNav"
       :open="navOpen"
+      :collapsed="sidebarCollapsed"
       @select="handleNav"
       @close="navOpen = false"
+      @toggle-collapse="toggleSidebarCollapsed"
+      @go-home="handleNav('overview')"
     >
-      <template #footer>
+      <template #footer="{ collapsed }">
         <button
           type="button"
           class="nav-item mb-2 w-full text-left"
+          :class="collapsed ? 'justify-center px-0' : ''"
           :data-active="activeNav === 'settings'"
           :aria-current="activeNav === 'settings' ? 'page' : undefined"
+          :title="collapsed ? '系统设置' : undefined"
           @click="handleNav('settings')"
         >
           <Settings :size="17" class="shrink-0" />
-          <span>系统设置</span>
+          <span v-if="!collapsed">系统设置</span>
         </button>
-        <div class="rounded-[var(--radius-card)] bg-[#f8f9fb] p-3">
-          <p class="text-xs font-semibold text-[color:var(--color-ink-soft)]">纳管材料预审平台</p>
-          <p class="mt-0.5 text-[0.68rem] leading-4 text-[color:var(--color-muted)]">上传 ZIP 并选择审核类别，自动识别系统，生成审核报告并归档轮次。</p>
+        <div v-if="!collapsed" class="rounded-[var(--radius-card)] bg-[#f8f9fb] p-3">
+          <p class="text-xs font-semibold text-[color:var(--color-ink-soft)]">多域预审工作台</p>
+          <p class="mt-0.5 text-[0.68rem] leading-4 text-[color:var(--color-muted)]">上传 ZIP 并选择审核类别，自动识别系统、生成报告并归档轮次。</p>
         </div>
       </template>
     </SideNav>
 
     <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
       <TopBar
-        :active="topNav"
+        :breadcrumbs="breadcrumbs"
+        :can-go-back="canGoBack"
         :loading="systemsLoading"
-        :query="query"
-        :nav="topNavItems"
-        :systems="systems"
         :username="username"
-        @navigate="handleNav"
+        @toggle-nav="navOpen = !navOpen"
+        @go-back="goBack"
+        @crumb-click="handleCrumbClick"
+        @open-palette="paletteOpen = true"
         @upload="openUpload('new')"
         @refresh="refreshAll"
-        @toggle-nav="navOpen = !navOpen"
-        @go-home="handleNav('overview')"
-        @update:query="query = $event"
-        @open-system="openSystem"
         @notify="showToast"
         @change-password="toast = null; emit('change-password')"
         @logout="emit('logout')"
@@ -82,6 +84,8 @@
                 :systems-loading="systemsLoading"
                 @go="handleNav"
                 @open-system="openSystem"
+                @drill-systems="drillToSystems"
+                @quick-view="openQuickDrawer"
                 @view-task-report="viewTaskReport"
                 @refresh-tasks="refreshTaskLists"
               />
@@ -93,7 +97,10 @@
                 :systems="systems"
                 :query="query"
                 :loading="systemsLoading"
+                :initial-preset="systemsPreset"
                 @open-system="openSystem"
+                @quick-view="openQuickDrawer"
+                @open-rectification="openSystemRectification"
                 @upload="openUpload('new')"
               />
             </template>
@@ -107,6 +114,7 @@
               <MilestoneView
                 :is-global="true"
                 @open-run="openMilestoneRun"
+                @quick-view-system="openQuickDrawerByRef"
               />
             </template>
 
@@ -279,6 +287,7 @@
                         :run-id="runId"
                         :rounds="runs"
                         :system="selectedSystem"
+                        :focus-item="reportFocusItem"
                         @open-item="openEvidence"
                         @open-fields="openFields"
                       />
@@ -305,7 +314,15 @@
                           <p class="text-sm font-semibold text-[color:var(--color-ink)]">聚合视图不汇总整改项</p>
                           <p class="mx-auto mt-1 max-w-md text-sm text-[color:var(--color-muted)]">整改项按轮次生成。请在「审核历史」里点选一轮，查看该轮的整改清单。</p>
                         </div>
-                        <RectificationView v-else :report="report" />
+                        <RectificationView
+                          v-else
+                          :report="report"
+                          :run-id="runId"
+                          :can-recheck="canRecheckSelectedRun"
+                          @open-item="openEvidence"
+                          @open-fields="openFields"
+                          @recheck="openUpload('recheck', uploadDomainForActions, selectedSystem?.display_name || selectedSystem?.system_name || '')"
+                        />
                       </template>
                       <ContactsView
                         v-else-if="activeTab === 'contacts'"
@@ -375,6 +392,30 @@
       @cancel-previous="recoverUploadSession(true)"
     />
 
+    <SystemQuickDrawer
+      :open="quickDrawerOpen"
+      :system="quickDrawerSystem"
+      :systems="quickDrawerSystems"
+      :suspended="Boolean(evidenceItem || fieldsItem || uploadOpen || uploadChecklistOpen || uploadTemplateOpen || paletteOpen)"
+      @close="quickDrawerOpen = false"
+      @select-system="quickDrawerSystemId = $event?.id ?? null"
+      @open-detail="handleQuickDrawerOpenDetail"
+      @open-item="openEvidence"
+      @open-fields="openFields"
+      @recheck="handleQuickDrawerRecheck"
+    />
+
+    <CommandPalette
+      :open="paletteOpen"
+      :systems="systems"
+      :asset-qa-visible="assetQaVisible"
+      @close="paletteOpen = false"
+      @open-system="openSystem"
+      @quick-view="openQuickDrawer"
+      @navigate="handleNav"
+      @action="handlePaletteAction"
+    />
+
     <!-- 聚合视图的检查项来自各域最新轮次，证据要按该项自己所属的轮次查，不能借用当前选中的轮次 -->
     <EvidenceDrawer
       :open="Boolean(evidenceItem)"
@@ -433,8 +474,10 @@ import {
 } from 'lucide-vue-next'
 import SideNav from './components/layout/SideNav.vue'
 import TopBar from './components/layout/TopBar.vue'
+import CommandPalette from './components/layout/CommandPalette.vue'
 import OverviewView from './components/overview/OverviewView.vue'
 import SystemsView from './components/systems/SystemsView.vue'
+import SystemQuickDrawer from './components/systems/SystemQuickDrawer.vue'
 import SystemHeader from './components/systems/SystemHeader.vue'
 import ReviewScopeBar from './components/systems/ReviewScopeBar.vue'
 import RoundStrip from './components/systems/RoundStrip.vue'
@@ -457,14 +500,14 @@ import FieldsModal from './components/report/FieldsModal.vue'
 import { useSystems } from './composables/useSystems'
 import { useSystemReview } from './composables/useSystemReview'
 import { useReviewTasks } from './composables/useReviewTasks'
-import { settingsGroupKey } from './composables/useSettings'
+import { SETTINGS_GROUPS, settingsGroupKey } from './composables/useSettings'
 import {
   fetchAppFeatures,
   downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
   createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload,
   fetchReviewTask,
 } from './api'
-import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDomainLabel, taskDomainText, toneClass } from './lib/format'
+import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDomainLabel, reviewDomainOf, taskDomainText, toneClass } from './lib/format'
 import { rememberUploadSession, readUploadSession, forgetUploadSession } from './lib/uploadSession'
 
 defineProps({
@@ -525,6 +568,28 @@ const activeTab = ref('report')
 const reviewMode = ref('aggregate')
 const query = ref('')
 const navOpen = ref(false)
+const SIDEBAR_COLLAPSED_KEY = 'handover.sidebarCollapsed.v1'
+const sidebarCollapsed = ref((() => {
+  try { return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1' } catch { return false }
+})())
+const paletteOpen = ref(false)
+const systemsPreset = ref(null)
+const quickDrawerOpen = ref(false)
+const quickDrawerSystemId = ref(null)
+const quickDrawerListIds = ref([])
+const reportFocusItem = ref(null)
+const lastNonSystemNav = ref('systems')
+const lastNonSettingsNav = ref('overview')
+let presetTokenSeq = 0
+
+function toggleSidebarCollapsed() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  try {
+    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed.value ? '1' : '0')
+  } catch {
+    // 忽略隐私模式
+  }
+}
 const uploadOpen = ref(false)
 const uploadChecklistOpen = ref(false)
 const uploadChecklistDomain = ref('')
@@ -598,18 +663,196 @@ const navGroups = computed(() => [
   },
 ])
 
-const topNavItems = computed(() => [
-  { key: 'overview', label: '概览' },
-  { key: 'systems', label: '系统登记簿' },
-  { key: 'milestones', label: '交维总进度' },
-  { key: 'tasks', label: '审核任务' },
-  ...(assetQaVisible.value ? [{ key: 'assets', label: '资产检索' }] : []),
-  { key: 'contacts_book', label: '负责人列表' },
-  { key: 'workload', label: '纳管工作量' },
-])
+const quickDrawerSystem = computed(() => (
+  systems.value.find((item) => item.id === quickDrawerSystemId.value) || null
+))
 
-// 顶部导航高亮：详情页回到“系统登记簿”。
-const topNav = computed(() => (activeNav.value === 'system' ? 'systems' : activeNav.value))
+const quickDrawerSystems = computed(() => {
+  if (!quickDrawerListIds.value.length) return systems.value
+  const map = new Map(systems.value.map((item) => [item.id, item]))
+  const resolved = quickDrawerListIds.value.map((id) => map.get(id)).filter(Boolean)
+  return resolved.length ? resolved : systems.value
+})
+
+const NAV_LABELS = {
+  overview: '概览',
+  systems: '系统登记簿',
+  milestones: '交维总进度',
+  tasks: '审核任务',
+  assets: '资产检索',
+  contacts_book: '负责人列表',
+  workload: '纳管工作量',
+  settings: '系统设置',
+}
+
+const canGoBack = computed(() => activeNav.value === 'system' || activeNav.value === 'settings')
+
+const breadcrumbs = computed(() => {
+  if (activeNav.value === 'overview') {
+    return [{ label: '工作台' }, { label: '概览' }]
+  }
+  if (activeNav.value === 'system') {
+    const sysName = selectedSystem.value?.display_name || selectedSystem.value?.system_name || '系统详情'
+    const tabLabel = tabs.find((t) => t.key === activeTab.value)?.label || '审核报告'
+    return [
+      { label: '系统登记簿', nav: 'systems', clickable: true },
+      { label: sysName, action: 'reset-report', clickable: activeTab.value !== 'report' },
+      { label: tabLabel },
+    ]
+  }
+  if (activeNav.value === 'settings') {
+    return [
+      { label: '工作台', nav: 'overview', clickable: true },
+      { label: '系统设置' },
+      { label: SETTINGS_GROUPS[settingsGroup.value] || settingsGroup.value },
+    ]
+  }
+  return [
+    { label: '工作台', nav: 'overview', clickable: true },
+    { label: NAV_LABELS[activeNav.value] || '工作台' },
+  ]
+})
+
+function goBack() {
+  if (activeNav.value === 'system') {
+    handleNav(lastNonSystemNav.value || 'systems')
+    return
+  }
+  if (activeNav.value === 'settings') {
+    handleNav(lastNonSettingsNav.value || 'overview')
+  }
+}
+
+function handleCrumbClick(crumb) {
+  if (crumb?.nav) {
+    handleNav(crumb.nav)
+    return
+  }
+  if (crumb?.action === 'reset-report') {
+    activeTab.value = 'report'
+  }
+}
+
+function handlePaletteAction(action) {
+  if (action === 'upload') openUpload('new')
+  else if (action === 'templates') uploadTemplateOpen.value = true
+  else if (action === 'refresh') refreshAll()
+  else if (action === 'change-password') {
+    toast.value = null
+    emit('change-password')
+  }
+}
+
+function drillToSystems(preset = {}) {
+  systemsPreset.value = { ...preset, token: ++presetTokenSeq }
+  handleNav('systems')
+}
+
+function openQuickDrawer(system, list = null) {
+  if (!system?.id) return
+  quickDrawerSystemId.value = system.id
+  quickDrawerListIds.value = Array.isArray(list) ? list.map((item) => item.id).filter(Boolean) : []
+  quickDrawerOpen.value = true
+}
+
+function openQuickDrawerByRef(systemRef) {
+  if (!systemRef) return
+  // 有明确 system id 时只按 id 严格匹配，避免同名系统串台。
+  if (systemRef.id !== undefined && systemRef.id !== null) {
+    const byId = systems.value.find((item) => item.id === systemRef.id)
+    if (byId) openQuickDrawer(byId, systems.value)
+    else openSystem({ id: systemRef.id })
+    return
+  }
+  const matches = systems.value.filter((item) => (
+    (systemRef.system_name && item.system_name === systemRef.system_name)
+    || (systemRef.name && (item.display_name === systemRef.name || item.system_name === systemRef.name))
+  ))
+  if (matches.length === 1) {
+    openQuickDrawer(matches[0], systems.value)
+  }
+}
+
+// 仅在各材料域「当前最新一轮」里挑未通过轮次，避免打开已被后续通过轮次覆盖的历史失败轮次。
+function latestFailedRunOfCurrentSystem() {
+  const byId = new Map(runs.value.map((run) => [run.id, run]))
+  const latestByDomain = new Map()
+  const mappedDomains = new Set()
+  const mapped = selectedSystem.value?.latest_runs_by_domain
+  if (mapped && typeof mapped === 'object') {
+    for (const [domain, runIdValue] of Object.entries(mapped)) {
+      const resolved = byId.get(runIdValue)
+      if (resolved) {
+        const key = reviewDomainOf(domain)
+        latestByDomain.set(key, resolved)
+        mappedDomains.add(key)
+      }
+    }
+  }
+  for (const run of runs.value) {
+    const domain = reviewDomainOf(run.review_domain || run.domain) || '__default__'
+    if (mappedDomains.has(domain)) continue
+    const prev = latestByDomain.get(domain)
+    if (!prev || (run.run_no || 0) > (prev.run_no || 0)) {
+      latestByDomain.set(domain, run)
+    }
+  }
+  return [...latestByDomain.values()]
+    .filter((run) => run.status === 'failed')
+    .sort((a, b) => (b.run_no || 0) - (a.run_no || 0))[0] || null
+}
+
+async function handleQuickDrawerOpenDetail({ system, runId: targetRunId = null, tab = 'report' }) {
+  if (!system?.id) return
+  quickDrawerOpen.value = false
+  if (!navigateTo('system')) return
+  const changed = systemId.value !== system.id || !selectedSystem.value
+  if (changed) {
+    await selectSystem(system.id)
+  }
+  if (systemId.value !== system.id) return
+  if (targetRunId) {
+    reviewMode.value = 'single'
+    await selectRun(targetRunId)
+    await alignScopeToRun(targetRunId)
+  } else if (tab === 'rectification') {
+    const failedRun = latestFailedRunOfCurrentSystem()
+    if (failedRun) {
+      reviewMode.value = 'single'
+      await selectRun(failedRun.id)
+      await alignScopeToRun(failedRun.id)
+    }
+  }
+  activeTab.value = tab || 'report'
+  loadContactsTab()
+}
+
+async function handleQuickDrawerRecheck({ system, domain }) {
+  if (!system?.id) return
+  quickDrawerOpen.value = false
+  if (systemId.value !== system.id || !selectedSystem.value) {
+    await selectSystem(system.id)
+  }
+  openUpload('recheck', domain || '', system.display_name || system.system_name || '')
+}
+
+async function openSystemRectification(system) {
+  if (!system?.id) return
+  if (!navigateTo('system')) return
+  if (systemId.value !== system.id || !selectedSystem.value) {
+    await selectSystem(system.id)
+  }
+  if (systemId.value !== system.id) return
+  const failedRun = latestFailedRunOfCurrentSystem()
+  if (failedRun) {
+    reviewMode.value = 'single'
+    await selectRun(failedRun.id)
+    await alignScopeToRun(failedRun.id)
+  }
+  activeTab.value = 'rectification'
+  loadContactsTab()
+}
+
 const transitionName = computed(() => (activeNav.value === 'overview' ? 'fade-l' : 'fade-r'))
 
 const rectificationCount = computed(() => {
@@ -672,6 +915,25 @@ function domainLatestRunId(domain) {
     .reduce((best, run) => ((run.run_no || 0) > (best?.run_no || 0) ? run : best), null)
   return latest?.id || null
 }
+
+// 整改清单的「发起本轮复审」与 SystemHeader 口径保持一致：仅当查看的是该材料域最新一轮且未通过、无进行中操作时可用。
+const selectedRunIsDomainLatest = computed(() => {
+  const run = selectedRun.value
+  if (!run || isAggregate.value) return false
+  const domain = run.review_domain || run.domain
+  const latestId = (domain ? domainLatestRunId(domain) : null) || selectedSystem.value?.latest_run_id
+  return Boolean(latestId) && run.id === latestId
+})
+
+const canRecheckSelectedRun = computed(() => Boolean(
+  selectedRun.value
+  && !isAggregate.value
+  && selectedRunIsDomainLatest.value
+  && selectedRun.value.status === 'failed'
+  && rectificationCount.value > 0
+  && !reviewSubmitting.value
+  && !forcePassSubmitting.value,
+))
 
 // 对齐范围取值：只有「全部域」有汇总要拉；具体材料域的范围和单域系统一样看单轮，不请求汇总与检查项。
 function applyScope(value) {
@@ -823,6 +1085,12 @@ function navigateTo(key) {
   if (restoringNavigation) return false
   if (key === 'assets' && !assetQaVisible.value) return false
   const previous = activeNav.value
+  if (previous !== key && previous !== 'system' && key === 'system') {
+    lastNonSystemNav.value = previous === 'settings' ? 'systems' : previous
+  }
+  if (previous !== key && previous !== 'settings' && key === 'settings') {
+    lastNonSettingsNav.value = previous
+  }
   if (previous !== key && (previous === 'settings' || key === 'settings')) {
     if (previous === 'settings' && !allowSettingsNavigation()) return false
     writeNavigation(navigationUrl, previous, true)
@@ -873,6 +1141,9 @@ async function openMilestoneRun(event) {
   reviewMode.value = 'single'
   await selectRun(event.review_run_id)
   await alignScopeToRun(event.review_run_id)
+  if (event.focusItemName) {
+    reportFocusItem.value = { name: event.focusItemName, token: Date.now() }
+  }
 }
 
 function openEvidence(item) {
@@ -1950,10 +2221,34 @@ watch(systemId, (value) => {
   }
 })
 
+const hasBlockingOverlay = computed(() => Boolean(
+  uploadChecklistOpen.value
+  || uploadTemplateOpen.value
+  || uploadOpen.value
+  || evidenceItem.value
+  || fieldsItem.value
+  || settingsPending.value,
+))
+
+watch(hasBlockingOverlay, (blocked) => {
+  if (blocked && paletteOpen.value) paletteOpen.value = false
+})
+
+function handleGlobalShortcut(event) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    if (!paletteOpen.value && (hasBlockingOverlay.value || document.querySelector('dialog[open]'))) {
+      return
+    }
+    event.preventDefault()
+    paletteOpen.value = !paletteOpen.value
+  }
+}
+
 // 系统列表与审核任务互不依赖，首屏并行发起，避免串行等待。
 onMounted(async () => {
   if (activeNav.value === 'settings') writeNavigation(navigationUrl, 'settings', true)
   window.addEventListener('popstate', handleLocationChange)
+  window.addEventListener('keydown', handleGlobalShortcut)
   await Promise.all([loadSystems({ selectLatest: false }), startReviewTasks(), loadAppFeatures()])
   // 首屏数据就绪后再处理上次没走完的上传：注册任务会刷新活动任务列表，
   // 与首刷并行会互相覆盖。
@@ -1963,6 +2258,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   workbenchUnmounted = true
   window.removeEventListener('popstate', handleLocationChange)
+  window.removeEventListener('keydown', handleGlobalShortcut)
   window.removeEventListener('beforeunload', beforeSettingsUnload)
   clearTimeout(toastTimer)
   contactsRequest += 1

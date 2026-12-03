@@ -1,6 +1,6 @@
 # 资产台账接口与数据库操作手册
 
-版本：2026-11-06
+版本：2026-12-03
 
 适用对象：前端开发人员、CMDB/资产平台开发人员、数据库管理员、运维人员
 
@@ -22,6 +22,14 @@
 | `S-OS` | S 域 OS 纳管 | OS |
 
 正式台账只支持 PostgreSQL；SQLite 仍用于旧审核和测试。审核结束后由后台 worker 异步同步台账，台账同步失败不改变审核结论。固定模板字段有明确数据库列，不会根据未知 Sheet 自动建表。OS 账号密码、口令、Token、密钥等敏感字段不进入正式台账、API 响应或修改历史。
+
+### 新版材料口径（2026-12-03）
+
+- `8.1/5.1 系统资产表.xlsx`、各域独立「接口信息」「容器资产清单」，以及 `1.1 交维设备清单.xlsx`、`11.1 …-系统后台账号.xlsx` 用新版模板。新提交不将历史工作簿补作本轮审核证据；定向复审仅同步本次检查项对应的材料，未重审的历史结果保持原样。
+- 新版空清单不清空已有台账，即使工作簿自带该 Sheet。明确下线走既有失效操作。新版定向复审仅写入通过校验的有效记录，不根据缺席记录批量下线。合格的非空完整快照沿用既有替换规则。
+- 新版 S-OS 的系统资料、总览、物理/云主机、文件系统、用户规划和数据库源复用固定台账表；历史 `os_device` 仍保留。新版后台账号表只取安全清理后的业务列，记录以 `host_ip` 和 `username` 为身份。
+- `20261203_03` 增加主机资源池、POD、管理 IP、DMZ、4A、外接存储、集群及故障影响等字段；物理主机还增加操作系统版本及硬件维保字段。新版网络映射增加 `vip`；OS 账号增加 `sequence_no`、`home_path`、`environment_variables`、`remarks`。业务字段列表和写权限以当前 `/api/asset-ledger/table-catalog` 为准。
+- 交维审核与台账行级校验是两道门槛。新版必需清单无有效数据、真实行缺必填时会扣完整性分并判单项未通过，最终不超过 79 分。普通缺项每项扣 1 分，每个检查项最多扣 10 分，扣完低于 80 分仍不通过。旧轮不重新评分。完整矩阵见[新版实施计划](superpowers/plans/2026-12-03-new-asset-template-adaptation-plan.md)。下文旧版模板和评分说明仅用于理解相应历史轮次。
 
 ---
 
@@ -180,7 +188,7 @@ GET /api/asset-ledger/table-catalog?domain=B
 
 每张表还返回 `sheet_aliases` 和 `validation_rules`。后者固定包含 `workbook_required`、`optional_when_empty`、`required_fields`、`any_of_groups`、`conditional_required`、`domain_constraints`。规则中所有字段名均为 `field_code`。`k8s_service` 支持内嵌「容器资产清单」和独立「容器K8S资产清单」，同轮只有一份来源可以填写实际记录。
 
-同步拒收时，清单实例返回 `instance_status=validation_failed` 和 `error_detail`。详情包含 `summary`、`total_violations`、`truncated` 和最多 50 条 `violations`，每条包含工作表、行号、缺失字段及说明。失败清单保留上一轮有效台账。缺 Sheet 也保留历史，成功导入一张空表会按空集合更新该清单，继承或过期的容器来源受双源保护规则约束。
+同步拒收时，清单实例返回 `instance_status=validation_failed` 和 `error_detail`。详情包含 `summary`、`total_violations`、`truncated` 和最多 50 条 `violations`，每条包含工作表、行号、缺失字段及说明。失败清单保留上一轮有效台账。缺 Sheet 也保留历史。新版材料中的空工作表不会下线既有记录；旧版空表覆盖行为仅适用于对应历史规则。
 
 HTTP 新增或修改会校验写入后的整行，失败返回 HTTP 422，`detail.code=ASSET_RECORD_VALIDATION_FAILED`。细项码包括 `WORKBOOK_REQUIRED_INFO_MISSING`、`BUSINESS_DOMAIN_INVALID`、`BUSINESS_DOMAIN_MISMATCH`、`REQUIRED_FIELD_MISSING`、`CONDITIONAL_REQUIRED_FIELD_MISSING`、`ANY_OF_FIELD_MISSING`。工作簿双源冲突为 `DUPLICATE_K8S_SOURCE`。失效操作仍可处理历史记录，外部直连写入方应读取字段目录并按同一业务规则提交。
 

@@ -12,9 +12,12 @@ from datetime import datetime
 from io import BytesIO
 from contextvars import ContextVar
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
 
 from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, IGNORE_FILE_SUFFIXES, ZIP_FILENAME_ENCODING, setting, settings_scope
+from services.material_workbooks import account_filename, account_header, password_header
+from services.asset_common import scrub
 
 logger = logging.getLogger(__name__)
 ZIP_METADATA_FILE = ".review_zip_metadata.json"
@@ -22,7 +25,10 @@ OS_ACCOUNT_WORKBOOK = "11.1 主机账号清单.xlsx"
 material_workspace = ContextVar("material_workspace", default=None)
 
 
-def sanitize_os_account_workbook_bytes(content: bytes) -> bytes:
+ACCOUNT_HEADERS = {"序号", "ip", "用户名", "路径目录", "环境变量", "用途", "备注"}
+
+
+def sanitize_os_account_workbook_bytes(content: bytes, *, current=False) -> bytes:
     with zipfile.ZipFile(BytesIO(content)) as package:
         entries = package.infolist()
         if len(entries) > 5000 or any(entry.file_size > 30 * 1024 * 1024 for entry in entries) or sum(entry.file_size for entry in entries) > 100 * 1024 * 1024:
@@ -31,10 +37,33 @@ def sanitize_os_account_workbook_bytes(content: bytes) -> bytes:
     try:
         if len(workbook.worksheets) > 40 or sum(sheet.max_row * sheet.max_column for sheet in workbook) > 500000:
             raise ValueError("OS account workbook exceeds cell limits")
+        if current:
+            sheet = workbook["后台账号"]
+            headers = [(cell.column, account_header(cell.value), cell.value) for cell in sheet[1] if cell.value is not None]
+            allowed = [(column, name, label) for column, name, label in headers if name in ACCOUNT_HEADERS]
+            if len(allowed) != len(ACCOUNT_HEADERS) or {name for _, name, _ in allowed} != ACCOUNT_HEADERS:
+                raise ValueError("Invalid OS account workbook headers")
+            safe = Workbook(write_only=True)
+            target = safe.create_sheet("后台账号")
+            target.append([label for _, _, label in allowed])
+            for row in sheet.iter_rows(min_row=2):
+                values = []
+                for column, _, _ in allowed:
+                    original = row[column - 1]
+                    value = None if original.data_type == "f" else scrub(original.value)
+                    if isinstance(value, str):
+                        cell = WriteOnlyCell(target, value=value)
+                        cell.data_type = "s"
+                        value = cell
+                    values.append(value)
+                target.append(values)
+            sanitized = BytesIO()
+            safe.save(sanitized)
+            return sanitized.getvalue()
         for sheet in workbook.worksheets:
             password_columns = [
                 index for index, cell in enumerate(sheet[1], 1)
-                if str(cell.value or "").strip() in {"密码", "口令", "登录密码"}
+                if password_header(cell.value)
             ]
             for column in reversed(password_columns):
                 sheet.delete_cols(column)
@@ -42,6 +71,8 @@ def sanitize_os_account_workbook_bytes(content: bytes) -> bytes:
                 for cell in row:
                     if cell.data_type == "f":
                         cell.value = None
+                    elif cell.row > 1 and isinstance(cell.value, str):
+                        cell.value = scrub(cell.value)
                     if cell.comment is not None:
                         cell.comment = None
         sanitized = BytesIO()
@@ -55,12 +86,12 @@ def sanitize_os_account_workbooks(extract_dir: str) -> None:
     """Remove OS account password columns before material indexing or AI review."""
     for root, _dirs, files in os.walk(extract_dir):
         for filename in files:
-            if filename.casefold() != OS_ACCOUNT_WORKBOOK.casefold():
+            if not account_filename(filename):
                 continue
             path = os.path.join(root, filename)
             try:
                 with open(path, "rb") as source:
-                    sanitized = sanitize_os_account_workbook_bytes(source.read())
+                    sanitized = sanitize_os_account_workbook_bytes(source.read(), current="系统后台账号" in filename)
                 with open(path, "wb") as target:
                     target.write(sanitized)
             except Exception:

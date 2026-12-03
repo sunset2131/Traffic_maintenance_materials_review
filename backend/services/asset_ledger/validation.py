@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from ipaddress import ip_address
 
-from .registry import HEADER_VARIANTS, TABLES, normalize_header
+from .registry import CURRENT_HEADERS, HEADER_VARIANTS, TABLES, normalize_header
 
 REQUIRED = {
     "system_profile": ("system_name", "business_domain"),
@@ -15,6 +16,7 @@ REQUIRED = {
     "k8s_service": ("cluster_name", "namespace_name", "service_name"),
     "network_mapping": ("ip_network",),
     "certificate": ("domain_name", "certificate_type", "deployed_component", "server_name"),
+    "os_host_account": ("host_ip", "username"),
 }
 ANY_OF = {
     "asset_overview": ("host_name", "sequence_no"),
@@ -59,7 +61,24 @@ def is_example_row(values):
 
 def is_effective_value(value):
     source = _text(value)
-    return bool(source and not PLACEHOLDER.fullmatch(source) and not is_example_row((source,)))
+    return bool(source and not PLACEHOLDER.fullmatch(source) and not is_explicitly_not_applicable(source)
+                and not is_example_row((source,)))
+
+
+def is_explicitly_not_applicable(value):
+    return _text(value).casefold() in {"不适用", "不涉及", "无此项", "n/a", "na", "not applicable"}
+
+
+def business_identity(table_code, record):
+    values = tuple(str(record[field]).strip().lower() if record.get(field) is not None else ""
+                   for field in TABLES[table_code]["keys"])
+    return values if all(values) else None
+
+
+def duplicate_business_key_finding(table_code, sheet, row_number, first_row):
+    return {**_finding("DUPLICATE_BUSINESS_KEY", table_code, sheet, row_number,
+                       TABLES[table_code]["keys"], message=f"与第 {first_row} 行的业务标识重复。"),
+            "rule_type": "unique", "first_row_number": first_row}
 
 
 def parse_business_domain(value):
@@ -77,14 +96,21 @@ def _normalized_header(value):
     return normalize_header(value).replace("(选填)", "")
 
 
-def header_fields(table_code, headers, *, strict=True):
+def header_fields(table_code, headers, *, strict=True, current=False):
     fields = TABLES[table_code]["fields"]
     actual = [_normalized_header(value) for value in headers]
     while actual and not actual[-1]:
         actual.pop()
     if table_code == "k8s_service" and actual and actual[0] in {"分类", "环境状态"}:
         actual[0] = ""
+    if current:
+        expected = {_normalized_header(label): code for label, code in CURRENT_HEADERS[table_code]}
+        if len(set(actual)) != len(actual) or set(actual) != expected.keys():
+            return None
+        return tuple((header, expected[header]) for header in actual)
     variants = HEADER_VARIANTS.get(table_code, (fields,))
+    if table_code == "os_host_account":
+        variants = (*variants, fields)
     for variant in variants:
         if tuple(actual) == tuple(_normalized_header(label) for label, _ in variant):
             return variant
@@ -99,14 +125,14 @@ def map_row(fields, values):
             for index, (_, column) in enumerate(fields) if column}
 
 
-def is_ignorable_row(table_code, values, record):
+def is_ignorable_row(table_code, values, record, *, current=False):
     if is_example_row(values) or all(value is None or (isinstance(value, str) and not value.strip()) for value in values):
         return True
     if table_code in UNCHANGED_TABLES or any(isinstance(value, dict) for value in values):
         return False
     if not any(map(is_effective_value, values)):
         return True
-    if table_code in SEQUENCE_TABLES and is_effective_value(record.get("sequence_no")):
+    if table_code in SEQUENCE_TABLES and (not current or table_code == "certificate") and is_effective_value(record.get("sequence_no")):
         return not any(is_effective_value(value) for key, value in record.items() if key != "sequence_no")
     if table_code == "k8s_service":
         category, purpose = (_text(record.get(key)) for key in ("category", "purpose"))
@@ -145,12 +171,21 @@ def _finding(code, table_code, sheet, row_number, fields=(), triggers=(), messag
             "message": f"{location} {message}".strip()}
 
 
-def validate_record(table_code, record, *, sheet=None, row_number=None, allowed_domains=None):
+def validate_record(table_code, record, *, sheet=None, row_number=None, allowed_domains=None, current=False):
     violations, advisories = [], []
-    missing = tuple(key for key in REQUIRED.get(table_code, ()) if not is_effective_value(record.get(key)))
+    mandatory = () if table_code == "os_host_account" and not current else REQUIRED.get(table_code, ())
+    missing = tuple(key for key in mandatory if not is_effective_value(record.get(key)))
     if missing:
         code = "WORKBOOK_REQUIRED_INFO_MISSING" if table_code == "system_profile" else "REQUIRED_FIELD_MISSING"
         violations.append(_finding(code, table_code, sheet, row_number, missing))
+    if current and table_code == "os_host_account" and "host_ip" not in missing:
+        try:
+            address = ip_address(_text(record["host_ip"]))
+            if address.is_unspecified or address.is_multicast or address.is_loopback:
+                raise ValueError
+        except ValueError:
+            violations.append(_finding("HOST_IP_INVALID", table_code, sheet, row_number, ("host_ip",),
+                                       message="请提供该账号实际关联的主机 IP。"))
     if table_code == "system_profile" and "business_domain" not in missing:
         domain = parse_business_domain(record.get("business_domain"))
         if domain is None or (allowed_domains is not None and domain not in allowed_domains):
@@ -176,7 +211,8 @@ def summarize(violations):
 
 
 def find_sheet(sheets, code):
-    aliases = K8S_SHEETS if code == "k8s_service" else (TABLES[code]["sheet"],)
+    aliases = (K8S_SHEETS if code == "k8s_service" else ("主机账号清单", "后台账号") if code == "os_host_account"
+               else (TABLES[code]["sheet"],))
     keys = {normalize_header(name) for name in aliases}
     return next((sheet for sheet in sheets if normalize_header(sheet.get("name")) in keys), None)
 
@@ -191,24 +227,32 @@ def table_section(sheet, table_code):
     return headers, rows
 
 
-def inspect_table(sheet, table_code, *, allowed_domains=None, strict=False):
+def inspect_table(sheet, table_code, *, allowed_domains=None, strict=False, current=False):
     headers, rows = table_section(sheet, table_code)
-    fields = header_fields(table_code, headers, strict=strict)
+    fields = header_fields(table_code, headers, strict=strict, current=current)
     label = sheet.get("name") or TABLES[table_code]["sheet"]
     if fields is None:
         return {"schema_mismatch": True, "rows": [], "violations": [], "advisories": []}
     mapped, violations, advisories = [], [], []
+    account_rows = {}
     for row in rows:
         values = row.get("values") or []
         record = map_row(fields, values)
-        if is_ignorable_row(table_code, values, record):
+        if is_ignorable_row(table_code, values, record, current=current):
             continue
         mapped.append((row, record))
         if any(record) or table_code == "system_profile":
             problems, suggestions = validate_record(table_code, record, sheet=label, row_number=row.get("row_number"),
-                                                     allowed_domains=allowed_domains)
+                                                     allowed_domains=allowed_domains, current=current)
             violations.extend(problems)
             advisories.extend(suggestions)
+            if current and table_code == "os_host_account" and not problems:
+                identity = business_identity(table_code, record)
+                row_number = row.get("row_number")
+                if identity in account_rows:
+                    violations.append(duplicate_business_key_finding(table_code, label, row_number, account_rows[identity]))
+                elif identity is not None:
+                    account_rows[identity] = row_number
     if table_code == "system_profile" and not mapped:
         violations, _ = validate_record(table_code, {}, sheet=label, row_number=2, allowed_domains=allowed_domains)
     return {"schema_mismatch": False, "rows": mapped, "violations": violations, "advisories": advisories}

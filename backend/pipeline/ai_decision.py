@@ -36,6 +36,7 @@ def make_decision(
     *,
     program_findings: list[dict] | None = None,
     not_applicable: set[str] | None = None,
+    workbook_score: dict | None = None,
 ) -> dict:
     """
     调用 AI 进行评分决策：同义词识别、语义复核、生成评分依据。
@@ -119,6 +120,7 @@ def make_decision(
             evidence=evidence,
             missing_fields=computed_missing,
             program_findings=program_findings,
+            workbook_score=workbook_score,
         )
     except Exception as e:
         logger.warning("AI 评分决策失败，使用规则降级评分: %s error_type=%s", check_item.get("name"), type(e).__name__)
@@ -132,6 +134,7 @@ def make_decision(
             missing_fields=computed_missing,
             error=str(e),
             program_findings=program_findings,
+            workbook_score=workbook_score,
         )
         if decision.get("pass") is True:
             decision["review_status"] = "warning"
@@ -352,6 +355,7 @@ def _build_decision(
     evidence: str,
     missing_fields: list[str],
     program_findings=None,
+    workbook_score=None,
 ) -> dict:
     semantic_findings = _verified_semantic_findings(
         ai_result.get("semantic_findings", []),
@@ -376,6 +380,7 @@ def _build_decision(
         deductions=ai_result.get("deductions", []),
         reason=ai_result.get("reason"),
         suggestions=ai_result.get("suggestions", []),
+        workbook_score=workbook_score,
     )
 
 
@@ -389,6 +394,7 @@ def _fallback_decision(
     missing_fields: list[str],
     error: str,
     program_findings=None,
+    workbook_score=None,
 ) -> dict:
     ratio = (completeness / SCORE_LIMITS["completeness"]) if SCORE_LIMITS["completeness"] else 0
     score_detail = {
@@ -416,6 +422,7 @@ def _fallback_decision(
         deductions=deductions,
         reason=f"AI 评分决策失败，已按规则降级评分。错误信息: {error}",
         suggestions=[f"补充或完善字段: {f}" for f in missing_fields],
+        workbook_score=workbook_score,
     )
 
 
@@ -430,6 +437,7 @@ def _finalize_decision(
     deductions: list,
     reason: str | None,
     suggestions: list,
+    workbook_score=None,
 ) -> dict:
     score_detail = {
         "completeness": _clamp_score(score_detail.get("completeness", 0), SCORE_LIMITS["completeness"]),
@@ -437,7 +445,6 @@ def _finalize_decision(
         "evidence_quality": _clamp_score(score_detail.get("evidence_quality", 0), SCORE_LIMITS["evidence_quality"]),
         "defect_risk": _clamp_score(score_detail.get("defect_risk", 0), SCORE_LIMITS["defect_risk"]),
     }
-    base_score = min(100, sum(score_detail.values()))
     critical_missing = _compute_missing(critical_fields, fields)
     optional_missing = [
         field for field in optional_fields
@@ -445,9 +452,25 @@ def _finalize_decision(
         and not _explicitly_not_applicable(fields.get(field, {}))
     ]
     blocking_semantic_findings = [finding for finding in semantic_findings if finding.get("blocking") is True]
-    optional_deduction = min(len(optional_missing) * OPTIONAL_MISSING_DEDUCTION, OPTIONAL_MISSING_DEDUCTION_CAP)
-    score_detail["compliance"] = max(0, score_detail["compliance"] - optional_deduction)
-    score = min(100, sum(score_detail.values()))
+    workbook_failed = 0
+    if workbook_score is not None:
+        workbook_failed = workbook_score["required_failed"]
+        total = len(critical_fields) + workbook_score["required_total"]
+        failures = len(critical_missing) + workbook_failed
+        if total and failures:
+            score_detail["completeness"] = min(39, max(0, round(40 * (total - failures) / total)))
+            deductions = [entry for entry in deductions if entry.get("dimension") != "completeness"]
+            deductions.append({"dimension": "completeness", "points": 40 - score_detail["completeness"],
+                               "reason": f"{failures} 项适用必填要求未满足，扣 {40 - score_detail['completeness']} 分。"})
+        optional_missing = list(dict.fromkeys([*optional_missing, *workbook_score["ordinary_missing"]]))
+    optional_deduction = min(len(optional_missing) * OPTIONAL_MISSING_DEDUCTION, OPTIONAL_MISSING_DEDUCTION_CAP,
+                             score_detail["compliance"])
+    score_detail["compliance"] -= optional_deduction
+    before_cap = min(100, sum(score_detail.values()))
+    score = min(before_cap, PASS_THRESHOLD - 1) if workbook_failed else before_cap
+    if score < before_cap:
+        deductions = [*deductions, {"dimension": "workbook_required_cap", "points": before_cap - score,
+                                   "reason": f"表格必填要求未满足，单项封顶 {PASS_THRESHOLD - 1} 分，调整 {before_cap - score} 分。"}]
     if optional_deduction:
         deductions = [*deductions, {"dimension": "optional_missing_fields", "points": optional_deduction, "reason": f"普通项缺失 {len(optional_missing)} 项，每项扣 {OPTIONAL_MISSING_DEDUCTION} 分，最多扣 {OPTIONAL_MISSING_DEDUCTION_CAP} 分"}]
     source_missing_fields = [field for field, entry in fields.items() if entry.get("found") is True and not (entry.get("source") and entry.get("evidence"))]
@@ -466,7 +489,7 @@ def _finalize_decision(
         review_warnings.append("字段抽取与语义检查存在疑点：" + "、".join(conflict_fields))
     semantic_warnings = [finding for finding in semantic_findings if finding.get("blocking") is not True]
     has_warning = bool(optional_missing or semantic_warnings or review_warnings)
-    passed = score >= PASS_THRESHOLD and not critical_missing and not blocking_semantic_findings
+    passed = score >= PASS_THRESHOLD and not critical_missing and not blocking_semantic_findings and not workbook_failed
     if semantic_findings:
         reason = ""
         if semantic_warnings:
@@ -474,8 +497,12 @@ def _finalize_decision(
             reason = f"语义检查预警（不单独阻断）：{issues}。"
     if critical_missing:
         reason = f"关键项缺失：{'、'.join(critical_missing)}。{reason or ''}".strip()
-    if blocking_semantic_findings:
-        issues = "；".join(f"{item['field']}：{item['issue']}" for item in blocking_semantic_findings)
+    semantic_blockers = [item for item in blocking_semantic_findings if workbook_score is None or item.get("verified_by") != "program"]
+    if workbook_failed:
+        summary = workbook_score.get("summary") or f"{workbook_failed} 项表格必填要求未满足"
+        reason = f"表格必填要求未满足：{summary}。{reason or ''}"
+    if semantic_blockers:
+        issues = "；".join(f"{item['field']}：{item['issue']}" for item in semantic_blockers)
         reason = f"存在明确影响交维的关键语义问题：{issues}。{reason or ''}".strip()
     if has_warning:
         if optional_missing:
@@ -492,9 +519,10 @@ def _finalize_decision(
         "pass_threshold": PASS_THRESHOLD,
         "pass": passed,
         "review_status": "failed" if critical_missing or not passed else "warning" if has_warning else "passed",
-        "score_level": "warning" if has_warning else _score_level(score),
+        "score_level": ("fail" if workbook_score is not None and not passed else "warning" if has_warning else _score_level(score)),
         "score_detail": score_detail,
         "deductions": _normalize_deductions(deductions),
+        **({"score_before_required_cap": before_cap, "required_cap_adjustment": before_cap - score} if workbook_score is not None else {}),
         "reason": reason or _default_reason(score, missing_fields),
         "missing_fields": missing_fields,
         "critical_missing_fields": critical_missing,

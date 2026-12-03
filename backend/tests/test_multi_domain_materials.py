@@ -89,7 +89,9 @@ class MultiDomainMaterialsTest(unittest.TestCase):
         first, _, system_id = self.persist("B")
         second, _, _ = self.persist("S", system_id, passed=True)
         with self.Session() as db:
-            self.assertEqual(list_systems(db)["items"][0]["overall_status"], "failed")
+            resource = list_systems(db)["items"][0]
+            self.assertEqual(resource["overall_status"], "failed")
+            self.assertEqual(resource["domain_statuses"], {"B": "failed", "S": "passed"})
             summary = get_system_review_summary(db, system_id)
             self.assertEqual((summary["total"], summary["passed"], summary["failed"], summary["average_score"]), (2, 1, 1, 75))
             timeline = list_milestones(db, system_id=system_id, review_domain="all")
@@ -100,6 +102,7 @@ class MultiDomainMaterialsTest(unittest.TestCase):
             forced = force_pass_system(db, system_id, "B")
             self.assertEqual((forced["run"]["domain_run_no"], forced["run"]["run_no"]), (2, 3))
             self.assertEqual(forced["system"]["overall_status"], "passed")
+            self.assertEqual(list_systems(db)["items"][0]["domain_statuses"], {"B": "passed", "S": "passed"})
 
     def test_updates_require_domain_latest_baseline_and_recheck_infers_domain(self):
         first, _, system_id = self.persist("B")

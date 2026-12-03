@@ -483,6 +483,8 @@
               </div>
             </div>
           </section>
+          <!-- 审核与任务分组专属「报告材料覆盖联动映射」维护卡片 -->
+          <CoverageMapCard v-if="groupKey === 'review'" />
         </template>
       </div>
     </div>
@@ -643,6 +645,7 @@ import {
 } from 'lucide-vue-next'
 import SettingsField from './SettingsField.vue'
 import SettingsSelect from './SettingsSelect.vue'
+import CoverageMapCard from './CoverageMapCard.vue'
 import { SETTINGS_GROUPS, SETTINGS_HISTORY_LIMIT, settingsPending, settingsSection, settingsSourceLabel, useSettings } from '../../composables/useSettings'
 
 const props = defineProps({ groupKey: { type: String, required: true } })

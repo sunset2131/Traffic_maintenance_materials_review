@@ -9,6 +9,9 @@
         :icon="Layers"
         tone="primary"
         hint="按登记的系统身份归集"
+        clickable
+        action-hint="全部台账"
+        @click="$emit('drill-systems', {})"
       />
       <StatCard
         title="已通过"
@@ -20,6 +23,9 @@
         :badge="stats.passRateText"
         badge-tone="ok"
         :hint="`通过率 ${stats.passRateText}`"
+        clickable
+        action-hint="筛选通过"
+        @click="$emit('drill-systems', { status: 'passed' })"
       />
       <StatCard
         title="待整改"
@@ -31,6 +37,9 @@
         :badge="stats.failed ? '需复审' : '全部通过'"
         :badge-tone="stats.failed ? 'bad' : 'ok'"
         hint="可发起定向复审或人工确认"
+        clickable
+        action-hint="筛选待整改"
+        @click="$emit('drill-systems', { status: 'failed' })"
       />
       <StatCard
         title="平均分"
@@ -39,6 +48,9 @@
         :icon="Gauge"
         tone="violet"
         hint="满分 100"
+        clickable
+        action-hint="低分优先"
+        @click="$emit('drill-systems', { sortBy: 'score', sortDir: 'asc' })"
       />
     </div>
 
@@ -68,15 +80,23 @@
           <div v-else-if="!latestSystem" class="py-6">
             <EmptyState :icon="ClipboardCheck" title="暂无审核结论" hint="上传材料完成审核后在此展示最新综合结论。" />
           </div>
-          <div v-else class="flex flex-col gap-4">
+          <div v-else class="flex flex-col gap-3">
             <div class="flex items-center gap-4 rounded-xl border border-slate-100 bg-white/70 p-3 shadow-2xs">
               <IconChip :icon="overallStatus(latestSystem) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(latestSystem) === 'passed' ? 'ok' : 'bad'" size="lg" />
-              <div class="min-w-0">
+              <div class="min-w-0 flex-1">
                 <p class="text-base font-bold" :class="overallStatus(latestSystem) === 'passed' ? 'text-emerald-600' : 'text-rose-500'">
                   {{ overallStatus(latestSystem) === 'passed' ? '整体审核已通过' : '整体审核未通过' }}
                 </p>
-                <p class="text-xs text-slate-500 mt-0.5">{{ domainLabel(latestSystem) }} · 均分 {{ formatScore(overallScore(latestSystem)) }} 分 · 累计 {{ latestSystem.run_count || 1 }} 轮</p>
+                <p class="mt-0.5 text-xs text-slate-500">{{ domainLabel(latestSystem) }} · 均分 {{ formatScore(overallScore(latestSystem)) }} 分 · 累计 {{ latestSystem.run_count || 1 }} 轮</p>
               </div>
+              <button
+                type="button"
+                class="btn h-8 shrink-0 px-2.5 text-xs"
+                @click="$emit('quick-view', latestSystem, recentSystems)"
+              >
+                <Eye class="h-3.5 w-3.5 text-slate-500" />
+                <span>快览</span>
+              </button>
             </div>
             <button
               type="button"
@@ -99,8 +119,8 @@
           <EmptyState :icon="Layers" title="还没有系统" hint="投递第一份交维材料 ZIP，即可建立台账。" />
         </div>
         <ul v-else class="divide-hair">
-          <li v-for="system in recentSystems" :key="system.id">
-            <button type="button" class="row row-hover w-full text-left" @click="$emit('open-system', system)">
+          <li v-for="system in recentSystems" :key="system.id" class="group/row flex items-center gap-1 pr-3 transition-colors hover:bg-slate-50/80">
+            <button type="button" class="row min-w-0 flex-1 text-left" @click="$emit('open-system', system)">
               <IconChip :icon="overallStatus(system) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(system) === 'passed' ? 'ok' : 'bad'" size="sm" />
               <span class="min-w-0 flex-1">
                 <span class="flex items-center gap-2">
@@ -118,6 +138,15 @@
                 </span>
               </span>
             </button>
+            <button
+              type="button"
+              class="btn h-7 shrink-0 px-2 text-[0.72rem] text-slate-600 opacity-85 hover:text-blue-700 group-hover/row:opacity-100"
+              title="右侧快览该系统检查摘要"
+              @click.stop="$emit('quick-view', system, recentSystems)"
+            >
+              <Eye class="h-3.5 w-3.5" />
+              <span>快览</span>
+            </button>
           </li>
         </ul>
       </AppCard>
@@ -127,7 +156,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { ArrowRight, CircleCheck, ClipboardCheck, Gauge, Layers, TriangleAlert } from 'lucide-vue-next'
+import { ArrowRight, CircleCheck, ClipboardCheck, Eye, Gauge, Layers, TriangleAlert } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import StatCard from '../ui/StatCard.vue'
 import IconChip from '../ui/IconChip.vue'
@@ -146,7 +175,7 @@ const props = defineProps({
   systemsLoading: { type: Boolean, default: false },
 })
 
-defineEmits(['go', 'open-system', 'view-task-report', 'refresh-tasks'])
+defineEmits(['go', 'open-system', 'view-task-report', 'refresh-tasks', 'drill-systems', 'quick-view'])
 
 const latestSystem = computed(() => props.systems[0] || null)
 // 列表完整交给卡片内部滚动，不再截断。

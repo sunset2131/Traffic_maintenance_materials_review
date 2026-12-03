@@ -6,18 +6,20 @@
           <h2 class="label text-slate-800">整改清单</h2>
           <p class="mt-0.5 text-xs text-slate-500">按优先级汇总本轮未通过的检查项及整改建议</p>
         </div>
-        <span class="badge border border-slate-200/60 bg-slate-100/90 text-slate-600">{{ filteredItems.length }} / {{ items.length }} 项</span>
+        <span class="badge border border-slate-200/60 bg-slate-100/90 text-slate-600">
+          {{ filteredItems.length }} / {{ items.length }} 项
+        </span>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2.5">
+      <div class="flex flex-wrap items-center gap-2">
         <!-- 优先级筛选 -->
         <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
           <button
             v-for="opt in priorityOptions"
             :key="opt.value"
             type="button"
-            class="h-7.5 px-3 text-xs font-medium transition-colors rounded-[8px]"
-            :class="priorityFilter === opt.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
+            class="h-7.5 rounded-[8px] px-3 text-xs font-medium transition-colors"
+            :class="priorityFilter === opt.value ? 'bg-blue-600 font-semibold text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
             @click="priorityFilter = opt.value"
           >
             {{ opt.label }}
@@ -28,12 +30,23 @@
         <button
           v-if="items.length"
           type="button"
-          class="btn h-8 px-3 text-xs text-slate-700"
+          class="btn h-9 px-3 text-xs text-slate-700"
           :disabled="copied"
           @click="copyRectificationList"
         >
           <component :is="copied ? Check : Copy" :size="13" :class="copied ? 'text-emerald-600' : 'text-slate-500'" />
-          {{ copied ? '已复制清单' : '一键复制整改意见' }}
+          <span>{{ copied ? '已复制清单' : '一键复制整改意见' }}</span>
+        </button>
+
+        <!-- 发起本轮复审 -->
+        <button
+          v-if="canRecheck && items.length"
+          type="button"
+          class="btn btn-primary h-9 px-3 text-xs"
+          @click="$emit('recheck')"
+        >
+          <RefreshCw :size="13" />
+          <span>发起本轮复审</span>
         </button>
       </div>
     </div>
@@ -61,15 +74,39 @@
             </div>
             <p class="mt-2 text-sm leading-6 text-slate-600">{{ item.reason || '暂无审核说明。' }}</p>
           </div>
-          <div class="shrink-0 rounded-[var(--radius-ctl)] border border-slate-200/60 bg-slate-50/70 px-4 py-2 text-center">
-            <p class="text-[0.62rem] text-slate-400">评分</p>
-            <p class="num text-xl font-bold text-slate-900">{{ formatScore(item.score) }}</p>
+
+          <div class="flex shrink-0 items-center gap-2.5">
+            <div class="flex items-center gap-1.5">
+              <button
+                v-if="hasMatchedFields(item.item_name)"
+                type="button"
+                class="btn btn-soft h-8 px-2.5 text-xs"
+                @click="$emit('open-fields', matchedCheck(item.item_name))"
+              >
+                <ListTree :size="14" />
+                <span>证据</span>
+              </button>
+              <button
+                v-if="matchedCheck(item.item_name)?.review_item_id"
+                type="button"
+                class="btn btn-soft h-8 px-2.5 text-xs"
+                @click="$emit('open-item', matchedCheck(item.item_name))"
+              >
+                <FileSearch :size="14" />
+                <span>源文件</span>
+              </button>
+            </div>
+
+            <div class="rounded-[var(--radius-ctl)] border border-slate-200/60 bg-slate-50/70 px-4 py-2 text-center">
+              <p class="text-[0.62rem] text-slate-400">评分</p>
+              <p class="num text-xl font-bold text-slate-900">{{ formatScore(item.score) }}</p>
+            </div>
           </div>
         </div>
 
         <div class="mt-4 grid gap-4 lg:grid-cols-3">
           <!-- 缺失字段与语义审查 -->
-          <div class="rounded-xl border border-slate-100 bg-slate-50/50 p-3.5 space-y-3">
+          <div class="space-y-3 rounded-xl border border-slate-100 bg-slate-50/50 p-3.5">
             <div>
               <h4 class="text-xs font-semibold text-slate-500">缺失字段</h4>
               <div v-if="item.critical_missing_fields?.length || item.optional_missing_fields?.length || item.missing_fields?.length" class="mt-2 space-y-1.5">
@@ -95,7 +132,7 @@
                 <li
                   v-for="(f, fi) in getSemanticFindings(item)"
                   :key="fi"
-                  class="rounded bg-white p-2 border text-[0.72rem] leading-normal"
+                  class="rounded border bg-white p-2 text-[0.72rem] leading-normal"
                   :class="f.is_critical ? 'border-rose-200 text-rose-800' : 'border-slate-200 text-slate-700'"
                 >
                   <div class="flex items-center gap-1 font-semibold">
@@ -139,16 +176,22 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { Check, Copy } from 'lucide-vue-next'
+import { Check, Copy, FileSearch, ListTree, RefreshCw } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import { dedupeTextList, ensureArray, formatScore } from '../../lib/format'
 
 const props = defineProps({
   report: { type: Object, default: null },
+  runId: { type: [Number, String], default: null },
+  canRecheck: { type: Boolean, default: false },
 })
 
+defineEmits(['open-item', 'open-fields', 'recheck'])
+
 const priorityFilter = ref('all')
+const copied = ref(false)
+
 const priorityOptions = [
   { label: '全部', value: 'all' },
   { label: '高优先级', value: 'high' },
@@ -156,14 +199,30 @@ const priorityOptions = [
   { label: '低优先级', value: 'low' },
 ]
 
-const copied = ref(false)
-
 const items = computed(() => {
   const report = props.report
   if (!report) return []
   if (Array.isArray(report.rectification_items)) return report.rectification_items
   return buildItems(report.check_results || [])
 })
+
+const checkByName = computed(() => {
+  const map = new Map()
+  for (const check of props.report?.check_results || []) {
+    if (check?.item_name) map.set(check.item_name, check)
+  }
+  return map
+})
+
+function matchedCheck(name) {
+  return checkByName.value.get(name) || null
+}
+
+function hasMatchedFields(name) {
+  const check = matchedCheck(name)
+  const fields = check?.fields
+  return Boolean(fields && typeof fields === 'object' && !Array.isArray(fields) && Object.keys(fields).length)
+}
 
 const filteredItems = computed(() => {
   if (priorityFilter.value === 'all') return items.value
@@ -231,7 +290,18 @@ async function copyRectificationList() {
   })
   const text = `【交维审核整改清单 - 共 ${items.value.length} 项】\n\n` + lines.join('\n\n')
   try {
-    await navigator.clipboard.writeText(text)
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const textarea = document.createElement('textarea')
+      textarea.value = text
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      textarea.remove()
+    }
     copied.value = true
     setTimeout(() => { copied.value = false }, 2500)
   } catch (err) {

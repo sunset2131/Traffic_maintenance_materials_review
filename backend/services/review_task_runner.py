@@ -41,6 +41,8 @@ from services.material_domain_action import validate_action
 from services.review_domain_lock import lock_domain
 from services.review_scope import validate_full_report
 from services.review_domain_replacement import cleanup_source_files, remove_source_domain
+from services.material_workbooks import TEMPLATE_VERSION
+from pipeline.workbook_review import MANDATORY_TABLES
 
 
 logger = logging.getLogger(__name__)
@@ -194,12 +196,16 @@ def _calculate(
         raise ReviewTaskRunError("REVIEW_SOURCE_FILE_MISSING", "审核材料文件为空。")
 
     try:
+        parsed = {} if pipeline_runner is run_pipeline else None
         if task.task_type != "recheck":
             review_domain = task.requested_review_domain or task.requested_domain
-            report = pipeline_runner(zip_bytes, requested_domain=review_domain) if review_domain else pipeline_runner(zip_bytes)
+            kwargs = {"requested_domain": review_domain} if review_domain else {}
+            if parsed is not None:
+                kwargs["parsed_workbooks"] = parsed
+            report = pipeline_runner(zip_bytes, **kwargs)
             validate_full_report(report, review_domain)
             category = report.get("review_domain") or review_domain or report.get("domain")
-            return {"report": report, "extractions": _extract_workbooks(zip_bytes, category, strict=task.material_domain_action == "switch_domain")}
+            return {"report": report, "extractions": parsed if parsed is not None else _extract_workbooks(zip_bytes, category, strict=task.material_domain_action == "switch_domain")}
 
         with session_factory() as db:
             basis = get_recheck_basis(
@@ -211,6 +217,8 @@ def _calculate(
         if not basis["needs_recheck"]:
             raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已无需复审，请重新确认。")
         pipeline_kwargs = {"target_item_names": basis["failed_item_names"]}
+        if parsed is not None:
+            pipeline_kwargs["parsed_workbooks"] = parsed
         requested_review = task.requested_review_domain or basis["previous_report"].get("review_domain") or task.requested_domain or basis["previous_report"].get("domain")
         if requested_review:
             pipeline_kwargs["requested_domain"] = requested_review
@@ -221,6 +229,7 @@ def _calculate(
             previous_report=basis["previous_report"],
             raw_report=raw_report,
             target_item_names=basis["failed_item_names"],
+            previous_run_no=basis.get("base_run_no"),
         )
         merged_report.update(category_fields(requested_review))
         raw_report.update(category_fields(requested_review))
@@ -228,7 +237,7 @@ def _calculate(
             "raw_report": raw_report,
             "merged_report": merged_report,
             "target_item_names": basis["failed_item_names"],
-            "extractions": _extract_workbooks(zip_bytes, requested_review or raw_report.get("review_domain") or raw_report.get("domain")),
+            "extractions": parsed if parsed is not None else _extract_workbooks(zip_bytes, requested_review or raw_report.get("review_domain") or raw_report.get("domain")),
         }
     except ReviewTaskRunError:
         raise
@@ -339,11 +348,22 @@ def _persist_result(
             run.source_base_run_id = task.source_base_run_id
             cleanup_paths = set()
             if task_input.material_domain_action == "switch_domain":
+                current_template = prepared.report.get("template_version") == TEMPLATE_VERSION
+                if current_template:
+                    checks = [item for item in prepared.report.get("check_results", ()) if item.get("workbook_validation")]
+                    if len(checks) != 2 or any(item["workbook_validation"]["status"] != "passed" for item in checks):
+                        raise ReviewTaskRunError("TARGET_ASSET_VALIDATION_FAILED", "目标域必需清单未通过校验，原域已保留。")
                 if db.get_bind().dialect.name == "postgresql":
                     from services.asset_ledger.sync import ERROR_STATES, enqueue_sync, sync_run
                     db.flush()
                     validated = sync_run(db, run.id, domain_locked=True)
                     expected = {"os_device", "os_host_account"} if validated["review_domain"] == "S-OS" else {"system_profile"}
+                    if current_template:
+                        expected = (MANDATORY_TABLES["devices"] | MANDATORY_TABLES["accounts"] if validated["review_domain"] == "S-OS"
+                                    else MANDATORY_TABLES["assets"] | MANDATORY_TABLES["interfaces"])
+                        states = {item["table_code"]: item["status"] for item in validated["tables"]}
+                        if not expected <= states.keys() or not any(states.get(code) == "ready" for code in ("physical_host", "cloud_host")):
+                            raise ReviewTaskRunError("TARGET_ASSET_VALIDATION_FAILED", "目标域台账未完成，原域已保留。")
                     invalid = next((item for item in validated["tables"] if item["status"] in ERROR_STATES
                                     or (item["table_code"] in expected and item["status"] != "ready")), None)
                     if invalid:
@@ -496,14 +516,18 @@ def _prepare_result(session_factory, task_input, result):
         )
         inherit_from = task_input.base_run_id if task_input.task_type == "recheck" else None
         try:
-            extractions = prepare_run_extractions(db, run, result.get("extractions"), inherit_from)
+            extractions = prepare_run_extractions(db, run, result.get("extractions"), inherit_from,
+                                                  template_version=prepared.report.get("template_version"))
         except Exception as exc:
             logger.error("标准清单准备失败: task_id=%s error_type=%s", task_input.id, type(exc).__name__)
             if task_input.material_domain_action == "switch_domain":
                 raise ReviewTaskRunError("EXTRACTION_PERSIST_FAILED", "目标材料域的清单准备失败，原材料域已保留。") from exc
             kinds = TEMPLATES.get(rule_family(run.review_domain), {"interfaces": None, "assets": None})
+            if prepared.report.get("template_version") == TEMPLATE_VERSION:
+                kinds = result.get("extractions") or {}
             failed = {kind: {"status": "failed", "error_code": "EXTRACTION_PERSIST_FAILED", "error_message": "清单保存失败，审核结果已保留。"} for kind in kinds}
-            extractions = prepare_run_extractions(db, run, failed, inherit_from)
+            extractions = prepare_run_extractions(db, run, failed, inherit_from,
+                                                  template_version=prepared.report.get("template_version"))
     return prepared, raw_json, targets_json, baseline, extractions
 
 
@@ -541,5 +565,9 @@ def _stage_extractions(db, run, parsed, inherit_from_run_id=None, *, prepared=No
         if strict:
             raise ReviewTaskRunError("EXTRACTION_PERSIST_FAILED", "目标材料域清单保存失败，原材料域已保留。") from exc
         kinds = TEMPLATES.get(rule_family(run.review_domain or run.domain), {"interfaces": None, "assets": None})
+        current_template = json.loads(run.raw_report_json or "{}").get("template_version") == TEMPLATE_VERSION
+        if current_template:
+            kinds = parsed or {}
         failed = {kind: {"status": "failed", "error_code": "EXTRACTION_PERSIST_FAILED", "error_message": "清单保存失败，审核结果已保留。"} for kind in kinds}
-        stage_run_extractions(db, run, failed, inherit_from_run_id)
+        replacement = prepare_run_extractions(db, run, failed, inherit_from_run_id, template_version=TEMPLATE_VERSION) if current_template else None
+        stage_run_extractions(db, run, failed, inherit_from_run_id, prepared=replacement)

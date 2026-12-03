@@ -1,5 +1,9 @@
 <template>
-  <div>
+  <div
+    :data-check-item-name="item.item_name || ''"
+    class="transition-colors duration-300"
+    :class="highlighted ? 'bg-blue-50/75 ring-2 ring-inset ring-blue-400/70' : ''"
+  >
     <div class="row items-start">
       <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-sm font-bold" :class="scorePill">
         {{ scoreText }}
@@ -10,6 +14,7 @@
           <span class="text-sm font-semibold text-[color:var(--color-ink)]">{{ item.item_name || '未命名检查项' }}</span>
           <StatusBadge v-if="item.score_level" kind="level" :value="item.score_level" />
           <StatusBadge :value="conclusionStatus" />
+          <span v-if="item.inherited_from_run_no" class="text-xs text-[color:var(--color-muted)]">沿用第 {{ item.inherited_from_run_no }} 轮，未重新审核</span>
           <span
             v-if="reviewStatus === 'warning'"
             class="rounded-full bg-amber-50 px-2 py-0.5 text-[0.68rem] font-medium text-amber-700 border border-amber-200/60"
@@ -137,7 +142,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ChevronDown, FileSearch, ListTree } from 'lucide-vue-next'
 import StatusBadge from '../ui/StatusBadge.vue'
 import { dimensionText } from '../../lib/format'
@@ -145,11 +150,20 @@ import { dimensionText } from '../../lib/format'
 const props = defineProps({
   item: { type: Object, required: true },
   index: { type: Number, default: 0 },
+  expandCommand: { type: Object, default: null },
+  highlighted: { type: Boolean, default: false },
 })
 
 defineEmits(['open', 'open-fields'])
 
 const expanded = ref(false)
+watch(
+  () => props.expandCommand?.token,
+  (token) => {
+    if (!token) return
+    expanded.value = Boolean(props.expandCommand?.state)
+  },
+)
 const reasonEl = ref(null)
 const reasonVisible = ref(false)
 const reasonStyle = ref({})

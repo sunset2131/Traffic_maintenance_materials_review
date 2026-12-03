@@ -61,6 +61,7 @@ def get_recheck_basis(
     return {
         "system_id": system.id,
         "base_run_id": latest_run.id,
+        "base_run_no": latest_run.run_no,
         "legacy_bm": _legacy_bm(latest_run),
         "base_status": latest_run.status,
         "previous_report": previous_report,
@@ -105,6 +106,7 @@ def recheck_failed_items(
         previous_report=previous_report,
         raw_report=raw_report,
         target_item_names=failed_item_names,
+        previous_run_no=latest_run.run_no,
     )
 
     return save_recheck_review(
@@ -127,6 +129,7 @@ def merge_recheck_report(
     previous_report: dict,
     raw_report: dict,
     target_item_names: list[str],
+    previous_run_no: int | None = None,
 ) -> dict:
     previous_items = previous_report.get("check_results") or []
     raw_items = raw_report.get("check_results") or []
@@ -145,7 +148,11 @@ def merge_recheck_report(
                 raw_by_name.get(item_name) or _mark_missing_recheck_item(old_item)
             )
         else:
-            merged_items.append(copy.deepcopy(old_item))
+            carried = copy.deepcopy(old_item)
+            if raw_report.get("template_version"):
+                carried.setdefault("template_version", previous_report.get("template_version") or "legacy")
+                carried["inherited_from_run_no"] = carried.get("inherited_from_run_no") or previous_run_no
+            merged_items.append(carried)
 
     known_names = {str(item.get("item_name") or "") for item in merged_items}
     for item in raw_items:
@@ -167,6 +174,8 @@ def merge_recheck_report(
     merged_report["recheck_scope"] = "partial"
     merged_report["target_item_names"] = list(target_item_names)
     merged_report["raw_review_scope"] = raw_report.get("review_scope")
+    if raw_report.get("template_version"):
+        merged_report["template_version"] = raw_report["template_version"]
     if raw_report.get("missing_target_items"):
         merged_report["missing_target_items"] = raw_report.get("missing_target_items")
     return merged_report

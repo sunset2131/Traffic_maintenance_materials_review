@@ -40,7 +40,7 @@ WORKBOOK_TABLES = {
 
 def normalize_header(value: object) -> str:
     text = unicodedata.normalize("NFKC", str(value or "")).replace("\r", "").replace("\n", " ")
-    return re.sub(r"\s+", "", text).strip().casefold()
+    return re.sub(r"\s+", "", text).rstrip("*").casefold()
 
 TABLES["system_operations"]["fields"] = _fields("层级=operation_level;转维情况=handover_status;主管&部门-科室=department_owner;厂商名-负责人&电话&邮箱=vendor_contact;运维一、二线负责人=operations_owner;备注=remarks")
 TABLES["os_device"]["fields"] = _fields("资源池=resource_pool;所属POD=pod_name;所属应用模块=application_module;宕机影响其他应用模块=outage_impact_modules;业务部门=business_department;业务系统名称（需与运管备案业务系统名称一致）=business_system_name;设备类型（物理机/虚拟机）=device_type;操作系统类型及版本=os_type_version;OS维保厂商=os_maintenance_vendor;OS维保厂商(联系人/电话)=os_vendor_contact;OS维保结束时间=os_maintenance_end_at;是否接入集中化4A=centralized_4a_status;业务IP=business_ip;管理IP（如有）=management_ip;存储网IP=storage_ip;MDNC IP=mdnc_ip;网卡（块）=nic_count;HBA卡（块）=hba_count;登陆端口=login_port;是否属于DMZ域主机=dmz_host_status;外接存储类型（如有使用需填写）=external_storage_type;外接存储IP（如有使用需填写）=external_storage_ip;业务集群信息=business_cluster_info;业务系统考核等级=business_system_level;业务局方负责人/电话=owner_contact;业务局方负责人邮箱=owner_email;业务代维负责人/电话=outsourced_owner_contact;业务代维负责人邮箱=outsourced_owner_email;单点故障是否影响业务=single_point_failure_impact")
@@ -87,6 +87,32 @@ for table_code, updated_headers in UPDATED_TEMPLATE_HEADERS.items():
 
 NUMERIC_FIELDS = {"cpu_cores", "memory_gb", "internal_disk_gb", "nic_count", "hba_count", "capacity_gb", "memory_limit_g", "memory_request_g", "cpu_limit_m", "cpu_request_m", "replica_count", "remaining_days"}
 DATE_FIELDS = {"online_at", "os_maintenance_end_at", "handled_at_text", "issue_date", "expiry_date"}
+
+NEW_OS_TABLES = ("system_profile", "system_operations", "asset_overview", "physical_host", "cloud_host", "filesystem_plan", "user_plan", "database_source")
+HOST_ADDITIONS = _fields("资源池=resource_pool;所属POD=pod_name;管理IP=management_ip;是否属于DMZ域=dmz_host_status;是否接入数智化部4A=centralized_4a_status;外接存储类型=external_storage_type;外接存储IP=external_storage_ip;业务集群信息=business_cluster_info;宕机影响的其他应用模块=outage_impact_modules;单点故障是否影响业务=single_point_failure_impact")
+NEW_FIELDS = {
+    "physical_host": HOST_ADDITIONS + _fields("操作系统类型及版本=os_type_version;硬件维保厂商=hardware_vendor;硬件维保联系人及电话=hardware_vendor_contact;硬件维保结束日期=hardware_maintenance_end"),
+    "cloud_host": HOST_ADDITIONS,
+    "network_mapping": (("VIP", "vip"),),
+    "os_host_account": _fields("序号=sequence_no;路径目录=home_path;环境变量=environment_variables;备注=remarks"),
+}
+CURRENT_HEADERS = {code: item["fields"] for code, item in TABLES.items()}
+CURRENT_HEADERS.update(UPDATED_TEMPLATE_HEADERS)
+CURRENT_HEADERS.update({
+    "physical_host": tuple(("物理机型号" if code == "physical_machine" else label, code)
+                           for label, code in UPDATED_TEMPLATE_HEADERS["physical_host"]) + NEW_FIELDS["physical_host"],
+    "cloud_host": UPDATED_TEMPLATE_HEADERS["cloud_host"] + HOST_ADDITIONS,
+    "network_mapping": TABLES["network_mapping"]["fields"] + NEW_FIELDS["network_mapping"],
+    "os_host_account": _fields("序号=sequence_no;IP=host_ip;用户名=username;路径目录=home_path;环境变量=environment_variables;用途=purpose;备注=remarks"),
+    "database_source": tuple(pair for pair in TABLES["database_source"]["fields"] if pair[1] != "handled_at_text"),
+})
+for code, fields in NEW_FIELDS.items():
+    prior = TABLES[code]["fields"]
+    HEADER_VARIANTS.setdefault(code, (prior,))
+    TABLES[code]["fields"] = prior + fields
+for code in NEW_OS_TABLES:
+    if "S-OS" not in TABLES[code]["domains"]:
+        TABLES[code]["domains"] += ("S-OS",)
 
 
 def field_sql_type(code: str) -> str:

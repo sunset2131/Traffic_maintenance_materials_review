@@ -21,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import asset_ledger_router as api
 from db.models import ReviewRun, System, WorkbookExtraction
 from db.schema import migration_config, upgrade_schema
-from services.asset_ledger.registry import HEADER_VARIANTS, REGISTRY_VERSION, TABLES, UPDATED_TEMPLATE_HEADERS, allowed_tables, db_columns
+from services.asset_ledger.registry import CURRENT_HEADERS, HEADER_VARIANTS, NEW_OS_TABLES, REGISTRY_VERSION, TABLES, UPDATED_TEMPLATE_HEADERS, allowed_tables, db_columns
+from services.asset_ledger.validation import header_fields
+from services.material_workbooks import TEMPLATE_VERSION
 from services.asset_ledger.sync import _audit, _headers_match, _is_certificate_example, sync_run
 
 
@@ -30,7 +32,7 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("k8s_service", allowed_tables("B"))
         self.assertIn("k8s_service", allowed_tables("M"))
         self.assertNotIn("k8s_service", allowed_tables("S-OS"))
-        self.assertEqual(set(allowed_tables("S-OS")), {"os_device", "filesystem_plan", "user_plan", "network_mapping", "os_host_account"})
+        self.assertEqual(set(allowed_tables("S-OS")), set(NEW_OS_TABLES) | {"os_device", "network_mapping", "os_host_account"})
         self.assertFalse(any("password" in column or "密码" in label for item in TABLES.values() for label, column in item["fields"]))
         self.assertIn(("memory_gb_number", "NUMERIC"), db_columns("physical_host"))
 
@@ -67,8 +69,8 @@ class RegistryTests(unittest.TestCase):
                 self.assertNotIn("系统信息", {sheet["name"] for sheet in assets["sheets"]})
                 self.assertIn("数据库版本", assets["summary_input"])
                 comparison = {sheet["name"]: sheet["headers"] for sheet in assets["comparison"]}
-                for code, headers in UPDATED_TEMPLATE_HEADERS.items():
-                    self.assertTrue(_headers_match(comparison[TABLES[code]["sheet"]], headers), code)
+                for code in UPDATED_TEMPLATE_HEADERS:
+                    self.assertIsNotNone(header_fields(code, comparison[TABLES[code]["sheet"]], current=True), code)
 
     def test_certificate_sheet_registry_matches_both_templates(self):
         item = TABLES["certificate"]
@@ -221,6 +223,52 @@ class LedgerPostgreSQLTests(unittest.TestCase):
             result = sync_run(db, run_id)
             db.commit()
             return result
+
+    def make_current_os_run(self, number, hostnames, review_type="full"):
+        with self.Session() as db:
+            run = ReviewRun(system_id=self.system.id, run_no=number, domain_run_no=number, review_type=review_type,
+                            status="passed", result_message="测试", domain="S", review_domain="S-OS",
+                            system_name="隔离台账系统", merged_report_json="{}",
+                            raw_report_json=json.dumps({"template_version": TEMPLATE_VERSION}))
+            db.add(run)
+            db.flush()
+            headers = CURRENT_HEADERS["physical_host"]
+            host = {"name": "物理主机清单", "headers": [label for label, _ in headers], "rows": []}
+            for index, name in enumerate(hostnames, 2):
+                record = {"host_name": name, "business_ipv4": f"10.0.3.{ord(name[0])}",
+                          "management_ip": "10.0.2.3", "hardware_vendor": "测试维保"}
+                host["rows"].append({"row_number": index, "values": [record.get(code) for _, code in headers]})
+            db.add(WorkbookExtraction(system_id=self.system.id, review_run_id=run.id, workbook_type="devices", status="ready",
+                                      source_run_id=run.id, source_file="1.交维设备清单/1.1 交维设备清单.xlsx",
+                                      sheets_json=json.dumps([host]), comparison_json=json.dumps([self.profile("S"), host])))
+            db.commit()
+            return run.id
+
+    def test_current_os_hosts_sync_and_empty_sheet_keeps_rows(self):
+        first = self.make_current_os_run(1, ["os-host-1"])
+        self.assertEqual(next(row for row in self.sync(first)["tables"] if row["table_code"] == "physical_host")["status"], "ready")
+        second = self.make_current_os_run(2, [])
+        self.assertEqual(next(row for row in self.sync(second)["tables"] if row["table_code"] == "physical_host")["status"], "absent")
+        with self.Session() as db:
+            row = db.execute(text("SELECT management_ip, hardware_vendor, record_status, source_run_id FROM asset.asset_physical_hosts WHERE system_id=:system"), {"system": self.system.id}).one()
+            self.assertEqual(tuple(row), ("10.0.2.3", "测试维保", "active", first))
+
+    def test_current_recheck_preserves_unsubmitted_hosts(self):
+        def host_statuses():
+            with self.Session() as db:
+                rows = db.execute(text("SELECT host_name, record_status FROM asset.asset_physical_hosts WHERE system_id=:system"),
+                                  {"system": self.system.id}).all()
+                statuses = dict(rows)
+                self.assertEqual(len(rows), len(statuses))
+                return statuses
+
+        self.sync(self.make_current_os_run(1, ["A", "B"]))
+        self.sync(self.make_current_os_run(2, ["A", "C"], review_type="recheck"))
+        self.assertEqual(host_statuses(), {"A": "active", "B": "active", "C": "active"})
+        self.sync(self.make_current_os_run(3, ["D", "A"], review_type="recheck"))
+        self.assertEqual(host_statuses(), {"A": "active", "B": "active", "C": "active", "D": "active"})
+        self.sync(self.make_current_os_run(4, ["A"]))
+        self.assertEqual(host_statuses(), {"A": "active", "B": "inactive", "C": "inactive", "D": "inactive"})
 
     def test_invalid_sheet_keeps_history_and_returns_row_error(self):
         valid = ["Nginx", None, None, "80", None, None, None, None, "host01"]

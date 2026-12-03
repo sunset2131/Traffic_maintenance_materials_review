@@ -1,5 +1,13 @@
 <template>
-  <section class="group card card-hover relative flex flex-col overflow-hidden p-5">
+  <section
+    class="group card card-hover relative flex flex-col overflow-hidden p-5"
+    :class="clickable ? 'cursor-pointer transition-all duration-150 hover:border-blue-200/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40' : ''"
+    :role="clickable ? 'button' : undefined"
+    :tabindex="clickable ? 0 : undefined"
+    @click="onClick"
+    @keydown.enter.prevent="onClick"
+    @keydown.space.prevent="onClick"
+  >
     <!-- 浅柔光晕点缀，增强毛玻璃质感 -->
     <div
       class="pointer-events-none absolute -top-8 -right-8 h-24 w-24 rounded-full opacity-35 blur-xl transition-opacity group-hover:opacity-60"
@@ -26,7 +34,17 @@
       </span>
     </div>
 
-    <p v-if="hint" class="relative z-10 mt-2 text-xs text-slate-500">{{ hint }}</p>
+    <div v-if="hint || clickable" class="relative z-10 mt-2 flex items-center justify-between gap-2 text-xs">
+      <p v-if="hint" class="truncate text-slate-500">{{ hint }}</p>
+      <span v-else />
+      <span
+        v-if="clickable"
+        class="inline-flex shrink-0 items-center gap-0.5 font-medium text-slate-400 transition-colors group-hover:text-blue-600"
+      >
+        <span>{{ actionHint }}</span>
+        <ChevronRight class="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+      </span>
+    </div>
 
     <div v-if="points.length >= 2" class="relative z-10 mt-3.5 h-10">
       <Sparkline :points="points" :color="sparkColor" />
@@ -36,6 +54,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { ChevronRight } from 'lucide-vue-next'
 import IconChip from './IconChip.vue'
 import Sparkline from './Sparkline.vue'
 import { toneClass } from '../../lib/format'
@@ -52,9 +71,18 @@ const props = defineProps({
   badgeTone: { type: String, default: 'neutral' },
   trendText: { type: String, default: '' },
   trendUp: { type: Boolean, default: true },
+  clickable: { type: Boolean, default: false },
+  actionHint: { type: String, default: '查看列表' },
   // [{ label, value, display }]
   points: { type: Array, default: () => [] },
 })
+
+const emit = defineEmits(['click'])
+
+function onClick() {
+  if (!props.clickable) return
+  emit('click')
+}
 
 const sparkColors = {
   primary: 'var(--color-primary)',

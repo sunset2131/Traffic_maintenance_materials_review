@@ -19,7 +19,8 @@ from sqlalchemy.orm import Session
 
 from config import MATERIAL_PRIVACY_REDACTION_ENABLED, UPLOAD_DIR, setting, settings_scope
 from db.models import ReviewItem, ReviewRun, ReviewTask
-from pipeline.archive_handler import OS_ACCOUNT_WORKBOOK, _fix_filename, sanitize_os_account_workbook_bytes
+from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook_bytes
+from services.material_workbooks import account_filename
 from services.material_privacy import redact_material_payload
 from services.runtime_settings.document_tools import resolve_document_tools
 
@@ -276,9 +277,9 @@ def _read_source_member(archive: Path, source: str, quote: str) -> tuple[str, by
                 content = member_stream.read(MAX_SOURCE_MEMBER_BYTES + 1)
                 if len(content) > MAX_SOURCE_MEMBER_BYTES or member_stream.read(1):
                     raise EvidencePreviewError("conversion_failed", "来源文件超过预览大小限制。")
-            if PurePosixPath(member_name).name.casefold() == OS_ACCOUNT_WORKBOOK.casefold():
+            if account_filename(member_name):
                 try:
-                    content = sanitize_os_account_workbook_bytes(content)
+                    content = sanitize_os_account_workbook_bytes(content, current="系统后台账号" in member_name)
                 except Exception:
                     raise EvidencePreviewError("conversion_failed", "账号清单已屏蔽密码列，当前文件无法安全预览。") from None
     except EvidencePreviewError:
@@ -300,9 +301,9 @@ def _members_matching_quote(archive: Path, members: list[zipfile.ZipInfo], quote
                 with zipped.open(info) as stream:
                     content = stream.read(MAX_SOURCE_MEMBER_BYTES + 1)
                 member_name = _fix_filename(info).replace("\\", "/")
-                if len(content) <= MAX_SOURCE_MEMBER_BYTES and PurePosixPath(member_name).name.casefold() == OS_ACCOUNT_WORKBOOK.casefold():
+                if len(content) <= MAX_SOURCE_MEMBER_BYTES and account_filename(member_name):
                     try:
-                        content = sanitize_os_account_workbook_bytes(content)
+                        content = sanitize_os_account_workbook_bytes(content, current="系统后台账号" in member_name)
                     except Exception:
                         continue
                 if len(content) <= MAX_SOURCE_MEMBER_BYTES and _content_contains_quote(content, Path(_fix_filename(info)).suffix.lower(), quote):

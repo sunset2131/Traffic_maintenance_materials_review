@@ -6,7 +6,7 @@
 
 分类字段：业务域 `domain=B|M|S`，材料域 `review_domain=B|M|S|S-OS`，类型 `system_type=应用系统|OS纳管`。B/M 共用原 BM 路径，S-OS 使用 OS 清单。系统可并存多个域，提取继承/比较仅在同域历史中进行，即使中间新增其他域也保留本域基准；跨域不继承。完整提取、元数据、分页行、摘要、监控及 XLSX 都支持 `review_domain=all` 合并每域最新快照。具体合并规则、行来源字段和调用示例见 [多域系统材料对接指南](multi-domain-api-guide.md)。指定 run_id 保留单轮历史；均不传时兼容最近单轮。
 
-## 仅有接口表时的系统概述（2026-10-26）
+## 系统概述
 
 B/M/S 系统缺少资产表，但接口表有有效记录时，也会异步生成概述。接口路径和返回结构不变：
 
@@ -15,7 +15,9 @@ GET /api/systems/{system_id}/extractions/assets-summary?run_id={run_id}
 POST /api/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry
 ```
 
-完整提取与元数据接口仍从 `workbooks.assets.summary` 返回概述；轻量接口返回顶层 `summary`。例如：
+完整提取、元数据和轻量概述接口均返回顶层 `summary`。单域的工作簿仍提供原有概述字段，B/M/S 从 `workbooks.assets.summary` 读取，S-OS 从 `workbooks.devices.summary` 读取。`review_domain=all` 时，可按 `summary.domain_summaries` 展示各域概述，并用 `source_runs` 中对应域的 `review_run_id` 发起重试。
+
+接口概述示例：
 
 ```json
 {
@@ -31,7 +33,7 @@ POST /api/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry
 - `workbooks.assets.status` 仍是 `missing`，`source_run_id` 仍为空；不能因 `summary.status=ready` 而显示“资产表已提交”。摘要的 `source_run_id` 表示生成说明所在轮次，不表示该轮次存在资产表。
 - 资产表为 `failed/ambiguous` 时，说明改为“系统资产表未能成功解析”，不会误称“未提交”；仍保留原清单错误信息。
 - 两张清单均无可用内容、接口表为空或只有明确模板示例时，不调用 AI，概述为 `unavailable` 并返回材料不足说明。接口表为 `stale` 或沿用来源已丢失时，也不将其当作有效依据。
-- 已有可用资产表继续走原资产概述流程，S-OS 设备/账号场景不变，不影响审核评分和正式资产台账同步。
+- 新版 S-OS 交维设备清单中的「系统信息」有有效内容时，进入同一概述队列，可使用上述接口查询和重试。「系统信息」用于生成概述，不作为普通工作表展示。旧版 S-OS 快照继续保留原有结果。
 - AI 出站输入始终剔除明确的凭据列，并清理已识别的 Authorization/Bearer、URL token、JSON 密码等凭据；不依赖个人信息脱敏开关。个人信息/IP 等脱敏仍按原配置执行。此处理不改写原始提取快照，不能将它视为任意格式秘密的完备检测。
 - 概述消费者启动及每分钟维护时，按最多 100 条的批次为历史“仅接口表、无概述”轮次补入现有队列。不会覆盖已经保存的概述，不需要重新上传 ZIP；实际生成时间取决于已有队列及 AI 可用性。输入仍受 60,000 UTF-8 字节、每工作表最多 100 行和现有脱敏配置限制。
 - 本改动无需新依赖或额外数据库迁移。前端保留原查询与重试方式，根据 `summary.status` 轮询并按段落显示 `summary.text`，不要因资产表缺失而隐藏概述。
@@ -98,7 +100,7 @@ curl -OJ "http://192.168.70.86:9089/api/systems/5/extractions.xlsx?run_id=14"
 4. 保存 `system_id`、`review_run_id`、工作簿 `source_run_id`、`status`、Sheet `name`、`row_number` 作为来源。轮次成功保存不等于审核通过，审核结论另读 Run.status；提取接口不会过滤未通过系统。
 5. 查历史时先读 `GET /api/systems/{id}/runs`，使用轮次对象的 `id` 作为 `run_id`，不是 `run_no`。原始 ZIP 被移动时已持久化快照仍可读取，但重解析或证据预览需要原 ZIP。
 
-BM/S 返回 `workbooks.interfaces`、`workbooks.assets`；两域提交可选 K8S 表时另有 `workbooks.k8s`，BM 路径为 `8.资产配置管理/8.2 容器K8S资产表.xlsx`，S 路径为 `5.资产配置管理/5.2 容器K8S资产表.xlsx`。元数据、分页行及导出接口同样支持 S 域 K8S；上传轮次未提供可选表则省略该键，历史轮次保留。OS 返回 `workbooks.devices`、`workbooks.accounts`，没有 `assets`、`interfaces`、`k8s` 或 AI 概述。OS 设备表包含交维设备清单、文件系统规划、用户规划、网络映射关系四个 Sheet；6.1 监控清单只审核、不提取。
+BM/S 返回 `workbooks.interfaces`、`workbooks.assets`；提交可选容器清单时另有 `workbooks.k8s`。新版 BM 用 `8.资产配置管理/8.2 容器资产清单.xlsx`，S 用 `5.资产配置管理/5.2 容器资产清单.xlsx`。元数据、分页行及导出接口同样支持 S 域容器清单；上传轮次未提供可选表则省略该键，历史轮次保留。S-OS 返回 `workbooks.devices`、`workbooks.accounts`，设备工作表随轮次模板版本返回。新版「系统信息」用于异步生成概述，6.1 监控清单仅用于审核。
 
 ## 字段映射
 

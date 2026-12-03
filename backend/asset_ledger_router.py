@@ -266,7 +266,7 @@ def _write(system_id, domain, code, record_id, payload, operation):
                     target = {**existing, **data}
                 elif code == "system_profile":
                     target["system_name"] = system.system_alias or system.system_name
-                violations, _ = validation.validate_record(code, target, allowed_domains=(category,))
+                violations, _ = validation.validate_record(code, target, allowed_domains=("S" if category == "S-OS" else category,), current=True)
                 if violations:
                     raise HTTPException(status_code=422, detail={"code": "ASSET_RECORD_VALIDATION_FAILED",
                                         "message": validation.summarize(violations)["summary"], "violations": violations})
