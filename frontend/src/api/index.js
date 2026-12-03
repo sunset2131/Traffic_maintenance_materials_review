@@ -37,6 +37,37 @@ api.interceptors.response.use(response => response, async (error) => {
   return api.request(config)
 })
 
+export function observeBusinessAuthFailure(onFailure) {
+  const interceptor = api.interceptors.response.use(undefined, async (error) => {
+    const path = error.config?.url || ''
+    const status = error.response?.status
+    if (path.startsWith('/auth/') || (status !== 401 && status !== 403)) throw error
+    let data = error.response.data
+    if (status === 403 && typeof Blob !== 'undefined' && data instanceof Blob && data.size <= 16384) {
+      try { data = JSON.parse(await data.text()) } catch { throw error }
+    }
+    if (status === 401 || data?.detail?.code === 'AUTH_PASSWORD_CHANGE_REQUIRED') onFailure()
+    throw error
+  })
+  return () => api.interceptors.response.eject(interceptor)
+}
+
+export function fetchAuthSession(signal) {
+  return api.get('/auth/session', { signal }).then((response) => response.data)
+}
+
+export function loginAdmin(payload) {
+  return api.post('/auth/login', payload).then((response) => response.data)
+}
+
+export function changeAdminPassword(payload) {
+  return api.post('/auth/password', payload).then((response) => response.data)
+}
+
+export function logoutAdmin() {
+  return api.post('/auth/logout').then((response) => response.data)
+}
+
 export function fetchAppFeatures(signal) {
   return api.get('/features', { signal }).then((response) => response.data)
 }

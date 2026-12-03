@@ -171,10 +171,14 @@ class MultiDomainMaterialsTest(unittest.TestCase):
 
     def test_http_summary_items_and_invalid_domain_contract(self):
         import main
+        from services.authentication import Session
         first, _, system_id = self.persist("B")
         self.persist("S", system_id, passed=True)
-        with patch.object(main, "SessionLocal", self.Session), patch.object(workbook_extraction_router, "SessionLocal", self.Session):
-            client = TestClient(main.app)
+        with (patch.object(main, "SessionLocal", self.Session),
+              patch.object(workbook_extraction_router, "SessionLocal", self.Session),
+              patch("auth_router.auth.read_session", return_value=Session("fixture", False))):
+            client = TestClient(main.app, base_url="https://testserver", cookies={"review_session": "fixture"},
+                                headers={"Origin": "https://testserver"})
             base = f"/api/systems/{system_id}"
             try:
                 summary = client.get(base + "/review-summary?review_domain=all")

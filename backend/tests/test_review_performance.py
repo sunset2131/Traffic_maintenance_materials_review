@@ -181,6 +181,7 @@ class ReviewPerformanceTest(unittest.TestCase):
     def test_real_report_routes_keep_serialization_off_loop_and_busy_pool_releases(self):
         from contextlib import nullcontext
         from fastapi.responses import JSONResponse
+        from services.authentication import Session
         started = threading.Event()
         release = threading.Event()
         threads = []
@@ -195,7 +196,8 @@ class ReviewPerformanceTest(unittest.TestCase):
         paths = ("/api/review-runs/1", "/api/review-runs/1/raw", "/api/milestones?limit=1", "/api/systems/1/milestones?limit=1")
 
         async def exercise():
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="https://test",
+                                         cookies={"review_session": "fixture"}) as client:
                 pending = [asyncio.create_task(client.get(paths[position % len(paths)])) for position in range(runtime.API_HEAVY_CONCURRENCY)]
                 try:
                     deadline = time.monotonic() + 3
@@ -217,6 +219,7 @@ class ReviewPerformanceTest(unittest.TestCase):
                     self.assertEqual((await client.get(path)).status_code, 200)
 
         with patch.object(main, "SessionLocal", return_value=nullcontext(None)), \
+             patch("auth_router.auth.read_session", return_value=Session("fixture", False)), \
              patch.object(main, "get_review_run_detail", return_value=large_report), \
              patch.object(main, "get_review_run_raw", return_value=large_report), \
              patch.object(main, "list_milestones", return_value={"items": [], "total": 0}), \

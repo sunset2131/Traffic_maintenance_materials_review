@@ -49,12 +49,12 @@ export default defineConfig(({ mode }) => {
           proxyTimeout: 0,
           configure(proxy) {
             proxy.on('proxyReq', (outgoing, request) => {
-              if (!/^\/api\/settings(?:[/?]|$)/.test(request.url || '')) return
-              for (const name of ['x-settings-client', 'x-settings-authority', 'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto']) {
+              for (const name of ['x-settings-client', 'x-settings-authority', 'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-upload-admission']) {
                 outgoing.removeHeader(name)
               }
               outgoing.setHeader('x-settings-client', request.socket.remoteAddress || 'unknown')
-              outgoing.setHeader('x-settings-authority', `http://${request.headers.host || ''}`)
+              const protocol = request.socket.encrypted ? 'https' : 'http'
+              outgoing.setHeader('x-settings-authority', `${protocol}://${request.headers.host || ''}`)
             })
           },
         },

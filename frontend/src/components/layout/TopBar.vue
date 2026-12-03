@@ -5,11 +5,11 @@
         <Menu :size="19" />
       </button>
 
-      <button type="button" class="group flex shrink-0 items-center gap-2 whitespace-nowrap transition-transform active:scale-[0.98]" @click="$emit('go-home')">
-        <span class="chip h-8.5 w-8.5 border border-blue-500/15 bg-blue-50/80 text-[color:var(--color-primary)] shadow-xs">
+      <button type="button" class="group flex min-w-0 items-center gap-2 whitespace-nowrap transition-transform active:scale-[0.98] sm:shrink-0" @click="$emit('go-home')">
+        <span class="chip h-8.5 w-8.5 shrink-0 border border-blue-500/15 bg-blue-50/80 text-[color:var(--color-primary)] shadow-xs">
           <ShieldCheck :size="18" />
         </span>
-        <span class="text-[15px] font-bold tracking-tight text-slate-800">纳管材料预审平台</span>
+        <span class="truncate text-[15px] font-bold tracking-tight text-slate-800">纳管材料预审平台</span>
       </button>
 
       <nav class="ml-1 hidden shrink-0 items-center gap-0.5 2xl:ml-2 lg:flex" aria-label="主导航">
@@ -29,14 +29,14 @@
 
       <div class="ml-auto flex shrink-0 items-center gap-1.5 2xl:gap-2">
         <div ref="searchWrap" class="relative hidden md:block">
-          <label class="flex h-9 items-center gap-1.5 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/70 px-2.5 transition-all duration-200 focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15">
+          <label class="flex h-9 items-center gap-1.5 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/70 px-2 transition-all duration-200 focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15 2xl:px-2.5">
             <Search :size="15" class="shrink-0 text-slate-400" />
             <input
               v-model="term"
               type="search"
               placeholder="搜索系统或域..."
-              class="h-full w-20 bg-transparent text-xs outline-none transition-[width] duration-200 ease-out placeholder:text-slate-400 focus:w-32 xl:w-24 xl:text-[13px] xl:focus:w-36 2xl:w-32 2xl:text-sm 2xl:focus:w-48"
-              @focus="searchOpen = true"
+              class="h-full w-18 bg-transparent text-xs outline-none transition-[width] duration-200 ease-out placeholder:text-slate-400 focus:w-28 xl:w-20 xl:text-[13px] xl:focus:w-32 2xl:w-32 2xl:text-sm 2xl:focus:w-48"
+              @focus="searchOpen = true; templatesOpen = false; accountOpen = false"
               @input="searchOpen = true"
               @keydown.esc="closeResults"
               @keydown.enter.prevent="openFirst"
@@ -69,19 +69,20 @@
         <div ref="templateWrap" class="relative">
           <button
             type="button"
-            class="btn btn-soft h-9 px-2.5 text-xs xl:px-3 xl:text-[13px]"
+            class="btn btn-soft h-9 px-2 text-xs xl:px-2.5 xl:text-[13px]"
+            aria-label="下载材料模板"
             :aria-expanded="templatesOpen"
             aria-haspopup="menu"
-            @click="toggleTemplates"
+            @click="accountOpen = false; searchOpen = false; toggleTemplates()"
           >
             <Download :size="15" />
             <span class="hidden sm:inline">下载材料模板</span>
-            <ChevronDown :size="13" class="transition-transform" :class="templatesOpen && 'rotate-180'" />
+            <ChevronDown :size="13" class="hidden transition-transform sm:block" :class="templatesOpen && 'rotate-180'" />
           </button>
 
           <div
             v-if="templatesOpen"
-            class="glass-panel absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-[var(--radius-card)] border border-slate-200/80 shadow-[var(--shadow-pop)]"
+            class="glass-panel fixed inset-x-3 top-14 z-50 mt-2 overflow-hidden rounded-[var(--radius-card)] border border-slate-200/80 shadow-[var(--shadow-pop)] sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:w-80"
             role="menu"
           >
             <p class="border-b border-slate-100 bg-slate-50/60 px-3.5 py-2 text-[0.68rem] font-semibold text-slate-500">
@@ -117,7 +118,7 @@
           </div>
         </div>
 
-        <button type="button" class="btn h-9 px-2.5 text-xs xl:px-3 xl:text-[13px]" :disabled="loading" @click="$emit('upload')">
+        <button type="button" class="btn h-9 px-2 text-xs xl:px-2.5 xl:text-[13px]" aria-label="投递纳管材料" :disabled="loading" @click="$emit('upload')">
           <Plus :size="15" stroke-width="2" />
           <span class="hidden sm:inline">投递纳管材料</span>
         </button>
@@ -125,6 +126,61 @@
         <button type="button" class="btn btn-soft h-9 w-9 p-0" aria-label="刷新" title="刷新数据" :disabled="loading" @click="$emit('refresh')">
           <RefreshCw :size="16" :class="loading && 'animate-spin'" />
         </button>
+
+        <div ref="accountWrap" class="relative" @keydown.esc="closeAccountFromKeyboard">
+          <button
+            ref="accountButton"
+            type="button"
+            class="btn btn-soft h-9 gap-1.5 px-2 text-xs font-medium text-slate-700 xl:px-2.5"
+            :class="accountOpen && '!bg-blue-50/90 !text-blue-700'"
+            :aria-label="`${username} 账号操作`"
+            aria-haspopup="menu"
+            :aria-expanded="accountOpen"
+            aria-controls="account-actions"
+            @click="templatesOpen = false; searchOpen = false; accountOpen = !accountOpen"
+          >
+            <UserRound :size="15" aria-hidden="true" />
+            <span class="hidden max-w-20 truncate xl:inline">{{ username }}</span>
+            <ChevronDown
+              :size="13"
+              class="hidden transition-transform duration-150 xl:block"
+              :class="accountOpen && 'rotate-180'"
+              aria-hidden="true"
+            />
+          </button>
+          <div
+            v-show="accountOpen"
+            id="account-actions"
+            role="menu"
+            class="glass-panel absolute right-0 z-50 mt-2 w-44 overflow-hidden rounded-[14px] border border-slate-200/80 p-1.5 shadow-[var(--shadow-pop)]"
+          >
+            <div class="mb-1 flex items-center gap-2 border-b border-slate-100 px-2.5 pt-1 pb-2">
+              <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-xs font-semibold text-slate-800">{{ username }}</p>
+                <p class="text-[11px] text-slate-400">管理员已登录</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              class="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] font-medium text-slate-700 transition-colors hover:bg-blue-50/75 hover:text-blue-700"
+              @click="accountAction('change-password')"
+            >
+              <KeyRound :size="14" class="shrink-0" aria-hidden="true" />
+              <span>修改密码</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              class="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] font-medium text-rose-600 transition-colors hover:bg-rose-50/85 hover:text-rose-700"
+              @click="accountAction('logout')"
+            >
+              <LogOut :size="14" class="shrink-0" aria-hidden="true" />
+              <span>退出登录</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </header>
@@ -134,7 +190,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ChevronDown, CircleCheck, Download, FileArchive, LoaderCircle,
-  Menu, Plus, RefreshCw, Search, ShieldCheck, TriangleAlert,
+  KeyRound, LogOut, Menu, Plus, RefreshCw, Search, ShieldCheck, TriangleAlert, UserRound,
 } from 'lucide-vue-next'
 import IconChip from '../ui/IconChip.vue'
 import { useMaterialTemplates } from '../../composables/useMaterialTemplates'
@@ -146,9 +202,14 @@ const props = defineProps({
   query: { type: String, default: '' },
   nav: { type: Array, default: () => [] },
   systems: { type: Array, default: () => [] },
+  username: { type: String, default: 'admin' },
 })
 
-const emit = defineEmits(['navigate', 'upload', 'refresh', 'toggle-nav', 'go-home', 'update:query', 'open-system', 'notify'])
+const emit = defineEmits(['navigate', 'upload', 'refresh', 'toggle-nav', 'go-home', 'update:query', 'open-system', 'notify', 'change-password', 'logout'])
+
+const accountWrap = ref(null)
+const accountButton = ref(null)
+const accountOpen = ref(false)
 
 const searchWrap = ref(null)
 const term = ref('')
@@ -228,6 +289,20 @@ function onPointerDown(event) {
   if (templatesOpen.value && !templateWrap.value?.contains(event.target)) {
     templatesOpen.value = false
   }
+  if (accountOpen.value && !accountWrap.value?.contains(event.target)) {
+    accountOpen.value = false
+  }
+}
+
+function closeAccountFromKeyboard() {
+  if (!accountOpen.value) return
+  accountOpen.value = false
+  accountButton.value?.focus()
+}
+
+function accountAction(action) {
+  closeAccountFromKeyboard()
+  emit(action)
 }
 
 onMounted(() => document.addEventListener('pointerdown', onPointerDown))

@@ -84,6 +84,7 @@ from material_template_router import router as material_template_router
 import asset_router
 import asset_ledger_router
 from settings_router import router as settings_router
+from auth_router import AuthenticationMiddleware, router as auth_router
 from services.runtime_settings.runtime import SettingsRuntime
 from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
@@ -223,7 +224,10 @@ app.include_router(material_template_router, prefix="/api")
 app.include_router(asset_router.router, prefix="/api")
 app.include_router(asset_ledger_router.router, prefix="/api")
 app.include_router(settings_router, prefix="/api")
+app.include_router(auth_router, prefix="/api")
+app.state.auth_session_factory = SessionLocal
 app.add_middleware(RequestRuntimeMiddleware)
+app.add_middleware(AuthenticationMiddleware, session_factory=SessionLocal)
 
 
 @app.get("/api/health", include_in_schema=False)
@@ -856,4 +860,4 @@ def _require_debug_review_endpoints() -> None:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("main:app", host=BACKEND_HOST, port=BACKEND_PORT, reload=BACKEND_RELOAD)
+    uvicorn.run("main:app", host=BACKEND_HOST, port=BACKEND_PORT, reload=BACKEND_RELOAD, proxy_headers=False)

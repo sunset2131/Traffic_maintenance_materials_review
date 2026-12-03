@@ -1,7 +1,7 @@
 import { createApp } from 'vue'
-import App from './App.vue'
+import AuthGate from './components/auth/AuthGate.vue'
 import 'charts.css/dist/charts.css'
 import './style.css'
 
-const app = createApp(App)
+const app = createApp(AuthGate)
 app.mount('#app')

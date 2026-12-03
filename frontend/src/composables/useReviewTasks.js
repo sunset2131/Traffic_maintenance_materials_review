@@ -40,6 +40,7 @@ export function useReviewTasks({ onTaskTerminal } = {}) {
 
   function stop() {
     started = false
+    requestSequence += 1
     clearTimer()
     window.removeEventListener('focus', handleFocus)
   }

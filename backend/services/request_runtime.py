@@ -86,9 +86,12 @@ class RequestRuntimeMiddleware:
 
     async def _admission(self, scope, receive, send):
         self._expire_reservations()
+        owner = self._session_owner(scope)
         if scope["method"] == "DELETE":
             token = scope["path"].rsplit("/", 1)[-1]
-            if self.reservations.pop(token, None) is not None:
+            reservation = self.reservations.get(token)
+            if reservation is not None and reservation[3] == owner:
+                del self.reservations[token]
                 self.uploads.release()
             return await JSONResponse({"released": True})(scope, receive, send)
         if scope["method"] != "POST" or scope["path"] != "/api/upload-admissions":
@@ -132,7 +135,7 @@ class RequestRuntimeMiddleware:
         if not self.uploads.acquire(blocking=False):
             return await JSONResponse({"detail": {"code": "UPLOAD_BUSY", "message": "上传接收繁忙，请稍后重试。"}}, status_code=429, headers={"Retry-After": "5"})(scope, receive, send)
         token = uuid.uuid4().hex
-        self.reservations[token] = (path, method, time.monotonic() + 30)
+        self.reservations[token] = (path, method, time.monotonic() + 30, owner)
         return await JSONResponse({"token": token, "expires_in": 30}, status_code=201, headers={"Cache-Control": "no-store"})(scope, receive, send)
 
     async def __call__(self, scope, receive, send):
@@ -140,6 +143,11 @@ class RequestRuntimeMiddleware:
             return await self.app(scope, receive, send)
         with settings_scope():
             return await self._handle_request(scope, receive, send)
+
+    @staticmethod
+    def _session_owner(scope):
+        session = scope.get("state", {}).get("auth_session")
+        return session.digest if session else None
 
     async def _handle_request(self, scope, receive, send):
         if scope.get("path", "").startswith("/api/upload-admissions"):
@@ -166,7 +174,7 @@ class RequestRuntimeMiddleware:
             token = next((value.decode("ascii", errors="ignore") for name, value in scope.get("headers", []) if name == b"x-upload-admission"), "")
             reservation = self.reservations.get(token) if token else None
             if token:
-                if reservation is None or reservation[:2] != (path, scope["method"]):
+                if reservation is None or reservation[:2] != (path, scope["method"]) or reservation[3] != self._session_owner(scope):
                     return await JSONResponse({"detail": {"code": "UPLOAD_ADMISSION_EXPIRED", "message": "上传接收凭据已失效，请重试。"}}, status_code=409)(scope, receive, send)
                 del self.reservations[token]
                 acquired = True

@@ -53,6 +53,13 @@ def proxy_authority(peer, scheme, host, forwarded_proto):
     return f"{scheme}://{host}"
 
 
+def request_client_address(request):
+    peer = request.client.host if request.client else ""
+    if _allowed_ip(peer, os.environ.get("SETTINGS_TRUSTED_PROXY_CIDRS", DEFAULT_PROXY_NETWORKS)):
+        return request.headers.get("x-settings-client") or peer
+    return peer
+
+
 def request_authority(request):
     peer = request.client.host if request.client else ""
     if _allowed_ip(peer, os.environ.get("SETTINGS_TRUSTED_PROXY_CIDRS", DEFAULT_PROXY_NETWORKS)):
@@ -63,11 +70,7 @@ def request_authority(request):
 
 
 def settings_client(request, *, write=False):
-    peer = request.client.host if request.client else ""
-    client = peer
-    forwarded = request.headers.get("x-settings-client", "")
-    if forwarded and _allowed_ip(peer, os.environ.get("SETTINGS_TRUSTED_PROXY_CIDRS", DEFAULT_PROXY_NETWORKS)):
-        client = forwarded
+    client = request_client_address(request)
     if not _allowed_ip(client, os.environ.get("SETTINGS_ALLOWED_CLIENT_CIDRS", DEFAULT_CLIENT_NETWORKS)):
         raise SettingsError("设置只能从平台内网入口访问。", status=403)
     origin = request.headers.get("origin", "")

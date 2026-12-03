@@ -26,6 +26,7 @@ import services.review_upload_service as upload_service
 from db.models import Base, ReviewRun, System
 from pipeline.doc_parser import parse_material_directory
 from pipeline.archive_handler import extract_and_filter, material_workspace
+from services.authentication import Session
 
 
 class IdleManager:
@@ -82,9 +83,15 @@ async def exercise(directory, factory, archive):
     finished = asyncio.Event()
     main.app.state.review_task_manager = IdleManager()
 
+    def authenticated_client(**options):
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="https://load",
+            headers={"Origin": "https://load"}, cookies={"review_session": "fixture"}, **options,
+        )
+
     async def query_client(position):
         paths = ["/api/systems", "/api/review-runs/1", "/api/review-tasks?active=true", "/api/milestones?limit=5"]
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://load") as client:
+        async with authenticated_client() as client:
             count = 0
             while not finished.is_set() or count < 8:
                 path = paths[(position + count) % len(paths)]
@@ -95,7 +102,7 @@ async def exercise(directory, factory, archive):
                 await asyncio.sleep(0.05)
 
     async def upload(system_id):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://load", timeout=60) as client:
+        async with authenticated_client(timeout=60) as client:
             with archive.open("rb") as source:
                 started = time.perf_counter()
                 created = await client.post("/api/review-uploads", json={"task_type": "existing_full", "system_id": system_id, "file_name": archive.name, "file_size": archive.stat().st_size})
@@ -114,7 +121,7 @@ async def exercise(directory, factory, archive):
                     raise AssertionError(response.text)
 
     async def export():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://load") as client:
+        async with authenticated_client() as client:
             response = await client.get("/api/review-runs/1/report.xlsx")
             if response.status_code != 200:
                 raise AssertionError(response.text)
@@ -132,7 +139,7 @@ async def exercise(directory, factory, archive):
 
     clients = [asyncio.create_task(query_client(position)) for position in range(10)]
     started = time.perf_counter()
-    with patch.object(main, "SessionLocal", factory), patch.object(review_task_router, "SessionLocal", factory), patch.object(review_task_router, "UPLOAD_DIR", directory / "uploads"), patch.object(upload_service, "UPLOAD_DIR", directory / "uploads"), patch.dict(os.environ, {"REVIEW_TASK_ID": "isolated-load-check", "REVIEW_WORKSPACE_PARENT": str(directory)}):
+    with patch("auth_router.auth.read_session", return_value=Session("fixture", False)), patch.object(main, "SessionLocal", factory), patch.object(review_task_router, "SessionLocal", factory), patch.object(review_task_router, "UPLOAD_DIR", directory / "uploads"), patch.object(upload_service, "UPLOAD_DIR", directory / "uploads"), patch.dict(os.environ, {"REVIEW_TASK_ID": "isolated-load-check", "REVIEW_WORKSPACE_PARENT": str(directory)}):
         try:
             docs_and_blocks, *_results = await asyncio.gather(asyncio.to_thread(parse_archive), upload(1), upload(2), export(), asyncio.to_thread(simulated_model_wait))
         finally:

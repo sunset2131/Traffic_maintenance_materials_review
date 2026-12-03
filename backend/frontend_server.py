@@ -6,6 +6,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from html.parser import HTMLParser
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -27,6 +28,11 @@ HOP_HEADERS = {
     "te", "trailer", "transfer-encoding", "upgrade",
 }
 PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+
+class NoProxyCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie, request):
+        return False
 
 
 def _forward_headers(headers, *, exclude_host=False):
@@ -100,7 +106,7 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(connect=10, pool=5, read=PROXY_READ_TIMEOUT, write=UPLOAD_IDLE_TIMEOUT),
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=30),
-            trust_env=False, follow_redirects=False, transport=transport,
+            trust_env=False, follow_redirects=False, transport=transport, cookies=CookieJar(policy=NoProxyCookies()),
         ) as client:
             app.state.proxy_client = client
             yield
@@ -125,22 +131,26 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
                     break
                 yield chunk
 
-        upstream_request = request.app.state.proxy_client.build_request(
+        upstream_request = httpx.Request(
             request.method, target,
             headers=_forward_headers(request.headers, exclude_host=True),
             content=upload_stream() if upload else request.stream(),
         )
-        if request.url.path == "/api/settings" or request.url.path.startswith("/api/settings/"):
-            for key in ("x-settings-client", "x-settings-authority", "forwarded", "x-forwarded-for",
-                        "x-forwarded-host", "x-forwarded-proto"):
-                upstream_request.headers.pop(key, None)
-            peer = request.client.host if request.client else ""
-            upstream_request.headers["x-settings-client"] = proxy_client_address(
-                peer, request.headers.get("x-forwarded-for", "")
-            ) or "unknown"
-            upstream_request.headers["x-settings-authority"] = proxy_authority(
-                peer, request.url.scheme, request.headers.get("host", ""), request.headers.get("x-forwarded-proto", "")
-            )
+        for key in ("x-settings-client", "x-settings-authority", "forwarded", "x-forwarded-for",
+                    "x-forwarded-host", "x-forwarded-proto", "x-upload-admission"):
+            upstream_request.headers.pop(key, None)
+        peer = request.client.host if request.client else ""
+        forwarded = request.headers.get("x-forwarded-for", "")
+        protocol = request.headers.get("x-forwarded-proto", "")
+        authority = proxy_authority(peer, request.url.scheme, request.headers.get("host", ""), protocol)
+        address = proxy_client_address(peer, forwarded)
+        if protocol and not forwarded and authority.startswith(f"{protocol}://"):
+            address = "unknown"
+        upstream_request.headers["x-settings-client"] = address or "unknown"
+        upstream_request.headers["x-settings-authority"] = authority
+        admission_headers = {name: upstream_request.headers[name] for name in (
+            "cookie", "authorization", "origin", "x-settings-client", "x-settings-authority",
+        ) if name in upstream_request.headers}
         try:
             if raw_path.startswith("/api/upload-admissions"):
                 return JSONResponse({"detail": "Not found"}, status_code=404)
@@ -149,7 +159,10 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
                     content_length = int(request.headers["content-length"]) if "content-length" in request.headers else None
                 except ValueError:
                     return JSONResponse({"detail": "无效的 Content-Length"}, status_code=400)
-                admission = await client.post(api_target + "/api/upload-admissions", json={"path": request.url.path, "method": request.method, "content_length": content_length})
+                admission = await client.send(httpx.Request(
+                    "POST", api_target + "/api/upload-admissions", headers=admission_headers,
+                    json={"path": request.url.path, "method": request.method, "content_length": content_length},
+                ))
                 if admission.status_code != 201:
                     headers = {"X-Request-ID": request_id}
                     if "retry-after" in admission.headers:
@@ -177,7 +190,11 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         finally:
             if admission_token:
                 try:
-                    await client.delete(api_target + "/api/upload-admissions/" + admission_token, timeout=5)
+                    release = httpx.Request(
+                        "DELETE", api_target + "/api/upload-admissions/" + admission_token, headers=admission_headers,
+                    )
+                    release.extensions["timeout"] = httpx.Timeout(5).as_dict()
+                    await client.send(release)
                 except httpx.RequestError:
                     logger.warning("proxy_admission_release_failed request_id=%s", request_id)
         elapsed_ms = round((time.monotonic() - started) * 1000)
@@ -218,4 +235,5 @@ if __name__ == "__main__":
         create_frontend_app(),
         host=os.environ.get("FRONTEND_HOST", "127.0.0.1"),
         port=int(os.environ.get("FRONTEND_PORT", "8000")),
+        proxy_headers=False,
     )

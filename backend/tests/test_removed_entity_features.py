@@ -58,10 +58,13 @@ class RemovedEntityFeaturesTests(unittest.TestCase):
             return run.id, stored
 
     def test_report_and_raw_apis_omit_legacy_entities_without_changing_storage(self):
+        from services.authentication import Session
+
         run_id, stored = self._legacy_run()
-        client = TestClient(main.app)
+        client = TestClient(main.app, base_url="https://testserver", cookies={"review_session": "fixture"})
         self.addCleanup(client.close)
-        with patch.object(main, "SessionLocal", self.Session):
+        with (patch.object(main, "SessionLocal", self.Session),
+              patch("auth_router.auth.read_session", return_value=Session("fixture", False))):
             for enabled in (True, False):
                 with self.subTest(redaction=enabled), patch.object(review_store, "MATERIAL_PRIVACY_REDACTION_ENABLED", enabled):
                     detail = client.get(f"/api/review-runs/{run_id}")

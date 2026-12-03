@@ -32,6 +32,7 @@
         :query="query"
         :nav="topNavItems"
         :systems="systems"
+        :username="username"
         @navigate="handleNav"
         @upload="openUpload('new')"
         @refresh="refreshAll"
@@ -40,6 +41,8 @@
         @update:query="query = $event"
         @open-system="openSystem"
         @notify="showToast"
+        @change-password="toast = null; emit('change-password')"
+        @logout="emit('logout')"
       />
 
       <div v-if="reviewSubmitting && !uploadOpen" class="mx-4 mt-3 flex items-center justify-between gap-3 rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 lg:mx-7" role="status">
@@ -464,6 +467,11 @@ import {
 import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDomainLabel, taskDomainText, toneClass } from './lib/format'
 import { rememberUploadSession, readUploadSession, forgetUploadSession } from './lib/uploadSession'
 
+defineProps({
+  username: { type: String, default: 'admin' },
+})
+const emit = defineEmits(['change-password', 'logout'])
+
 // 提取台账引入了 vxe-table，体积较大；按需加载，避免拖慢首屏与其它页签。
 const ExtractedView = defineAsyncComponent(() => import('./components/views/ExtractedView.vue'))
 const SettingsView = defineAsyncComponent(() => import('./components/views/SettingsView.vue'))
@@ -561,6 +569,7 @@ const evidenceItem = ref(null)
 const fieldsItem = ref(null)
 const toast = ref(null)
 let toastTimer = null
+let workbenchUnmounted = false
 
 function showToast({ title, message, tone = 'ok', icon = CircleCheck, action = null }) {
   clearTimeout(toastTimer)
@@ -1948,12 +1957,14 @@ onMounted(async () => {
   await Promise.all([loadSystems({ selectLatest: false }), startReviewTasks(), loadAppFeatures()])
   // 首屏数据就绪后再处理上次没走完的上传：注册任务会刷新活动任务列表，
   // 与首刷并行会互相覆盖。
-  await recoverUploadSession()
+  if (!workbenchUnmounted) await recoverUploadSession()
 })
 
 onBeforeUnmount(() => {
+  workbenchUnmounted = true
   window.removeEventListener('popstate', handleLocationChange)
   window.removeEventListener('beforeunload', beforeSettingsUnload)
+  clearTimeout(toastTimer)
   contactsRequest += 1
   contactsController?.abort()
 })

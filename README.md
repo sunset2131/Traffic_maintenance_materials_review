@@ -56,6 +56,8 @@ py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r backend\requirements.txt
+python backend\scripts\manage_database.py upgrade
+python backend\scripts\manage_admin.py init
 cd backend
 python main.py
 ```
@@ -64,6 +66,8 @@ Linux 或 macOS 对应使用 `python3 -m venv .venv`、`source .venv/bin/activat
 
 - 健康检查：`http://127.0.0.1:8005/`
 - OpenAPI 文档：`http://127.0.0.1:8005/docs`
+
+首次登录需在服务器回环入口用 `admin/admin` 登录并改密。HTTPS、服务器密码重置和外部台账凭证见[登录认证运维](docs/login-authentication.md)。
 
 如果提示 `No module named 'fitz'`，不要安装同名包 `fitz`。项目实际使用 PyMuPDF，当前导入名是 `pymupdf`：
 
