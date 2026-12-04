@@ -61,6 +61,7 @@ localinstall/npm-cache/
 .workbuddy/
 .codex/
 .claude/
+.playwright-mcp/
 
 # IDE
 .vscode/

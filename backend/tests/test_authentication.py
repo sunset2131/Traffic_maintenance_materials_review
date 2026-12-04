@@ -149,6 +149,28 @@ class AuthenticationTests(unittest.TestCase):
                 self.assertEqual(client.request(method, path, headers=headers).status_code, 403)
             self.assertEqual(self.client.get("/api/asset-ledger/table-catalog", headers=headers).status_code, 403)
 
+    def test_lan_http_session_uses_same_origin(self):
+        self.assertTrue(auth.initialize_admin(self.factory))
+        address = "http://192.0.2.86:8000"
+        with TestClient(self.app, base_url=address, client=("192.0.2.21", 50123)) as lan:
+            self.assertEqual(lan.get("/api/auth/session").json()["state"], "anonymous")
+            self.assertEqual(self.login(lan, "admin").json()["detail"]["code"], "AUTH_BOOTSTRAP_LOCAL_ONLY")
+            self.login(self.client, "admin")
+            password = "FirstPassword"
+            self.assertEqual(self.change(self.client, password).status_code, 200)
+
+            denied = self.post(lan, "login", {"username": "admin", "password": password}, Origin="http://other.example")
+            self.assertEqual(denied.json()["detail"]["code"], "AUTH_ORIGIN_FORBIDDEN")
+            login = self.login(lan, password)
+            self.assertEqual(login.json()["state"], "authenticated")
+            self.assertIn("HttpOnly", login.headers["set-cookie"])
+            self.assertNotIn("; Secure", login.headers["set-cookie"])
+            self.assertEqual(lan.get("/api/systems").status_code, 200)
+            bearer = lan.get("/api/asset-ledger/table-catalog", headers={"Authorization": "Bearer sample"})
+            self.assertEqual(bearer.json()["detail"]["code"], "AUTH_HTTPS_REQUIRED")
+            self.assertEqual(self.post(lan, "logout").status_code, 200)
+            self.assertEqual(lan.get("/api/systems").status_code, 401)
+
     def test_password_change_revokes_every_session(self):
         self.assertTrue(auth.initialize_admin(self.factory))
         self.login(self.client, "admin")
@@ -195,6 +217,7 @@ class AuthenticationTests(unittest.TestCase):
                 patch.object(review_task_router, "UPLOAD_DIR", uploads),
                 patch.object(review_upload_service, "UPLOAD_DIR", uploads),
                 TestClient(proxy, base_url=self.origin, client=("127.0.0.1", 8001)) as client,
+                TestClient(proxy, base_url="http://192.0.2.86:8000", client=("192.0.2.21", 8002)) as lan,
             ):
                 denied = self.post(remote, "login", {"username": "admin", "password": "admin"}, **{
                     "X-Settings-Client": "127.0.0.1", "X-Forwarded-For": "127.0.0.1", "X-Forwarded-Proto": "https",
@@ -211,6 +234,8 @@ class AuthenticationTests(unittest.TestCase):
                 self.assertEqual(self.login(client, "admin").status_code, 200)
                 self.assertEqual(client.post(path, json=payload, headers=origin).status_code, 403)
                 self.assertEqual(self.change(client, "Some strong passphrase").status_code, 200)
+                self.assertEqual(self.login(lan, "Some strong passphrase").status_code, 200)
+                self.assertEqual(lan.get("/api/systems").status_code, 200)
                 anonymous = TestClient(proxy, base_url=self.origin, client=("127.0.0.1", 8002))
                 try:
                     self.assertEqual(anonymous.get("/api/systems").status_code, 401)

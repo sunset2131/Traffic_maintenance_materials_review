@@ -109,10 +109,10 @@ class AuthenticationMiddleware:
         return await self.app(scope, receive, no_cache)
 
     def _check_transport(self, request):
-        local, secure, authority = _request_context(request)
+        _, secure, authority = _request_context(request)
         service = bool(request.headers.get("authorization"))
-        if not secure and (not local or service):
-            raise auth.AuthError(403, "AUTH_HTTPS_REQUIRED", "请使用 HTTPS 访问平台或从服务器本机登录。")
+        if not secure and service:
+            raise auth.AuthError(403, "AUTH_HTTPS_REQUIRED", "台账服务凭证须通过 HTTPS 使用。")
         needs_origin = request.method not in _SAFE_METHODS and (not service or "origin" in request.headers)
         if not authority or (needs_origin and not _allow_origin(request, authority)):
             raise auth.AuthError(403, "AUTH_ORIGIN_FORBIDDEN", "请从平台当前地址发起请求。")
