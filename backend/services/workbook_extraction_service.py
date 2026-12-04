@@ -28,6 +28,7 @@ from services.asset_ledger.validation import is_ignorable_k8s_matrix_row, is_k8s
 from services.asset_ledger.registry import NEW_OS_TABLES, TABLES, WORKBOOK_TABLES, normalize_header
 from services.asset_ledger import validation
 from services.material_workbooks import NEW_FILENAMES, TEMPLATE_VERSION, account_filename, password_header
+from services.workbook_header_view import apply_current_header_view
 
 logger = logging.getLogger(__name__)
 MAX_MEMBERS = 5000
@@ -458,13 +459,18 @@ def list_run_extractions(
     metadata_only: bool = False,
     workbook_type: str | None = None,
     review_domain: str | None = None,
+    header_view: str = "original",
+    header_sheet_name: str | None = None,
 ) -> dict | None:
     system = db.get(System, system_id)
     if system is None:
         return None
     category_filter = normalize_review_domain_filter(review_domain)
+    header_sources = [] if header_view == "current" and not summary_only else None
     if run_id is None and category_filter == "all":
-        return _list_merged_domain_extractions(db, system, summary_only=summary_only, metadata_only=metadata_only, workbook_type=workbook_type)
+        return _list_merged_domain_extractions(db, system, summary_only=summary_only, metadata_only=metadata_only,
+                                               workbook_type=workbook_type, header_sources=header_sources,
+                                               header_sheet_name=header_sheet_name)
     if category_filter == "all":
         category_filter = None
     run_query = select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.system_id == system_id)
@@ -479,11 +485,21 @@ def list_run_extractions(
     run = db.scalar(run_query) if (run_id or category_filter or system.latest_run_id) else None
     if run is None or run.system_id != system_id:
         return {"not_found": True}
+    result = _read_run_extractions(db, system, run, summary_only=summary_only, metadata_only=metadata_only,
+                                   workbook_type=workbook_type, header_sources=header_sources)
+    if header_sources is not None:
+        apply_current_header_view(header_sources, header_sheet_name)
+    return result
+
+
+def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workbook_type, header_sources):
     statement = select(WorkbookExtraction).options(defer(WorkbookExtraction.comparison_json), defer(WorkbookExtraction.summary_input_json)).where(WorkbookExtraction.review_run_id == run.id)
     if summary_only:
         statement = statement.options(defer(WorkbookExtraction.sheets_json), defer(WorkbookExtraction.changes_json)).where(WorkbookExtraction.workbook_type.in_(SUMMARY_WORKBOOK_KINDS))
     elif metadata_only:
-        statement = statement.options(defer(WorkbookExtraction.sheets_json), defer(WorkbookExtraction.changes_json))
+        statement = statement.options(defer(WorkbookExtraction.sheets_json))
+        if header_sources is None:
+            statement = statement.options(defer(WorkbookExtraction.changes_json))
     elif workbook_type:
         statement = statement.where(WorkbookExtraction.workbook_type == workbook_type)
     records = {r.workbook_type: r for r in db.execute(statement).scalars()}
@@ -505,8 +521,12 @@ def list_run_extractions(
             sheets = metadata if isinstance(metadata, list) else []
         else:
             sheets = _loads_json(row.sheets_json, [])
-        changes = {} if (summary_only or metadata_only) else _loads_json(row.changes_json, {})
-        item = {"status": row.status, "source_run_id": row.source_run_id, "source_file": row.source_file, "sheets": sheets if isinstance(sheets, list) else [], "changes": changes if isinstance(changes, dict) else {}, "error": _error(row.error_code, row.error_message)}
+        changes = _loads_json(row.changes_json, {}) if header_sources is not None or not (summary_only or metadata_only) else {}
+        if not isinstance(changes, dict):
+            changes = {}
+        item = {"status": row.status, "source_run_id": row.source_run_id, "source_file": row.source_file, "sheets": sheets if isinstance(sheets, list) else [], "changes": {} if metadata_only else changes, "error": _error(row.error_code, row.error_message)}
+        if header_sources is not None and row.status in {"ready", "inherited", "stale"}:
+            header_sources.append((kind, changes.get("template_version"), item["sheets"]))
         if kind == "assets" or (kind == "devices" and row.summary_status):
             summary_row = row
             if row.summary_inherited and row.summary_status in {"pending", "generating"} and row.summary_source_run_id:
@@ -515,20 +535,27 @@ def list_run_extractions(
         workbooks[kind] = item
     k8s_statement = select(K8SWorkbookExtraction).options(defer(K8SWorkbookExtraction.comparison_json)).where(K8SWorkbookExtraction.review_run_id == run.id)
     if metadata_only:
-        k8s_statement = k8s_statement.options(defer(K8SWorkbookExtraction.sheets_json), defer(K8SWorkbookExtraction.changes_json))
+        k8s_statement = k8s_statement.options(defer(K8SWorkbookExtraction.sheets_json))
+        if header_sources is None:
+            k8s_statement = k8s_statement.options(defer(K8SWorkbookExtraction.changes_json))
     k8s_row = db.scalar(k8s_statement) if not summary_only and workbook_type in (None, "k8s") else None
     if k8s_row is not None:
         k8s_sheets = _loads_json(k8s_row.metadata_json, []) if metadata_only else _loads_json(k8s_row.sheets_json, [])
         if metadata_only and not k8s_sheets and k8s_row.status in {"ready", "inherited", "stale"}:
             k8s_sheets = _sheet_metadata(_loads_json(k8s_row.sheets_json, []))
-        workbooks["k8s"] = {"status": k8s_row.status, "source_run_id": k8s_row.source_run_id, "source_file": k8s_row.source_file, "sheets": k8s_sheets, "changes": _loads_json(k8s_row.changes_json, {}) if not metadata_only else {}, "error": _error(k8s_row.error_code, k8s_row.error_message)}
+        changes = _loads_json(k8s_row.changes_json, {}) if header_sources is not None or not metadata_only else {}
+        workbooks["k8s"] = {"status": k8s_row.status, "source_run_id": k8s_row.source_run_id, "source_file": k8s_row.source_file, "sheets": k8s_sheets, "changes": {} if metadata_only else changes, "error": _error(k8s_row.error_code, k8s_row.error_message)}
+        if header_sources is not None and k8s_row.status in {"ready", "inherited", "stale"}:
+            header_sources.append(("k8s", changes.get("template_version") if isinstance(changes, dict) else None, k8s_sheets))
     category = category_fields(_run_review_domain(run))
     return {"system_id": system.id, "review_run_id": run.id, "run_no": run.run_no, "domain_run_no": run.domain_run_no or run.run_no, **category, "workbooks": workbooks}
 
 
-def _list_merged_domain_extractions(db: Session, system: System, *, summary_only: bool, metadata_only: bool, workbook_type: str | None) -> dict:
+def _list_merged_domain_extractions(db: Session, system: System, *, summary_only: bool, metadata_only: bool,
+                                    workbook_type: str | None, header_sources, header_sheet_name) -> dict:
     runs = db.scalars(
-        select(ReviewRun).options(load_only(ReviewRun.id, ReviewRun.domain, ReviewRun.review_domain))
+        select(ReviewRun).options(load_only(ReviewRun.id, ReviewRun.domain, ReviewRun.review_domain,
+                                           ReviewRun.run_no, ReviewRun.domain_run_no))
         .where(ReviewRun.id.in_(latest_run_ids(system.id)))
     ).all()
     latest = {}
@@ -536,15 +563,16 @@ def _list_merged_domain_extractions(db: Session, system: System, *, summary_only
         latest.setdefault(_run_review_domain(run), run)
     results = []
     for category, run in sorted(latest.items()):
-        item = list_run_extractions(
-            db, system.id, run.id, summary_only=summary_only,
-            metadata_only=metadata_only, workbook_type=workbook_type,
+        item = _read_run_extractions(
+            db, system, run, summary_only=summary_only, metadata_only=metadata_only,
+            workbook_type=workbook_type, header_sources=header_sources,
         )
-        if item and not item.get("not_found"):
-            item["source_review_domain"] = category
-            results.append(item)
+        item["source_review_domain"] = category
+        results.append(item)
     if not results:
         return {"system_id": system.id, "review_run_id": None, "run_no": None, "domain": None, "review_domain": "all", "system_type": None, "review_domains": [], "business_domains": [], "system_types": [], "source_runs": [], "workbooks": {}}
+    if header_sources is not None:
+        apply_current_header_view(header_sources, header_sheet_name)
     merged = {
         "system_id": system.id,
         "review_run_id": None,
@@ -594,6 +622,8 @@ def _merge_workbook_sheets(target: list[dict], source: list[dict], review_domain
             current = {"name": name, "headers": list(sheet.get("headers") or []), "rows": []}
             target.append(current)
             by_name[name] = current
+        if sheet.get("headers_projected"):
+            current["headers_projected"] = True
         if sheet.get("images"):
             current.setdefault("images", []).extend(
                 {**image, "source_review_domain": review_domain, "source_run_id": source_run_id}

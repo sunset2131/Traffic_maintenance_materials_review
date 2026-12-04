@@ -1,6 +1,7 @@
 """Run-scoped standardized workbook extraction APIs."""
 import json
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -23,6 +24,7 @@ from services.request_runtime import run_heavy
 router = APIRouter(tags=["标准清单信息"])
 logger = logging.getLogger(__name__)
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+HeaderView = Literal["original", "current"]
 
 
 def _download_snapshot(system_id, run_id, export_type, review_domain=None):
@@ -57,12 +59,12 @@ async def download_extractions(system_id: int, run_id: int | None = Query(None, 
     return await run_heavy(_download_snapshot, system_id, run_id, "extractions", review_domain)
 
 
-def _extraction_response(system_id, run_id, mode="full", workbook_type=None, sheet_name=None, offset=0, limit=100, query="", review_domain=None, source_review_domain=None):
+def _extraction_response(system_id, run_id, mode="full", workbook_type=None, sheet_name=None, offset=0, limit=100, query="", review_domain=None, source_review_domain=None, header_view="original"):
     source_domain = normalize_review_domain_filter(source_review_domain)
     try:
         with SessionLocal() as db:
             if mode in {"summary", "rows", "metadata"}:
-                result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary", metadata_only=mode == "metadata", workbook_type=workbook_type, review_domain=review_domain)
+                result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary", metadata_only=mode == "metadata", workbook_type=workbook_type, review_domain=review_domain, header_view=header_view, header_sheet_name=sheet_name)
             else:
                 result = list_run_extractions(db, system_id, run_id, review_domain=review_domain)
     except ReviewDomainError:
@@ -84,6 +86,7 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
                     "name": sheet["name"],
                     "headers": sheet.get("headers", []),
                     "row_count": sheet.get("row_count", len(sheet.get("rows", []))),
+                    **({"headers_projected": True} if sheet.get("headers_projected") else {}),
                     **({"images": sheet.get("images", []),
                         "image_preview_restricted": setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED)}
                        if sheet["name"] == TOPOLOGY_SHEET else {}),
@@ -102,6 +105,8 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
         search = query.strip().casefold()
         matches = [row for row in scoped_rows if any(search in str(value.get("formula", "") if isinstance(value, dict) else value).casefold() for value in row.get("values", []) if value is not None)] if search else scoped_rows
         result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "workbook_type": workbook_type, "sheet_name": sheet_name, "headers": sheet.get("headers", []), "row_count": len(rows), "total": len(matches), "offset": offset, "limit": limit, "source_review_domain": source_domain or "all", "rows": matches[offset:offset + limit]}
+        if sheet.get("headers_projected"):
+            result["headers_projected"] = True
     if mode == "full":
         result["summary"] = extraction_summary(result)
     result.update(category)
@@ -114,13 +119,13 @@ async def get_system_extractions(system_id: int, run_id: int | None = Query(None
 
 
 @router.get("/systems/{system_id}/extractions/metadata")
-async def get_extraction_metadata(system_id: int, run_id: int | None = Query(None, ge=1), review_domain: str | None = Query(None)):
-    return await run_heavy(_extraction_response, system_id, run_id, "metadata", None, None, 0, 100, "", review_domain)
+async def get_extraction_metadata(system_id: int, run_id: int | None = Query(None, ge=1), review_domain: str | None = Query(None), header_view: HeaderView = "original"):
+    return await run_heavy(_extraction_response, system_id, run_id, "metadata", None, None, 0, 100, "", review_domain, None, header_view)
 
 
 @router.get("/systems/{system_id}/extractions/rows")
-async def get_extraction_rows(system_id: int, workbook_type: str = Query(..., pattern="^(interfaces|assets|k8s|devices|accounts)$"), sheet_name: str = Query(..., min_length=1, max_length=200), run_id: int | None = Query(None, ge=1), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), q: str = Query("", max_length=200), review_domain: str | None = Query(None), source_review_domain: str | None = Query(None)):
-    return await run_heavy(_extraction_response, system_id, run_id, "rows", workbook_type, sheet_name, offset, limit, q, review_domain, source_review_domain)
+async def get_extraction_rows(system_id: int, workbook_type: str = Query(..., pattern="^(interfaces|assets|k8s|devices|accounts)$"), sheet_name: str = Query(..., min_length=1, max_length=200), run_id: int | None = Query(None, ge=1), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), q: str = Query("", max_length=200), review_domain: str | None = Query(None), source_review_domain: str | None = Query(None), header_view: HeaderView = "original"):
+    return await run_heavy(_extraction_response, system_id, run_id, "rows", workbook_type, sheet_name, offset, limit, q, review_domain, source_review_domain, header_view)
 
 
 def _topology_picture_response(system_id: int, run_id: int, image_id: str):

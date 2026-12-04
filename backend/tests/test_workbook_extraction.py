@@ -452,6 +452,130 @@ class WorkbookExtractionTest(unittest.TestCase):
             full = client.get(prefix).json()
             self.assertEqual(full["workbooks"]["interfaces"]["sheets"][0]["rows"], rows)
 
+    def test_legacy_header_view_aligns_metadata_rows_and_preserves_original(self):
+        old_headers = ["名称", "规格", "交维情况", "登录端口", "业务网IPV4"]
+        formula = {"formula": "=A2", "cached": False}
+        rows = [
+            {"row_number": 2, "values": ["cloud-1", "8C16G", False, 0, formula]},
+            {"row_number": 3, "values": ["sample", "【示例】", None, None, None]},
+        ]
+        with self.Session() as db:
+            system = System(system_key="legacy-columns", system_name="旧表头", normalized_name="旧表头", domain="B")
+            db.add(system)
+            db.flush()
+            run = self._domain_run(db, system, 1, "B")
+            extraction.stage_run_extractions(db, run, {"assets": {"status": "ready", "sheets": [
+                {"name": "云主机清单", "headers": old_headers, "rows": rows},
+                {"name": "物理主机清单", "headers": ["主机名", "物理机"], "rows": []},
+            ]}})
+            db.commit()
+            system_id, run_id = system.id, run.id
+        app = FastAPI()
+        app.include_router(router_module.router, prefix="/api")
+        statements = []
+
+        @event.listens_for(self.engine, "after_cursor_execute")
+        def collect(connection, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        with patch.object(router_module, "SessionLocal", self.Session), TestClient(app) as client:
+            prefix = f"/api/systems/{system_id}/extractions"
+            params = {"run_id": run_id, "header_view": "current"}
+            metadata = client.get(prefix + "/metadata", params=params).json()
+            self.assertFalse(any("sheets_json" in sql or "comparison_json" in sql for sql in statements))
+            cloud, physical = metadata["workbooks"]["assets"]["sheets"]
+            self.assertEqual(physical["row_count"], 0)
+            self.assertIn("物理机型号", physical["headers"])
+            params.update(workbook_type="assets", sheet_name="云主机清单")
+            formatted = client.get(prefix + "/rows", params=params).json()
+            self.assertTrue(cloud["headers_projected"] and formatted["headers_projected"])
+            self.assertEqual(cloud["headers"], formatted["headers"])
+            self.assertEqual(formatted["rows"][0]["row_number"], 2)
+            values = dict(zip(formatted["headers"], formatted["rows"][0]["values"]))
+            self.assertEqual(values["名称"], "cloud-1")
+            self.assertEqual(values["业务网IPV4"], formula)
+            self.assertIs(values["交维情况"], False)
+            self.assertEqual(values["登录端口"], 0)
+            self.assertIsNone(values["资源池"])
+            self.assertTrue(formatted["rows"][1]["is_sample"])
+            self.assertEqual(client.get(prefix + "/rows", params={**params, "q": "8C16G"}).json()["total"], 0)
+            params.pop("header_view")
+            original = client.get(prefix + "/rows", params=params).json()
+            self.assertEqual(original["headers"], old_headers)
+            self.assertEqual(original["rows"], rows)
+            self.assertEqual(client.get(prefix + "/rows", params={**params, "header_view": "unknown"}).status_code, 422)
+            export = client.get(prefix + ".xlsx", params={"run_id": run_id})
+            with io.BytesIO(export.content) as data:
+                workbook = load_workbook(data, read_only=True)
+                self.assertEqual(list(next(workbook.worksheets[1].values)), old_headers)
+                workbook.close()
+
+    def test_legacy_header_view_aligns_multi_domain_groups_before_paging(self):
+        current = list(reversed(CURRENT_HEADERS["physical_host"]))
+        with self.Session() as db:
+            system = System(system_key="merged-legacy-columns", system_name="多域表头", normalized_name="多域表头", domain="B")
+            db.add(system)
+            db.flush()
+            b_run = self._domain_run(db, system, 1, "B")
+            extraction.stage_run_extractions(db, b_run, prepared=extraction.prepare_run_extractions(db, b_run, {
+                "assets": {"status": "ready", "sheets": [
+                    {"name": "物理主机清单", "headers": [label for label, _ in current], "rows": [
+                        {"row_number": 5, "values": [{"physical_machine": "型号 B", "resource_pool": "资源池 B"}.get(field) for _, field in current]},
+                    ]},
+                    {"name": "云主机清单", "headers": ["名称", "无法确认的列"], "rows": [{"row_number": 2, "values": ["B", "原值"]}]},
+                ]},
+            }, template_version=TEMPLATE_VERSION))
+            db.flush()
+            s_run = self._domain_run(db, system, 2, "S")
+            extraction.stage_run_extractions(db, s_run, {"assets": {"status": "ready", "sheets": [
+                {"name": "物理主机清单", "headers": ["主机名", "物理机"], "rows": [{"row_number": 8, "values": ["S", "型号 S"]}]},
+                {"name": "云主机清单", "headers": ["名称", "规格"], "rows": [{"row_number": 2, "values": ["S", "旧规格"]}]},
+            ]}})
+            db.commit()
+            system_id, b_id, s_id = system.id, b_run.id, s_run.id
+        app = FastAPI()
+        app.include_router(router_module.router, prefix="/api")
+        with patch.object(router_module, "SessionLocal", self.Session), TestClient(app) as client:
+            prefix = f"/api/systems/{system_id}/extractions"
+            scope = {"review_domain": "all", "header_view": "current"}
+            metadata = client.get(prefix + "/metadata", params=scope).json()
+            physical, cloud = metadata["workbooks"]["assets"]["sheets"]
+            params = {**scope, "workbook_type": "assets", "sheet_name": "物理主机清单"}
+            merged = client.get(prefix + "/rows", params=params).json()
+            self.assertEqual(physical["headers"], merged["headers"])
+            self.assertEqual([row["source_run_id"] for row in merged["rows"]], [b_id, s_id])
+            self.assertEqual([row["row_number"] for row in merged["rows"]], [5, 8])
+            self.assertEqual([row["values"][merged["headers"].index("物理机型号")] for row in merged["rows"]], ["型号 B", "型号 S"])
+            filtered = client.get(prefix + "/rows", params={**params, "source_review_domain": "S", "q": "型号 S", "limit": 1}).json()
+            self.assertEqual(filtered["rows"], merged["rows"][1:])
+            self.assertEqual(cloud["headers"], ["名称", "无法确认的列", "规格"])
+            self.assertNotIn("headers_projected", cloud)
+            params = {key: value for key, value in params.items() if key != "review_domain"}
+            single = client.get(prefix + "/rows", params={**params, "run_id": b_id}).json()
+            self.assertEqual(single["headers"], [label for label, _ in current])
+            self.assertNotIn("headers_projected", single)
+
+    def test_legacy_header_view_keeps_os_devices_and_ambiguous_columns(self):
+        legacy_device = {"name": "交维设备清单", "headers": ["主机名", "业务IP"], "rows": [{"row_number": 2, "values": ["os-1", "10.0.0.1"]}]}
+        account = {"name": "主机账号清单", "headers": ["主机IP", "用户名", "用途"], "rows": [{"row_number": 2, "values": ["10.0.0.1", "ops", "巡检"]}]}
+        duplicate = {"name": "文件系统规划", "headers": ["主机名/主机组", "挂载点&目录", "挂载点&目录"], "rows": []}
+        with self.Session() as db:
+            system = System(system_key="os-legacy-columns", system_name="旧 OS 清单", normalized_name="旧 OS 清单", domain="S", review_domain="S-OS")
+            db.add(system)
+            db.flush()
+            run = self._domain_run(db, system, 1, "S")
+            run.review_domain = "S-OS"
+            extraction.stage_run_extractions(db, run, {
+                "devices": {"status": "ready", "sheets": [legacy_device, duplicate]},
+                "accounts": {"status": "ready", "sheets": [account]},
+            })
+            db.flush()
+            result = extraction.list_run_extractions(db, system.id, run.id, header_view="current")["workbooks"]
+        self.assertEqual(result["devices"]["sheets"], [legacy_device, duplicate])
+        accounts, = result["accounts"]["sheets"]
+        values = dict(zip(accounts["headers"], accounts["rows"][0]["values"]))
+        self.assertEqual((values["IP"], values["用户名"], values["路径目录"]), ("10.0.0.1", "ops", None))
+
     def test_large_snapshot_serializes_in_worker_while_queries_respond(self):
         from contextlib import nullcontext
         from fastapi.responses import JSONResponse

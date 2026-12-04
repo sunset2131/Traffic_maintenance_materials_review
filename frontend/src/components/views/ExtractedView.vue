@@ -273,6 +273,7 @@
             </span>
             <span v-if="isTopologySheet">共 <strong class="font-semibold text-slate-700">{{ topologyImages.length }}</strong> 张图片</span>
             <span v-else>共 <strong class="font-semibold text-slate-700">{{ currentSheet.row_count }}</strong> 条记录 · <strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列</span>
+            <span v-if="currentSheet.headers_projected" class="text-xs text-slate-500">旧数据格式已兼容</span>
             <span
               v-if="currentSheet.sourceType === 'accounts'"
               class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500 border border-slate-200/60"
@@ -308,6 +309,15 @@
             <span v-if="searchQuery && !isTopologySheet" class="text-xs sm:text-[0.8125rem] text-slate-500">
               筛选出 <strong class="text-blue-600 font-semibold">{{ totalRows }}</strong> 条符合条件
             </span>
+            <button
+              v-if="!isTopologySheet && (currentSheet.headers_projected || headerView === 'original')"
+              type="button"
+              class="btn h-8 px-2.5 text-xs text-slate-700"
+              :disabled="loading"
+              @click="toggleHeaderView"
+            >
+              {{ headerView === 'current' ? '原始表头' : '新版表头' }}
+            </button>
             <button
               v-if="!isTopologySheet"
               type="button"
@@ -759,6 +769,7 @@ const ledgerOpen = ref(false)
 const tableExpanded = ref(false)
 const selectedCategory = ref('all') // 'all' 或 WORKBOOK_LABELS 中的工作簿类型
 const activeIdx = ref(0)
+const headerView = ref('current')
 // 只由【示例】填表说明行组成的工作表：屏蔽后没有任何真实数据，直接不展示页签。
 const sampleOnlySheets = ref(new Set())
 const SAMPLE_PROBE_MAX_ROWS = 20
@@ -808,6 +819,7 @@ const scope = computed(() => scopeParams({
   reviewDomain: props.reviewDomain,
   runId: props.runId,
 }))
+const extractionScope = computed(() => ({ ...scope.value, header_view: headerView.value }))
 
 // 合并模式各域最新轮次：{ review_domain, review_run_id, run_no, domain_run_no }
 const sourceRuns = computed(() => (isMerged.value ? extractions.value.source_runs : []))
@@ -1002,6 +1014,7 @@ function rowSourceTitle(row) {
 
 // 材料模板里用来做填表说明的【示例】行会被当成真实数据提取出来；它不属于交维内容，展示时直接屏蔽。
 function isSampleRow(row) {
+  if (row?.is_sample === true) return true
   return (row?.values || []).some((value) => {
     if (typeof value === 'string') return value.includes('【示例】')
     if (isFormula(value)) return String(value.formula || '').includes('【示例】')
@@ -1033,7 +1046,7 @@ function resetSampleProbes() {
 // 行数较多的表一定有真实数据，不必额外请求；探测失败就保留页签，打开时再按实际行判断。
 async function probeSampleOnlySheets() {
   if (!props.systemId) return
-  const scopeValue = scope.value
+  const scopeValue = extractionScope.value
   const targets = allSheets.value.filter((sheet) => {
     const count = Number(sheet.row_count)
     return count > 0 && count <= SAMPLE_PROBE_MAX_ROWS && !sampleOnlySheets.value.has(sheetKey(sheet))
@@ -1194,7 +1207,7 @@ async function loadRows() {
   pageRows.value = []
   rowError.value = ''
   const sheet = currentSheet.value
-  if (!sheet || sheet.isTopology || !props.systemId) {
+  if (loading.value || !sheet || sheet.isTopology || !props.systemId) {
     totalRows.value = 0
     rowLoading.value = false
     return
@@ -1202,7 +1215,7 @@ async function loadRows() {
   rowLoading.value = true
   try {
     const result = await fetchExtractionRows(props.systemId, {
-      ...scope.value,
+      ...extractionScope.value,
       workbook_type: sheet.sourceType, sheet_name: sheet.name,
       offset: page.value * PAGE_SIZE, limit: PAGE_SIZE, q: appliedSearch.value,
       source_review_domain: sourceDomainFilter.value,
@@ -1231,8 +1244,9 @@ async function loadRows() {
 
 let watchedSheet = currentSheet.value
 watch([currentSheet, page, sourceDomainFilter, appliedSearch], ([sheet]) => {
-  if (sheet !== watchedSheet) {
-    watchedSheet = sheet
+  const sheetChanged = sheetKey(sheet) !== sheetKey(watchedSheet)
+  watchedSheet = sheet
+  if (sheetChanged) {
     if (page.value !== 0) {
       page.value = 0
       return
@@ -1366,8 +1380,17 @@ function summaryStatusBadgeClass(status) {
   return 'bg-slate-100 text-slate-600 border-slate-200/60'
 }
 
-async function loadData(resetPoll = true) {
+function toggleHeaderView() {
+  if (loading.value) return
+  headerView.value = headerView.value === 'current' ? 'original' : 'current'
+  page.value = 0
+  loadData(true, sheetKey(currentSheet.value))
+}
+
+async function loadData(resetPoll = true, selectedSheetKey = null) {
   dataController?.abort()
+  rowsController?.abort()
+  pageRows.value = []
   clearTimeout(pollTimer)
   if (!props.systemId) {
     loading.value = false
@@ -1384,9 +1407,13 @@ async function loadData(resetPoll = true) {
   }
   error.value = ''
   try {
-    const res = await fetchExtractionMetadata(props.systemId, scope.value, controller.signal)
+    const res = await fetchExtractionMetadata(props.systemId, extractionScope.value, controller.signal)
     if (controller.signal.aborted) return
     extractions.value = res
+    if (selectedSheetKey) {
+      const index = displaySheets.value.findIndex((sheet) => sheetKey(sheet) === selectedSheetKey)
+      if (index >= 0) activeIdx.value = index
+    }
     // 稍后再探测示例表，先让当前工作表的数据请求拿到队列，避免首屏被探测请求拖慢。
     clearTimeout(probeTimer)
     probeTimer = setTimeout(probeSampleOnlySheets, 1200)
@@ -1501,6 +1528,8 @@ watch(
     rowsController?.abort()
     extractions.value = null
     activeIdx.value = 0
+    headerView.value = 'current'
+    page.value = 0
     clearTimeout(searchTimer)
     searchQuery.value = ''
     appliedSearch.value = ''

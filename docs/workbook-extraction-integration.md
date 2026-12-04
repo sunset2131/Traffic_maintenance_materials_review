@@ -102,6 +102,12 @@ curl -OJ "http://192.168.70.86:9089/api/systems/5/extractions.xlsx?run_id=14"
 
 BM/S 返回 `workbooks.interfaces`、`workbooks.assets`；提交可选容器清单时另有 `workbooks.k8s`。新版 BM 用 `8.资产配置管理/8.2 容器资产清单.xlsx`，S 用 `5.资产配置管理/5.2 容器资产清单.xlsx`。元数据、分页行及导出接口同样支持 S 域容器清单；上传轮次未提供可选表则省略该键，历史轮次保留。S-OS 返回 `workbooks.devices`、`workbooks.accounts`，设备工作表随轮次模板版本返回。新版「系统信息」用于异步生成概述，6.1 监控清单仅用于审核。
 
+### 历史清单表头
+
+`/extractions/metadata` 和 `/extractions/rows` 均接受可选参数 `header_view=original|current`，默认 `original`。信息提取页面默认请求 `current`，并可切换「原始表头」。调用方应将同一模式传给元数据及分页接口，继续按 `headers` 的下标读取 `values`。
+
+可安全对齐的旧表会按新版列序返回，新增列值为 `null`。实际对齐的工作表元数据和分页结果附 `headers_projected: true`，页面据此显示「旧数据格式已兼容」。旧列中的示例标记会随行保存在 `is_sample`。多域查询在合并前对齐，搜索基于当前模式返回的字段值。旧 OS 单设备表及无法安全匹配的表继续提供原始表头。完整快照和 XLSX 下载始终读取原始数据。
+
 ## 字段映射
 
 以下映射依据当前 BM/S V2.1 与 OS V1 模板的实际表头。接口保留表头换行、空白和全角括号，下表以 `<换行>` 表示换行。字段可能为空，不得用访问域名、系统名称或模块名猜测补齐主机信息。
