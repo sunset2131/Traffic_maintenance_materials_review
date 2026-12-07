@@ -18,7 +18,7 @@
 1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含 `20261203_01` 迁移。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。
 2. 覆盖应用文件和完整前端构建。在服务器项目根目录 `.env` 中设置安全随机生成的 32 字节 URL-safe Base64 `SETTINGS_ENCRYPTION_KEY`；也可以配置为后端进程环境变量，进程环境变量优先。该密钥在程序启动时读取，修改后必须重启后端。妥善备份并长期保留，变更密钥会导致 PostgreSQL 中已有的加密凭证无法解密。缺少密钥时页面不能保存新的 PostgreSQL 凭证覆盖。
 3. 在项目根目录执行 `.\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_database.py upgrade` 和 `check`，成功后执行 `.\project.bat --start`。
-4. 打开 `/settings`，测试现有 AI 和 SMTP。测试邮件须显式填写允许的测试收件地址。新凭证通过内网 HTTPS 提交，本机回环地址可用 HTTP 做管理员本机测试。
+4. 打开 `/settings`，测试现有 AI 和 SMTP。测试邮件须显式填写允许的测试收件地址。设置页面可通过内网 HTTP 或 HTTPS 访问；凭证操作仍要求管理员登录、请求来自允许的内网网段并通过同源校验。
 
 | 部署键 | 用途 |
 | --- | --- |
@@ -29,7 +29,7 @@
 | `SETTINGS_TOOL_ROOTS` | 办公工具目录列表。Windows 用分号分隔，默认也检查 Program Files 下的安装。保留有效的已配置工具路径。 |
 | `SETTINGS_DIRECTORY_ROOTS` | 服务器允许的业务目录根路径，Windows 用分号分隔。 |
 
-设置接口仅允许已登录的管理员从内网访问，提交请求需通过同源校验。AI、SMTP、数据库和代理的目标地址无需预登记，旧 `SETTINGS_ALLOWED_TARGETS` 已不再读取。服务仍校验地址格式和 DNS 解析。新增 AI 目标须使用 HTTPS，更换地址时应同时填写匹配的凭证。提交或测试新凭证使用 HTTPS 或服务器本机回环入口。
+设置接口仅允许已登录的管理员从内网访问，提交请求需通过同源校验。设置页面允许使用内网 HTTP，不强制 HTTPS。AI、SMTP、数据库和代理的目标地址无需预登记，旧 `SETTINGS_ALLOWED_TARGETS` 已不再读取。服务仍校验地址格式和 DNS 解析。新增 AI 目标须使用 HTTPS（这是平台访问 AI 服务的外发连接要求，与浏览器访问设置页面的协议无关），更换地址时应同时填写匹配的凭证。
 
 启动项保存成功后，页面显示待生效值。若端口或数据库配置导致启动失败，先停止服务，再由服务器运维人员用 `.env.settings-backup` 或上线前备份恢复 `.env`，核验数据库结构和端口后启动。切换数据库或目录前，需要预先迁移业务数据。`.env.settings-backup` 可能包含凭证，应与实际 `.env` 同等保护。
 

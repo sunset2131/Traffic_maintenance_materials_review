@@ -1,15 +1,14 @@
 import json
 import time
 from threading import BoundedSemaphore, Lock
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from services.runtime_settings.boundary import request_authority, settings_client
-from services.runtime_settings.catalog import FIELDS, GROUPS, SettingsError
+from services.runtime_settings.boundary import settings_client
+from services.runtime_settings.catalog import GROUPS, SettingsError
 
 
 router = APIRouter(prefix="/settings", tags=["运行设置"])
@@ -54,17 +53,6 @@ async def _payload(request):
     return data
 
 
-def _check_secret_transport(request, client, payload):
-    changes = payload.get("changes")
-    if not isinstance(changes, dict) or not any(
-        key in FIELDS and FIELDS[key].secret and isinstance(change, dict) and change.get("action") == "set"
-        for key, change in changes.items()
-    ):
-        return
-    if urlsplit(request_authority(request)).scheme != "https" and client not in {"127.0.0.1", "::1"}:
-        raise SettingsError("请通过内网 HTTPS 页面修改或测试凭证。", status=403)
-
-
 @router.get("")
 def get_settings(request: Request):
     try:
@@ -79,7 +67,6 @@ async def save_settings(group: str, request: Request):
     try:
         client = settings_client(request, write=True)
         payload = await _payload(request)
-        _check_secret_transport(request, client, payload)
         result = await run_in_threadpool(_runtime(request).save, group, payload, client)
         return _response(result)
     except SettingsError as error:
@@ -144,7 +131,6 @@ async def test_settings(group: str, request: Request):
     try:
         client = settings_client(request, write=True)
         payload = await _payload(request)
-        _check_secret_transport(request, client, payload)
         result = await run_in_threadpool(_run_probe, group, payload, client, _runtime(request))
         return _response(result)
     except SettingsError as error:

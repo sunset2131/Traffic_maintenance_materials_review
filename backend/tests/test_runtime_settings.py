@@ -153,8 +153,8 @@ class SettingsPostgreSQLTests(unittest.TestCase):
                 app = FastAPI()
                 app.state.runtime_settings = runtime
                 app.include_router(router, prefix="/api")
-                with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50900)) as client:
-                    http = {"origin": "http://127.0.0.1:8000"}
+                with TestClient(app, base_url="http://10.10.0.10:8000", client=("10.10.0.20", 50900)) as client:
+                    http = {"origin": "http://10.10.0.10:8000"}
                     start = client.get("/api/settings").json()
                     group = next(item for item in start["groups"] if item["key"] == "review_ai")
                     payload = {
