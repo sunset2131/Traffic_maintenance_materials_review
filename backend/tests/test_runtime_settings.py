@@ -20,12 +20,28 @@ from db.schema import require_current_schema, upgrade_schema
 from services.runtime_settings.boundary import settings_client
 from services.runtime_settings.catalog import ALIASES, FIELDS, SettingsError, resolve_values
 from services.runtime_settings.env_file import parse_env, read_env_file, save_env, update_text
-from services.runtime_settings.runtime import SettingsRuntime
+from services.runtime_settings.runtime import SettingsRuntime, _settings_encryption_key
 from services.runtime_settings.store import decrypt_value, encrypt_value
 from settings_router import router
 
 
 class RuntimeSettingsTests(unittest.TestCase):
+    def test_settings_encryption_key_is_read_from_env_file_with_process_override(self):
+        key_in_file = base64.urlsafe_b64encode(bytes(range(32))).decode()
+        key_in_process = base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode()
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                _settings_encryption_key({}, {"SETTINGS_ENCRYPTION_KEY": key_in_file}),
+                key_in_file,
+            )
+            self.assertEqual(
+                _settings_encryption_key(
+                    {"SETTINGS_ENCRYPTION_KEY": key_in_process},
+                    {"SETTINGS_ENCRYPTION_KEY": key_in_file},
+                ),
+                key_in_process,
+            )
+
     def test_catalog_covers_env_example_and_supported_aliases(self):
         path = Path(__file__).resolve().parents[2] / ".env.example"
         self.assertFalse(read_env_file(path).values.keys() - FIELDS.keys())

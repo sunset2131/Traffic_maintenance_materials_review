@@ -24,6 +24,14 @@ TARGETS = {
 }
 
 
+def _settings_encryption_key(process_env, file_values):
+    return (
+        process_env.get("SETTINGS_ENCRYPTION_KEY")
+        or os.environ.get("SETTINGS_ENCRYPTION_KEY")
+        or file_values.get("SETTINGS_ENCRYPTION_KEY", "")
+    )
+
+
 class SettingsRuntime:
     def __init__(self, session_factory, path, process_env, *, build_path=None):
         self.session_factory = session_factory
@@ -32,9 +40,9 @@ class SettingsRuntime:
         self.build_path = build_path
         self.lock = RLock()
         self.token_key = secrets.token_bytes(32)
-        self.encryption_key = os.environ.get("SETTINGS_ENCRYPTION_KEY", "")
         self.reload_state = {"status": "ok", "message": ""}
         self.environment = read_env_file(self.path)
+        self.encryption_key = _settings_encryption_key(self.process_env, self.environment.values)
         self.attempted_content = self.environment.content
         self.observed_content = self.environment.content
         self.bootstrap, self.bootstrap_sources = resolve_values(self.process_env, self.environment.values, {})

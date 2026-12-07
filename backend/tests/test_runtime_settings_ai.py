@@ -272,6 +272,32 @@ process_worker.main()
         self.assertEqual(request.extensions["timeout"]["read"], 4.5)
         self.assertEqual(json.loads(request.content)["model"], "qa")
 
+    def test_review_worker_sends_opencode_go_session_headers(self):
+        url = "https://opencode.ai/inference/go/openai/v1"
+        self.values = {"AI_API_KEY": "go-test-key", "AI_BASE_URL": url}
+        requests = []
+
+        def reply(request):
+            requests.append(request)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                httpx.Client(transport=httpx.MockTransport(reply), trust_env=False) as http_client, \
+                patch.object(boundary, "validate_target", return_value=boundary.Endpoint("opencode.ai", 443, "192.0.2.1")), \
+                patch.object(boundary, "ai_http_client", return_value=http_client), \
+                config.settings_scope():
+            source = Path(temporary) / "request.json"
+            output = Path(temporary) / "response.json"
+            source.write_text('{"model":"glm-5.3-flash","messages":[]}')
+            process_worker._run("ai", str(source), str(output))
+            self.assertEqual(json.loads(output.read_text())["response"]["choices"][0]["message"]["content"], "ok")
+
+        request, = requests
+        self.assertEqual(str(request.url), url + "/chat/completions")
+        self.assertEqual(request.headers["Authorization"], "Bearer go-test-key")
+        self.assertEqual(request.headers["User-Agent"], "RegulatoryReview/1.0")
+        self.assertRegex(request.headers["x-opencode-session"], r"^[0-9a-f]{32}$")
+
     def test_managed_worker_uses_pinned_transport_and_sanitizes_errors(self):
         secret = "test-key-from-runtime"
         url = "https://qa.invalid/v1"

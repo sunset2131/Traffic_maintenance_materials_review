@@ -169,11 +169,9 @@ def validate_target(field, address, *, port=None):
         scheme = urlsplit(address).scheme if field != "SMTP_HOST" else ""
     except (ValueError, UnicodeError):
         raise SettingsError("请输入受支持的目标地址和端口。", fields={field: "地址或端口无效。"}) from None
-    allowed = set(os.environ.get("SETTINGS_ALLOWED_TARGETS", "").lower().replace(",", " ").split())
-    allowed_target = f"[{host}]:{number}" if ":" in host else f"{host}:{number}"
     bootstrap = _BOOTSTRAP_TARGETS.get(field) == (host, number, scheme)
-    if not bootstrap and (allowed_target not in allowed or (field.endswith("_BASE_URL") and scheme != "https")):
-        raise SettingsError("目标不在服务器允许的连接范围内。", fields={field: "目标未获准。"})
+    if not bootstrap and field.endswith("_BASE_URL") and scheme != "https":
+        raise SettingsError("新增 AI 服务地址须使用 HTTPS。", fields={field: "请填写 HTTPS 地址。"})
     try:
         addresses = socket.getaddrinfo(host, number, type=socket.SOCK_STREAM)
         for address in addresses:

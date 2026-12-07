@@ -210,7 +210,7 @@ const {
   loading: templatesLoading,
   error: templateError,
   downloadingId,
-  loadTemplates,
+  load: loadTemplates,
   download,
 } = useMaterialTemplates()
 
@@ -225,10 +225,10 @@ async function downloadTemplate(template) {
   const result = await download(template)
   if (result.ok) {
     templatesOpen.value = false
-  } else if (result.error) {
+  } else if (result.message) {
     emit('notify', {
       title: '模板下载失败',
-      message: result.error,
+      message: result.message,
       tone: 'bad',
     })
   }

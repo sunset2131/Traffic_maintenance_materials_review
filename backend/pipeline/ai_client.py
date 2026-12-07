@@ -10,6 +10,8 @@ import json
 import logging
 import threading
 from collections import OrderedDict
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 from openai import OpenAI
 
@@ -34,12 +36,26 @@ _UNSUPPORTED_MARKERS = (
 )
 
 
+def opencode_go_headers(base_url: str) -> dict[str, str]:
+    url = urlsplit(base_url)
+    if (
+        url.scheme == "https"
+        and url.netloc.lower() in {"opencode.ai", "opencode.ai:443"}
+        and url.path.rstrip("/") == "/inference/go/openai/v1"
+        and not (url.query or url.fragment)
+    ):
+        return {"User-Agent": "RegulatoryReview/1.0", "x-opencode-session": uuid4().hex}
+    return {}
+
+
 def build_openai_client(
     target_field, api_key, base_url, timeout, *, max_retries: int = 0, managed: bool | None = None,
 ) -> OpenAI:
     options = {}
     if managed is None:
         managed = bool(settings_values())
+    if headers := opencode_go_headers(base_url):
+        options["default_headers"] = headers
     if managed:
         from services.runtime_settings.boundary import ai_http_client, validate_target
 
@@ -47,8 +63,8 @@ def build_openai_client(
     try:
         return OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=max_retries, **options)
     except Exception:
-        if options:
-            options["http_client"].close()
+        if http_client := options.get("http_client"):
+            http_client.close()
         raise
 
 

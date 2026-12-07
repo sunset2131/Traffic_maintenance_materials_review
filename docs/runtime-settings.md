@@ -16,7 +16,7 @@
 ## 服务器升级
 
 1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含 `20261203_01` 迁移。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。
-2. 覆盖应用文件和完整前端构建。在服务器部署配置中为 `SETTINGS_ENCRYPTION_KEY` 提供安全随机生成的 32 字节 URL-safe Base64 密钥，妥善留存。若暂时缺少密钥，既有 `.env` 凭证仍可读取，页面不能保存新的 PostgreSQL 凭证覆盖。
+2. 覆盖应用文件和完整前端构建。在服务器项目根目录 `.env` 中设置安全随机生成的 32 字节 URL-safe Base64 `SETTINGS_ENCRYPTION_KEY`；也可以配置为后端进程环境变量，进程环境变量优先。该密钥在程序启动时读取，修改后必须重启后端。妥善备份并长期保留，变更密钥会导致 PostgreSQL 中已有的加密凭证无法解密。缺少密钥时页面不能保存新的 PostgreSQL 凭证覆盖。
 3. 在项目根目录执行 `.\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_database.py upgrade` 和 `check`，成功后执行 `.\project.bat --start`。
 4. 打开 `/settings`，测试现有 AI 和 SMTP。测试邮件须显式填写允许的测试收件地址。新凭证通过内网 HTTPS 提交，本机回环地址可用 HTTP 做管理员本机测试。
 
@@ -25,10 +25,11 @@
 | `SETTINGS_ALLOWED_CLIENT_CIDRS` | 可访问设置的网段，逗号分隔。未提供时允许回环和内网私有网段。 |
 | `SETTINGS_TRUSTED_PROXY_CIDRS` | 可信代理网段，逗号分隔，默认回环。普通客户端的转发头不用于确认来源。 |
 | `SETTINGS_ALLOWED_ORIGINS` | 允许提交设置的页面地址，空格分隔，写明方案、域名、端口。使用内网域名或 HTTPS 代理时按实际入口配置。 |
-| `SETTINGS_ALLOWED_TARGETS` | 明确允许的新增 AI、SMTP、数据库和代理目标，格式为 `host:port`，多个用空格或逗号分隔。启动时可解析的既有目标沿用部署配置。新增 AI 目标使用 HTTPS，新目标需确认匹配的凭证。 |
 | `SETTINGS_TEST_RECIPIENTS` | 精确允许的测试收件地址，空格或逗号分隔。未配置时可测试 SMTP 登录。 |
 | `SETTINGS_TOOL_ROOTS` | 办公工具目录列表。Windows 用分号分隔，默认也检查 Program Files 下的安装。保留有效的已配置工具路径。 |
 | `SETTINGS_DIRECTORY_ROOTS` | 服务器允许的业务目录根路径，Windows 用分号分隔。 |
+
+设置接口仅允许已登录的管理员从内网访问，提交请求需通过同源校验。AI、SMTP、数据库和代理的目标地址无需预登记，旧 `SETTINGS_ALLOWED_TARGETS` 已不再读取。服务仍校验地址格式和 DNS 解析。新增 AI 目标须使用 HTTPS，更换地址时应同时填写匹配的凭证。提交或测试新凭证使用 HTTPS 或服务器本机回环入口。
 
 启动项保存成功后，页面显示待生效值。若端口或数据库配置导致启动失败，先停止服务，再由服务器运维人员用 `.env.settings-backup` 或上线前备份恢复 `.env`，核验数据库结构和端口后启动。切换数据库或目录前，需要预先迁移业务数据。`.env.settings-backup` 可能包含凭证，应与实际 `.env` 同等保护。
 
@@ -45,3 +46,5 @@
 | `GET /api/settings/history` | 支持 `group`、`offset`、`limit` 查询，返回 `items` 和 `total`。历史不包含凭证明文。 |
 
 主要分组键为 `review_ai`、`asset_qa`、`mail`、`notifications`、`document_tools`、`review` 和 `deployment`。配置错误为 `422`，版本冲突为 `409`，来源不允许为 `403`。涉及凭证的测试只发送固定测试内容，不发送任何审核材料。
+
+使用 OpenCode Go 时，服务地址填写 `https://opencode.ai/inference/go/openai/v1`。平台在连接测试及审核、资产问答调用中自动添加 `x-opencode-session` 和标识平台的 `User-Agent`。`glm-5.3-flash` 可用 `enabled` 和 `low` 作为初始配置。地址 `https://opencode.ai/inference/openai/v1` 对应独立的按量计费接口，需要账户余额。

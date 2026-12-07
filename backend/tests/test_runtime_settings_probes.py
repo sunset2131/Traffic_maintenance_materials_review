@@ -36,7 +36,7 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
         }
         self.enterContext(patch.dict(os.environ, {
             "SETTINGS_TEST_RECIPIENTS": "allowed@example.test, backup@example.test",
-            "SETTINGS_ALLOWED_TARGETS": "smtp.example.test:465 review.example.test:443 assets.example.test:443",
+            "SETTINGS_ALLOWED_TARGETS": "unused.example.test:443",
         }))
         self.enterContext(patch.object(probes, "_last_started", {}))
         self.enterContext(patch.object(boundary, "_BOOTSTRAP_TARGETS", {}))
@@ -83,8 +83,8 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
         self.assertEqual(call.kwargs["to_addrs"], ["Allowed@example.test"])
         self.assertNotIn("test-secret", call.args[0].get_content())
 
-    def test_unapproved_smtp_target_is_rejected_before_opening_session(self):
-        self.mail_values["SMTP_PORT"] = 587
+    def test_invalid_smtp_port_is_rejected_before_opening_session(self):
+        self.mail_values["SMTP_PORT"] = 65536
         result = probes.probe("mail", self.mail_values)
         self.assertEqual(result["status"], "invalid_target")
         self.dns.assert_not_called()
@@ -128,6 +128,8 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
         self.assertEqual(str(asset.url), "https://assets.example.test/v1/chat/completions")
         self.assertEqual(review.headers["Authorization"], "Bearer review-test-key")
         self.assertEqual(asset.headers["Authorization"], "Bearer asset-test-key")
+        self.assertNotIn("x-opencode-session", review.headers)
+        self.assertNotIn("x-opencode-session", asset.headers)
         review_body = json.loads(review.content)
         asset_body = json.loads(asset.content)
         self.assertEqual(review_body["messages"], [{"role": "user", "content": "Reply with OK."}])
@@ -141,6 +143,21 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
         self.assertEqual(review.extensions["timeout"]["read"], 3)
         self.assertEqual(asset.extensions["timeout"]["read"], 10)
         self.assertEqual(client.call_args.args[0], boundary.Endpoint("assets.example.test", 443, "192.0.2.2"))
+
+    def test_opencode_go_probe_sends_session_and_reports_payment_required(self):
+        def reply(request):
+            self.assertEqual(request.headers["User-Agent"], "RegulatoryReview/1.0")
+            self.assertRegex(request.headers["x-opencode-session"], r"^[0-9a-f]{32}$")
+            return httpx.Response(402, text="private upstream billing details")
+
+        self.fake_ai_client(reply)
+        result = probes.probe("review_ai", {
+            **self.review_values,
+            "AI_BASE_URL": "https://opencode.ai/inference/go/openai/v1/",
+        })
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("账户余额", result["message"])
+        self.assertNotIn("private upstream", result["message"])
 
     def test_ai_rejects_disallowed_protocol_and_never_follows_redirects(self):
         targets = []

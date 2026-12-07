@@ -15,6 +15,7 @@ from email.message import EmailMessage
 
 import httpx
 
+from pipeline.ai_client import opencode_go_headers
 from services.email_service import EmailConfigError, smtp_session
 from services.runtime_settings import boundary
 from services.runtime_settings.catalog import SettingsError
@@ -160,13 +161,15 @@ def _probe_ai(group: str, values: Mapping) -> dict:
         with client.stream(
             "POST",
             base_url.rstrip("/") + "/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Accept-Encoding": "identity"},
+            headers={"Authorization": f"Bearer {key}", "Accept-Encoding": "identity", **opencode_go_headers(base_url)},
             json=body,
             timeout=timeout,
             follow_redirects=False,
         ) as response:
             if response.status_code in {401, 403}:
                 return _result("auth_failed", "AI 服务拒绝认证，请检查凭证。")
+            if response.status_code == 402:
+                return _result("unavailable", "AI 服务要求付费，请检查服务地址与订阅是否匹配，以及账户余额。")
             if response.status_code in {400, 404, 422}:
                 return _result("model_unavailable", "AI 服务拒绝了当前模型或调用参数。")
             if response.status_code == 429:
