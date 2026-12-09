@@ -1,6 +1,6 @@
 <template>
   <div class="card overflow-hidden">
-    <div class="flex flex-col gap-4 p-5">
+    <div class="flex flex-col gap-4 p-4 sm:p-5">
       <button type="button" class="btn btn-ghost h-7 -ml-2 self-start px-2 text-xs" @click="$emit('back')">
         <ArrowLeft :size="14" />
         返回系统登记簿

@@ -1,6 +1,6 @@
 <template>
   <header class="sticky top-0 z-40 border-b border-slate-200/60 bg-white/80 backdrop-blur-md transition-colors">
-    <div class="mx-auto flex h-14 w-full max-w-[1600px] items-center gap-2 px-3 lg:px-5">
+    <div class="mx-auto flex h-14 w-full max-w-[1600px] items-center gap-2 px-2.5 sm:px-3 lg:px-5">
       <!-- 移动端侧栏开关 -->
       <button type="button" class="btn btn-soft h-9 w-9 shrink-0 p-0 lg:hidden" aria-label="切换导航" @click="$emit('toggle-nav')">
         <Menu :size="19" />
@@ -19,21 +19,22 @@
       </button>
 
       <!-- 动态可点击面包屑 -->
-      <nav class="flex min-w-0 items-center gap-1 overflow-hidden text-[13px]" aria-label="当前位置">
+      <nav class="flex min-w-0 items-center gap-1 overflow-hidden text-[13px] max-sm:flex-1 max-sm:text-xs" aria-label="当前位置">
         <template v-for="(crumb, idx) in breadcrumbs" :key="`${crumb.label}-${idx}`">
-          <ChevronRight v-if="idx > 0" :size="13" class="shrink-0 text-slate-300" aria-hidden="true" />
+          <ChevronRight v-if="idx > 0" :size="13" class="shrink-0 text-slate-300 max-sm:hidden" aria-hidden="true" />
           <button
             v-if="crumb.clickable"
             type="button"
-            class="truncate rounded-md px-1.5 py-1 font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+            class="truncate rounded-md px-1.5 py-1 font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 max-sm:px-1"
+            :class="idx < breadcrumbs.length - 1 && 'max-sm:hidden'"
             @click="$emit('crumb-click', crumb)"
           >
             {{ crumb.label }}
           </button>
           <span
             v-else
-            class="truncate px-1 py-1"
-            :class="idx === breadcrumbs.length - 1 ? 'font-semibold text-slate-800' : 'text-slate-400'"
+            class="truncate px-1 py-1 max-sm:px-1"
+            :class="[idx === breadcrumbs.length - 1 ? 'font-semibold text-slate-800' : 'text-slate-400', idx < breadcrumbs.length - 1 && 'max-sm:hidden']"
             :title="crumb.label"
           >
             {{ crumb.label }}
@@ -42,7 +43,7 @@
       </nav>
 
       <!-- 右侧快捷工具条 -->
-      <div class="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <div class="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-2">
         <!-- Ctrl+K 全局快捷检索入口 -->
         <button
           type="button"
@@ -58,7 +59,7 @@
           </kbd>
         </button>
 
-        <div ref="templateWrap" class="relative">
+        <div ref="templateWrap" class="relative max-[359px]:hidden">
           <button
             type="button"
             class="btn btn-soft h-9 px-2.5 text-xs xl:text-[13px]"

@@ -72,9 +72,54 @@
         </EmptyState>
       </div>
 
-      <!-- 负责人数据表格 -->
-      <div v-else class="overflow-x-auto">
-        <table class="w-full min-w-[860px] border-collapse text-left text-sm">
+      <!-- 窄屏卡片：避免宽表格需要横向拖动 -->
+      <div v-else>
+        <div class="divide-y divide-slate-100 sm:hidden">
+          <article v-for="item in contacts" :key="`mobile-${item.id}`" class="px-4 py-3.5">
+            <div class="flex items-start gap-3">
+              <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-blue-200/50 bg-blue-50 text-xs font-bold text-blue-600">
+                {{ (item.name || item.email || '?')[0].toUpperCase() }}
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-start justify-between gap-2">
+                  <p class="min-w-0 break-words text-sm font-semibold text-slate-900">{{ item.name || '（未设置姓名）' }}</p>
+                  <button
+                    type="button"
+                    class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-[background-color,color]"
+                    :class="item.enabled
+                      ? 'bg-emerald-50 text-emerald-700 shadow-[inset_0_0_0_1px_rgba(167,243,208,0.85)] hover:bg-emerald-100'
+                      : 'bg-slate-100 text-slate-500 shadow-[inset_0_0_0_1px_rgba(226,232,240,0.9)] hover:bg-slate-200'"
+                    :disabled="updatingStatusId === item.id"
+                    title="点击切换启用状态"
+                    @click="toggleEnabled(item)"
+                  >
+                    <span class="h-1.5 w-1.5 rounded-full" :class="item.enabled ? 'bg-emerald-500' : 'bg-slate-400'" />
+                    {{ updatingStatusId === item.id ? '处理中' : (item.enabled ? '已启用' : '已停用') }}
+                  </button>
+                </div>
+                <p class="mt-0.5 break-all font-mono text-xs text-slate-600">{{ item.email }}</p>
+                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span v-if="item.role" class="rounded border border-slate-200/60 bg-slate-100 px-2 py-0.5 text-xs text-slate-700">
+                    {{ item.role }}
+                  </span>
+                  <span class="text-xs text-slate-500">{{ item.phone || '—' }}</span>
+                </div>
+                <p class="mt-1 text-xs text-slate-400">更新于 {{ formatDate(item.updated_at || item.created_at) }}</p>
+              </div>
+            </div>
+            <div class="mt-2.5 flex justify-end gap-1">
+              <button type="button" class="btn btn-ghost h-8 px-2 text-xs text-blue-600 hover:text-blue-800" @click="openEditModal(item)">
+                <Edit2 :size="13" class="mr-0.5" /> 编辑
+              </button>
+              <button type="button" class="btn btn-ghost h-8 px-2 text-xs text-slate-400 hover:text-rose-600" @click="openDeleteConfirm(item)">
+                <Trash2 :size="13" class="mr-0.5" /> 删除
+              </button>
+            </div>
+          </article>
+        </div>
+
+        <div class="hidden overflow-x-auto sm:block">
+          <table class="w-full min-w-[860px] border-collapse text-left text-sm">
           <thead>
             <tr class="border-b border-slate-200/70 bg-slate-50/50 text-xs font-semibold text-slate-500">
               <th class="px-5 py-3 font-semibold">姓名</th>
@@ -145,6 +190,7 @@
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
     </AppCard>
 

@@ -1,5 +1,7 @@
 # 后端接口清单
 
+外部系统只读读取系统、审核评分/历史分项和正式资产台账时，使用独立版本化接口 `/api/integration/v1`，授权、网络要求和逐项接口表见[纳管审核数据只读集成接口](review-data-integration.md)。该凭证不等同于管理员会话或资产台账写入凭证，不提供回调。
+
 ## 2026-10-26 仅接口表概述
 
 没有新增 HTTP 路径。B/M/S 缺少资产表或资产表解析失败、但接口表有有效数据时，原概述/重试接口支持基于接口清单生成说明，并由程序追加资产信息不足提示；清单状态仍如实保留。完整/元数据返回 `workbooks.assets.summary`，轻量 `/api/systems/{system_id}/extractions/assets-summary` 返回 `summary`。历史未生成概述按批次后台补入队列，不改审核结论或正式台账。详见 [提取数据对接指南](workbook-extraction-integration.md)。
@@ -31,9 +33,11 @@
 
 本文档面向独立实现前端及对接提取数据的外部应用。除特别说明外，接口返回 JSON，错误返回 FastAPI 标准 `{"detail": ...}`。审核任务上传文件均为 `.zip`；上传会话 PUT 使用原始二进制流，仅 legacy multipart 接口使用 `file` 字段。
 
+除 `GET /api/health` 外，本文所列业务 API 需要平台管理员登录会话。外部数据使用方不要直接复用此清单中的管理员接口；应使用上方专用只读集成接口。
+
 ## 调用顺序
 
-1. `GET /` 检查服务与任务管理器状态。
+1. `GET /` 仅检查服务存活状态，返回 `{"status":"ok"}`；详细依赖就绪检查使用需要管理员会话的 `GET /api/health`。
 2. 新前端建议调用 `POST /api/review-uploads` 创建上传会话，再用 `PUT /api/review-uploads/{upload_id}/content` 传输原始 ZIP；上传完成后服务端自动创建审核任务。
 3. 保存返回的 `task.id`，轮询 `GET /api/review-tasks/{task_id}`，直到 `succeeded` 或 `failed`；上传阶段使用 `GET /api/review-uploads/{upload_id}` 查询进度。
 4. 成功后用任务中的 `system_id`、`review_run_id` 调用审核记录、证据和报告接口。
@@ -43,7 +47,7 @@
 
 任务状态通常为 `queued`、`running`、`succeeded`、`failed`；提交成功 HTTP `202`。
 
-`GET /` 返回服务健康信息：`{"status":"ok","service":"交维材料 AI 审核系统","review_service":"ok","review_task_manager":"ready","milestone_summary_manager":"ready","workbook_summary_manager":"ready","review_task_running":0,"review_task_queued":0,"source_preview_converter":"ready"}`。任务管理器、里程碑说明管理器、工作簿摘要管理器或源文件转换器未就绪时对应值为 `unavailable`；该健康接口仍返回 HTTP 200。
+`GET /` 为匿名存活探针，只返回 `{"status":"ok"}`。`GET /api/health` 为管理员登录后的就绪探针，仅报告服务与数据库连接状态。
 
 正式审核由绑定数据库的单 API 协调器串行调度独立子进程，任务队列存于 PostgreSQL 或 SQLite（WAL）；保持单 API worker 和 `BACKEND_RELOAD=false`。同步数据库操作移入同步路由/工作线程；审核详情、原始报告、全局/系统进度、人工确认通过、报告与清单导出、证据预览使用独立重请求线程池，JSON 编码也在池内完成。系统列表、任务查询、负责人和同名查询不占用重请求槽。
 

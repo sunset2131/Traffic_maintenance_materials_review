@@ -1,9 +1,9 @@
 <template>
   <div ref="root" class="relative" @keydown.esc.prevent.stop="open = false">
-    <button type="button" class="btn h-8 px-2.5 text-xs" :disabled="disabled" aria-haspopup="menu" :aria-expanded="open" @click="toggle">
+    <button type="button" class="btn h-8 px-2.5 text-xs max-sm:w-8 max-sm:px-0" :disabled="disabled" aria-haspopup="menu" aria-label="下载报告" :aria-expanded="open" @click="toggle">
       <Download :size="14" />
-      下载报告
-      <ChevronDown :size="13" :class="open && 'rotate-180'" class="transition-transform" />
+      <span class="hidden sm:inline">下载报告</span>
+      <ChevronDown :size="13" :class="open && 'rotate-180'" class="hidden transition-transform sm:block" />
     </button>
 
     <div v-if="open" class="glass-panel absolute right-0 z-30 mt-1.5 w-44 overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 p-1 shadow-[var(--shadow-pop)]" role="menu">

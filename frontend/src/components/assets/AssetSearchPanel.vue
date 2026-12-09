@@ -123,7 +123,7 @@
             </button>
           </div>
 
-          <dl v-if="valueEntries(item).length" class="mt-3 grid gap-x-4 gap-y-1.5 text-xs sm:grid-cols-2 xl:grid-cols-3">
+          <dl v-if="valueEntries(item).length" class="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-2 xl:grid-cols-3">
             <div v-for="entry in valueEntries(item)" :key="entry.key" class="flex min-w-0 items-start gap-1.5">
               <dt class="shrink-0 text-slate-400">{{ entry.key }}</dt>
               <dd class="min-w-0 flex-1 break-words text-slate-700">{{ entry.value }}</dd>

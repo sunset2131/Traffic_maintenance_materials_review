@@ -89,8 +89,64 @@
         </EmptyState>
       </div>
 
-      <div v-else class="overflow-x-auto">
-        <table class="w-full min-w-[900px] border-collapse text-left text-sm">
+      <div v-else>
+        <!-- 窄屏用卡片展示关键字段，避免宽表格需要横向拖动才能看到状态和分数 -->
+        <div class="divide-y divide-slate-100 sm:hidden">
+          <article v-for="system in filtered" :key="`mobile-${system.id}`" class="px-4 py-3.5">
+            <button type="button" class="flex w-full items-start gap-3 text-left" @click="$emit('open-system', system)">
+              <IconChip :icon="overallStatus(system) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(system) === 'passed' ? 'ok' : 'bad'" size="sm" class="mt-0.5" />
+              <div class="min-w-0 flex-1">
+                <div class="flex items-start justify-between gap-2">
+                  <p class="min-w-0 break-words text-sm font-semibold text-slate-900">{{ system.display_name || system.system_name }}</p>
+                  <StatusBadge :status="overallStatus(system)" />
+                </div>
+                <div class="mt-1.5 flex flex-wrap gap-1.5">
+                  <span
+                    v-for="domain in displayedBusinessDomains(system)"
+                    :key="`mobile-domain-${domain}`"
+                    class="badge border border-slate-200/70 bg-slate-100/80 text-slate-600"
+                  >{{ domain }} 域</span>
+                  <span
+                    v-for="type in displayedSystemTypes(system)"
+                    :key="`mobile-type-${type}`"
+                    class="badge border"
+                    :class="type === 'OS纳管' ? 'border-purple-200/60 bg-purple-50/80 text-purple-700' : 'border-blue-200/60 bg-blue-50/80 text-blue-700'"
+                  >{{ type }}</span>
+                </div>
+                <p class="mt-1.5 text-xs text-slate-500">
+                  <span class="num font-semibold text-slate-800">{{ formatScore(overallScore(system)) }} 分</span>
+                  <span> · {{ system.run_count || 0 }} 轮</span>
+                  <span v-if="domainCount(system) > 1"> · {{ domainCount(system) }} 个材料域</span>
+                </p>
+                <p class="mt-0.5 text-xs text-slate-400">最近审核 {{ formatDate(system.latest_review_at) }}</p>
+              </div>
+            </button>
+            <div class="mt-2.5 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                class="btn h-8 px-2.5 text-xs"
+                @click.stop="$emit('quick-view', system, filtered)"
+              >
+                <Eye class="h-3.5 w-3.5 text-slate-500" />
+                <span>快览</span>
+              </button>
+              <button
+                v-if="overallStatus(system) === 'failed'"
+                type="button"
+                class="btn h-8 border-rose-200/80 bg-rose-50/70 px-2.5 text-xs font-semibold text-rose-600 hover:bg-rose-100/80"
+                @click.stop="$emit('open-rectification', system)"
+              >
+                去整改
+              </button>
+              <button type="button" class="btn h-8 px-2.5 text-xs" @click.stop="$emit('open-system', system)">
+                查看报告
+              </button>
+            </div>
+          </article>
+        </div>
+
+        <div class="hidden overflow-x-auto sm:block">
+          <table class="w-full min-w-[900px] border-collapse text-left text-sm">
           <thead>
             <tr class="border-b border-slate-200/70 bg-slate-50/50 text-xs font-semibold text-slate-500">
               <th class="px-5 py-3 font-semibold">系统名称</th>
@@ -189,6 +245,7 @@
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
     </AppCard>
   </div>

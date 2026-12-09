@@ -104,7 +104,7 @@
           </div>
         </div>
 
-        <div class="mt-4 grid gap-4 lg:grid-cols-3">
+        <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
           <!-- 缺失字段与语义审查 -->
           <div class="space-y-3 rounded-xl border border-slate-100 bg-slate-50/50 p-3.5">
             <div>

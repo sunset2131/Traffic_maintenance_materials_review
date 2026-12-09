@@ -65,7 +65,6 @@ from services.source_evidence import (
     EvidencePreviewError,
     build_evidence_preview,
     list_item_evidence,
-    office_converter_available,
 )
 from services.system_service import SystemAliasValidationError
 from services.domain_catalog import ReviewDomainError, category_fields, stored_review_domain
@@ -74,7 +73,7 @@ from services.milestone_summary_manager import MilestoneSummaryManager
 from services.workbook_summary_manager import WorkbookSummaryManager
 from services.milestone_summary_service import ensure_milestone_summary, retry_milestone_summary
 from services.milestone_timeline_service import list_milestones
-from services.review_task_service import recover_interrupted_tasks, review_task_counts
+from services.review_task_service import recover_interrupted_tasks
 from services.review_upload_service import recover_interrupted_uploads
 from services.upload_expiry import expire_uploads
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
@@ -85,6 +84,7 @@ import asset_router
 import asset_ledger_router
 from settings_router import router as settings_router
 from auth_router import AuthenticationMiddleware, router as auth_router
+from integration_router import router as integration_router
 from services.runtime_settings.runtime import SettingsRuntime
 from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
@@ -225,6 +225,7 @@ app.include_router(asset_router.router, prefix="/api")
 app.include_router(asset_ledger_router.router, prefix="/api")
 app.include_router(settings_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
+app.include_router(integration_router, prefix="/api")
 app.state.auth_session_factory = SessionLocal
 app.add_middleware(RequestRuntimeMiddleware)
 app.add_middleware(AuthenticationMiddleware, session_factory=SessionLocal)
@@ -263,21 +264,8 @@ def app_features():
 
 @app.get("/")
 def health_check():
-    """健康检查"""
-    manager = getattr(app.state, "review_task_manager", None)
-    with SessionLocal() as db:
-        running_count, queued_count = review_task_counts(db)
-    return {
-        "status": "ok",
-        "service": "交维材料 AI 审核系统",
-        "review_service": "ok",
-        "review_task_manager": "ready" if manager is not None and manager.ready else "unavailable",
-        "milestone_summary_manager": "ready" if getattr(app.state, "milestone_summary_manager", None) is not None and app.state.milestone_summary_manager.ready else "unavailable",
-        "review_task_running": running_count,
-        "workbook_summary_manager": "ready" if getattr(app.state, "workbook_summary_manager", None) is not None and app.state.workbook_summary_manager.ready else "unavailable",
-        "review_task_queued": queued_count,
-        "source_preview_converter": "ready" if office_converter_available() else "unavailable",
-    }
+    """Minimal public liveness response; detailed readiness remains at /api/health."""
+    return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/review")

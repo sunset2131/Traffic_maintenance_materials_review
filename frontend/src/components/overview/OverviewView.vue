@@ -1,6 +1,6 @@
 <template>
-  <div class="flex flex-col gap-5">
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+  <div class="flex min-w-0 flex-col gap-5">
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <StatCard
         title="在管系统"
         caption="累计登记台账"
@@ -56,8 +56,8 @@
 
     <!-- 两列等高：左列「审核任务 + 最新结论」，右列「最近系统」与之等高；
          xl 及以上固定高度，列表超出后内部滚动，避免任意一侧突出。 -->
-    <div class="grid gap-5 xl:h-[600px] xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-      <div class="flex min-h-0 flex-col gap-5">
+    <div class="grid min-w-0 grid-cols-1 gap-5 xl:h-[600px] xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <div class="flex min-h-0 min-w-0 flex-col gap-5">
         <AppCard title="审核任务" subtitle="排队与最近完成" class="min-h-0 flex-1" body-class="min-h-0 max-h-[480px] flex-1 overflow-y-auto p-0 xl:max-h-none">
           <template #actions>
             <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'tasks')">查看全部</button>
@@ -110,7 +110,7 @@
         </AppCard>
       </div>
 
-      <AppCard title="最近系统" subtitle="按最近审核时间排序" class="min-h-0" body-class="min-h-0 max-h-[480px] flex-1 overflow-y-auto p-0 xl:max-h-none">
+      <AppCard title="最近系统" subtitle="按最近审核时间排序" class="min-h-0 min-w-0" body-class="min-h-0 max-h-[480px] flex-1 overflow-y-auto p-0 xl:max-h-none">
         <template #actions>
           <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'systems')">查看全部</button>
         </template>
@@ -120,7 +120,7 @@
         </div>
         <ul v-else class="divide-hair">
           <li v-for="system in recentSystems" :key="system.id" class="group/row flex items-center gap-1 pr-3 transition-colors hover:bg-slate-50/80">
-            <button type="button" class="row min-w-0 flex-1 text-left" @click="$emit('open-system', system)">
+            <button type="button" class="row min-w-0 flex-1 flex-wrap text-left" @click="$emit('open-system', system)">
               <IconChip :icon="overallStatus(system) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(system) === 'passed' ? 'ok' : 'bad'" size="sm" />
               <span class="min-w-0 flex-1">
                 <span class="flex items-center gap-2">
@@ -131,7 +131,7 @@
                   已审核 {{ system.run_count || 0 }} 轮 · 最近一轮 {{ formatDate(system.latest_review_at) }}
                 </span>
               </span>
-              <span class="flex shrink-0 flex-col items-end gap-1">
+              <span class="flex shrink-0 flex-col items-end gap-1 max-sm:w-full max-sm:flex-row max-sm:items-center max-sm:justify-between max-sm:pl-12">
                 <StatusBadge :status="overallStatus(system)" />
                 <span class="whitespace-nowrap text-[0.68rem] text-[color:var(--color-muted)]">
                   整体均分 <span class="num font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(overallScore(system)) }}</span>

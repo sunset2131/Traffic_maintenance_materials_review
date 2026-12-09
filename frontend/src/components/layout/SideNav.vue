@@ -1,6 +1,6 @@
 <template>
   <aside
-    class="side-nav fixed inset-y-0 left-0 z-50 flex h-screen shrink-0 flex-col border-r border-slate-200/70 bg-white/85 backdrop-blur-md transition-[width,transform] duration-200 ease-out lg:static lg:z-auto lg:translate-x-0"
+    class="side-nav fixed inset-y-0 left-0 z-50 flex h-dvh shrink-0 flex-col border-r border-slate-200/70 bg-white/85 backdrop-blur-md transition-[width,transform] duration-200 ease-out lg:static lg:z-auto lg:translate-x-0"
     :class="[
       open ? 'translate-x-0' : '-translate-x-full',
       effectiveCollapsed && 'side-nav--collapsed',

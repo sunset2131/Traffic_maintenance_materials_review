@@ -2,6 +2,7 @@ import ipaddress
 import json
 import os
 import re
+from hashlib import sha256
 from hmac import compare_digest
 from threading import BoundedSemaphore, Lock
 from time import monotonic
@@ -29,9 +30,15 @@ _SERVICE_ROUTES = {
     "POST": re.compile(rf"{_LEDGER_RECORDS}(?:/[^/]+/inactivate)?"),
     "PATCH": re.compile(rf"{_LEDGER_RECORDS}/[^/]+"),
 }
+_INTEGRATION_ROOT = "/api/integration/v1/"
+_INTEGRATION_ROUTE = re.compile(
+    r"/api/integration/v1/(?:systems|systems/\d+|systems/\d+/domains/(?:B|M|S|S-OS)/(?:review-summary|review-runs(?:/\d+(?:/items)?)?|assets/tables(?:/[a-z_]+/records)?))"
+)
+_INTEGRATION_DOC_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
 _password_slots = BoundedSemaphore(2)
 _attempt_lock = Lock()
 _attempts = {}
+_integration_attempts = {}
 
 
 def _failure(error):
@@ -80,11 +87,14 @@ class AuthenticationMiddleware:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         path, method = get_route_path(scope), scope["method"]
-        if (path != "/api" and not path.startswith("/api/")) or (path == "/api/health" and method == "GET"):
+        is_api = path == "/api" or path.startswith("/api/")
+        if (not is_api and path not in _INTEGRATION_DOC_PATHS) or (path == "/api/health" and method == "GET"):
             return await self.app(scope, receive, send)
         request = Request(scope)
         try:
-            self._check_transport(request)
+            self._check_transport(request, path)
+            if path.startswith(_INTEGRATION_ROOT) and not request.headers.get("authorization"):
+                raise auth.login_required()
             if request.headers.get("authorization"):
                 self._check_service(request, path)
             else:
@@ -108,16 +118,19 @@ class AuthenticationMiddleware:
 
         return await self.app(scope, receive, no_cache)
 
-    def _check_transport(self, request):
+    def _check_transport(self, request, path):
         _, secure, authority = _request_context(request)
         service = bool(request.headers.get("authorization"))
-        if not secure and service:
+        if not secure and service and not path.startswith(_INTEGRATION_ROOT):
             raise auth.AuthError(403, "AUTH_HTTPS_REQUIRED", "台账服务凭证须通过 HTTPS 使用。")
         needs_origin = request.method not in _SAFE_METHODS and (not service or "origin" in request.headers)
         if not authority or (needs_origin and not _allow_origin(request, authority)):
             raise auth.AuthError(403, "AUTH_ORIGIN_FORBIDDEN", "请从平台当前地址发起请求。")
 
     def _check_service(self, request, path):
+        if path.startswith(_INTEGRATION_ROOT):
+            self._check_integration_service(request, path)
+            return
         scheme, _, token = request.headers["authorization"].partition(" ")
         configured = os.environ.get("AUTH_ASSET_LEDGER_TOKEN", "")
         if scheme.lower() != "bearer" or len(configured) < 32 or not compare_digest(token.encode(), configured.encode()):
@@ -125,6 +138,67 @@ class AuthenticationMiddleware:
         pattern = _SERVICE_ROUTES.get(request.method)
         if pattern is None or not pattern.fullmatch(path):
             raise auth.AuthError(403, "AUTH_SERVICE_SCOPE", "台账凭证无权访问该接口。")
+
+    def _check_integration_service(self, request, path):
+        if request.method != "GET" or not _INTEGRATION_ROUTE.fullmatch(path):
+            raise auth.AuthError(403, "AUTH_SERVICE_SCOPE", "只读集成凭证无权访问该接口。")
+        scheme, _, token = request.headers["authorization"].partition(" ")
+        configured_tokens = [value.strip() for value in os.environ.get("AUTH_REVIEW_READ_TOKENS", "").split(",") if value.strip()]
+        systems = _system_id_scope(os.environ.get("AUTH_REVIEW_READ_SYSTEM_IDS", ""))
+        domains = {value.strip().upper() for value in os.environ.get("AUTH_REVIEW_READ_DOMAINS", "").split(",") if value.strip()}
+        networks = _networks(os.environ.get("AUTH_REVIEW_READ_CIDRS", ""))
+        if (scheme.lower() != "bearer" or not configured_tokens or systems == set() or not domains or not networks
+                or not domains.issubset({"B", "M", "S", "S-OS"})
+                or any(len(value) < 32 for value in configured_tokens)):
+            raise auth.login_required()
+        matched = any(compare_digest(token.encode(), value.encode()) for value in configured_tokens)
+        if not matched:
+            raise auth.login_required()
+        address = request_client_address(request)
+        try:
+            client_ip = ipaddress.ip_address(address)
+            client_ip = getattr(client_ip, "ipv4_mapped", None) or client_ip
+        except ValueError:
+            raise auth.AuthError(403, "AUTH_SERVICE_NETWORK", "调用来源不在授权网段内。") from None
+        if not any(client_ip in network for network in networks):
+            raise auth.AuthError(403, "AUTH_SERVICE_NETWORK", "调用来源不在授权网段内。")
+        _limit_integration_request(sha256(token.encode()).hexdigest(), address)
+        request.state.integration_scope = {"system_ids": systems, "domains": domains}
+
+
+def _positive_ids(value):
+    try:
+        identifiers = {int(part.strip()) for part in value.split(",") if part.strip()}
+    except ValueError:
+        return set()
+    return {identifier for identifier in identifiers if identifier > 0} if identifiers else set()
+
+
+def _system_id_scope(value):
+    if value.strip() == "*":
+        return None
+    return _positive_ids(value)
+
+
+def _networks(value):
+    try:
+        networks = [ipaddress.ip_network(part.strip(), strict=False) for part in value.split(",") if part.strip()]
+    except ValueError:
+        return []
+    return networks
+
+
+def _limit_integration_request(token_digest, address):
+    now = monotonic()
+    key = (token_digest, address)
+    with _attempt_lock:
+        for item, (started, _) in tuple(_integration_attempts.items()):
+            if now - started >= 60:
+                del _integration_attempts[item]
+        started, count = _integration_attempts.get(key, (now, 0))
+        if count >= 120 or (key not in _integration_attempts and len(_integration_attempts) >= 4096):
+            raise auth.AuthError(429, "AUTH_RATE_LIMITED", "请求过于频繁，请稍后重试。")
+        _integration_attempts[key] = (started, count + 1)
 
 
 def _state(session=None):

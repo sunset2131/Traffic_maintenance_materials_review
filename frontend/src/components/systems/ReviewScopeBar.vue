@@ -1,5 +1,5 @@
 <template>
-  <div class="card flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
+  <div class="card flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 py-2.5 sm:px-4 sm:py-3">
     <div class="flex flex-wrap items-center gap-2.5">
       <!-- 可选范围多于一个时才出分段按钮；单域系统没有「全部域」可切 -->
       <template v-if="hasChoices">

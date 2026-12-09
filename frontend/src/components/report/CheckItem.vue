@@ -4,35 +4,37 @@
     class="transition-colors duration-300"
     :class="highlighted ? 'bg-blue-50/75 ring-2 ring-inset ring-blue-400/70' : ''"
   >
-    <div class="row items-start">
-      <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-sm font-bold" :class="scorePill">
-        {{ scoreText }}
-      </span>
+    <div class="row flex-wrap items-start px-3.5 py-3 sm:flex-nowrap sm:px-5">
+      <div class="flex min-w-0 flex-1 items-start gap-2.5 sm:gap-3.5">
+        <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-sm font-bold" :class="scorePill">
+          {{ scoreText }}
+        </span>
 
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-sm font-semibold text-[color:var(--color-ink)]">{{ item.item_name || '未命名检查项' }}</span>
-          <StatusBadge v-if="item.score_level" kind="level" :value="item.score_level" />
-          <StatusBadge :value="conclusionStatus" />
-          <span v-if="item.inherited_from_run_no" class="text-xs text-[color:var(--color-muted)]">沿用第 {{ item.inherited_from_run_no }} 轮，未重新审核</span>
-          <span
-            v-if="reviewStatus === 'warning'"
-            class="rounded-full bg-amber-50 px-2 py-0.5 text-[0.68rem] font-medium text-amber-700 border border-amber-200/60"
-          >
-            检查通过但存在预警提醒
-          </span>
+        <div class="min-w-0 flex-1">
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <span class="min-w-0 break-words text-sm font-semibold text-[color:var(--color-ink)]">{{ item.item_name || '未命名检查项' }}</span>
+            <StatusBadge v-if="item.score_level" kind="level" :value="item.score_level" />
+            <StatusBadge :value="conclusionStatus" />
+            <span v-if="item.inherited_from_run_no" class="break-words text-xs text-[color:var(--color-muted)]">沿用第 {{ item.inherited_from_run_no }} 轮，未重新审核</span>
+            <span
+              v-if="reviewStatus === 'warning'"
+              class="rounded-full bg-amber-50 px-2 py-0.5 text-[0.68rem] font-medium text-amber-700 border border-amber-200/60"
+            >
+              检查通过但存在预警提醒
+            </span>
+          </div>
+          <p
+            v-if="item.reason"
+            ref="reasonEl"
+            class="mt-1 line-clamp-2 cursor-help break-words text-sm leading-6 text-[color:var(--color-muted)]"
+            @mouseenter="showReason"
+            @mouseleave="hideReason"
+          >{{ item.reason }}</p>
+          <p v-else class="mt-1 break-words text-sm leading-6 text-[color:var(--color-muted)]">暂无审核说明。</p>
         </div>
-        <p
-          v-if="item.reason"
-          ref="reasonEl"
-          class="mt-1 line-clamp-2 cursor-help text-sm leading-6 text-[color:var(--color-muted)]"
-          @mouseenter="showReason"
-          @mouseleave="hideReason"
-        >{{ item.reason }}</p>
-        <p v-else class="mt-1 text-sm leading-6 text-[color:var(--color-muted)]">暂无审核说明。</p>
       </div>
 
-      <div class="flex shrink-0 items-center gap-2">
+      <div class="flex w-full shrink-0 items-center justify-end gap-1.5 sm:w-auto sm:gap-2">
         <button
           v-if="fieldEntries.length"
           type="button"
@@ -61,7 +63,7 @@
       </div>
     </div>
 
-    <div v-if="expanded" class="grid gap-5 border-t border-[color:var(--color-hair)] bg-[#fafbfc] px-5 py-4 lg:grid-cols-2">
+    <div v-if="expanded" class="grid grid-cols-1 gap-5 border-t border-[color:var(--color-hair)] bg-[#fafbfc] px-3.5 py-4 sm:px-5 lg:grid-cols-2">
       <div class="space-y-4">
         <div>
           <h4 class="text-xs font-semibold text-[color:var(--color-muted)]">扣分原因</h4>

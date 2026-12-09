@@ -1,7 +1,7 @@
 <template>
-  <div class="flex flex-col gap-4">
+  <div class="flex min-w-0 flex-col gap-4">
     <!-- 整体成绩：由后端按各域最新一轮汇总，均分与覆盖率按各轮检查项数加权 -->
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <div class="card card-hover p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">整体状态</p>
         <div class="mt-1.5 flex flex-wrap items-center gap-2">
@@ -81,7 +81,7 @@
     </AppCard>
 
     <!-- 检查项明细占主栏、轮次均分在右栏；没有趋势数据时右栏不占位，窄屏下自动上下堆叠 -->
-    <div class="grid gap-4" :class="layoutClass">
+    <div class="grid min-w-0 grid-cols-1 gap-4" :class="layoutClass">
       <AppCard body-class="p-0">
       <template #header>
         <div class="min-w-0">
@@ -119,7 +119,7 @@
         <ul v-else class="divide-hair" :class="itemsLoading && 'opacity-60 transition-opacity'">
           <li v-for="(item, index) in items" :key="item.id ?? `${item.run_id}-${index}`">
             <!-- 合并范围下每一项都可能来自不同域，逐项标注来源轮次 -->
-            <div class="flex flex-wrap items-center gap-2 px-5 pt-3 text-xs text-[color:var(--color-muted)]">
+            <div class="flex flex-wrap items-center gap-2 px-3.5 pt-3 text-xs text-[color:var(--color-muted)] sm:px-5">
               <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ materialDomainLabel(item) }}</span>
               <span class="num">第 {{ item.run_no }} 轮 · 域内第 {{ item.domain_run_no ?? item.run_no }} 轮</span>
             </div>

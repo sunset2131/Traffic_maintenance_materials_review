@@ -33,7 +33,7 @@
       </p>
 
       <!-- 非热生效或部署覆写时的当前/待生效对比 -->
-      <dl v-if="!live || processSource" class="mt-2 grid gap-2 text-xs sm:grid-cols-2">
+      <dl v-if="!live || processSource" class="mt-2 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
         <div class="settings-mini-tile">
           <dt class="text-[11px] text-slate-500">当前生效值</dt>
           <dd class="mt-0.5 font-semibold text-slate-800">{{ displayValue(field.value) }}</dd>
@@ -209,7 +209,7 @@
     </p>
 
     <!-- 非热生效或部署覆写时的当前/待生效对比 -->
-    <dl v-if="!live || processSource" class="mt-1 grid gap-2 text-xs sm:grid-cols-2">
+    <dl v-if="!live || processSource" class="mt-1 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
       <div class="settings-mini-tile">
         <dt class="text-[11px] text-slate-500">当前生效值</dt>
         <dd class="mt-0.5 font-semibold text-slate-800 [overflow-wrap:anywhere]" :class="isWideText && 'font-mono text-[12px]'">

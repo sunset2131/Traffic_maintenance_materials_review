@@ -70,6 +70,8 @@
         </div>
       </template>
 
+      <p class="border-b border-slate-100 px-4 py-2 text-xs text-slate-400 sm:hidden">表格列较多，可左右滑动查看完整内容。</p>
+
       <!-- OS纳管表格 -->
       <div v-if="activeTab === 'os'" class="overflow-x-auto">
         <table class="w-full min-w-[960px] border-collapse text-left text-sm">

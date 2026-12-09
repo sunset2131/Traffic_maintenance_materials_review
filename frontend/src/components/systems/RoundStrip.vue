@@ -1,5 +1,5 @@
 <template>
-  <div class="card p-4">
+  <div class="card p-3.5 sm:p-4">
     <div class="mb-3 flex items-center justify-between gap-2">
       <h2 class="label">审核历史</h2>
       <span class="text-xs text-[color:var(--color-muted)]">

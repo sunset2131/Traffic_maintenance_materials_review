@@ -23,8 +23,59 @@
       <div v-for="n in 2" :key="n" class="loading-pulse h-12 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
     </div>
 
-    <div v-else class="overflow-x-auto">
-      <table class="w-full min-w-[760px] border-collapse text-left text-sm">
+    <div v-else>
+      <!-- 窄屏用堆叠卡片编辑，避免在宽表格里左右拖动输入框 -->
+      <div class="divide-y divide-slate-100 sm:hidden">
+        <div v-for="(row, index) in rows" :key="`mobile-${row.localId}`" class="space-y-3 px-4 py-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-xs font-semibold text-slate-500">负责人 {{ index + 1 }}</p>
+            <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-600">
+              <input v-model="row.enabled" type="checkbox" class="h-4 w-4 rounded accent-blue-600" :disabled="loading">
+              启用
+            </label>
+          </div>
+          <label class="block">
+            <span class="mb-1 block text-xs font-medium text-slate-500">姓名</span>
+            <input v-model="row.name" placeholder="负责人姓名" class="field h-9 w-full px-3 text-sm" :disabled="loading">
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-xs font-medium text-slate-500">邮箱</span>
+            <input
+              v-model="row.email"
+              type="email"
+              placeholder="name@example.com"
+              class="field h-9 w-full px-3 text-sm"
+              :class="row.error ? 'border-rose-300 ring-2 ring-rose-100' : ''"
+              :disabled="loading"
+            >
+          </label>
+          <div class="grid grid-cols-1 gap-3">
+            <label class="block">
+              <span class="mb-1 block text-xs font-medium text-slate-500">角色</span>
+              <input v-model="row.role" placeholder="如：运维/架构" class="field h-9 w-full px-3 text-sm" :disabled="loading">
+            </label>
+            <label class="block">
+              <span class="mb-1 block text-xs font-medium text-slate-500">电话</span>
+              <input v-model="row.phone" type="tel" placeholder="联系电话" class="field h-9 w-full px-3 text-sm" :disabled="loading">
+            </label>
+          </div>
+          <div class="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              class="btn btn-ghost h-8 px-2 text-xs text-blue-600 hover:text-blue-800"
+              :disabled="loading || savingToBook === row.localId"
+              @click="saveRowToAddressBook(row)"
+            >
+              <BookmarkPlus :size="13" class="mr-0.5" />
+              {{ savingToBook === row.localId ? '保存中…' : '存入列表' }}
+            </button>
+            <button type="button" class="btn btn-ghost h-8 px-2 text-xs text-slate-400 hover:text-rose-600" :disabled="loading || rows.length <= 1" @click="removeRow(index)">删除</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="hidden overflow-x-auto sm:block">
+        <table class="w-full min-w-[760px] border-collapse text-left text-sm">
         <thead>
           <tr class="border-b border-slate-200/70 bg-slate-50/50 text-xs font-semibold text-slate-500">
             <th class="px-5 py-2.5 font-semibold">姓名</th>
@@ -73,7 +124,8 @@
             </td>
           </tr>
         </tbody>
-      </table>
+        </table>
+      </div>
     </div>
 
     <p v-if="message" class="border-t border-[color:var(--color-hair)] px-5 py-2.5 text-sm" :class="isError ? 'text-[color:var(--color-bad)]' : 'text-[color:var(--color-ok)]'">{{ message }}</p>

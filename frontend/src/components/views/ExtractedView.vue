@@ -331,6 +331,8 @@
           </div>
         </div>
 
+        <p v-if="!isTopologySheet && currentSheet" class="border-b border-slate-100 bg-white px-4 py-2 text-xs text-slate-400 sm:hidden">表格可左右滑动查看完整列，也可点击上方「放大表格」。</p>
+
         <!-- 表格内容：vxe-table 固定 15 行展示高度，超出滚轮滚动，切换工作表时不再向上弹跳 -->
         <div v-if="isTopologySheet" :style="{ minHeight: `${gridHeight}px` }">
           <TopologySheet

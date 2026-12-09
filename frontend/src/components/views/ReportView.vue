@@ -1,6 +1,6 @@
 <template>
-  <div class="flex flex-col gap-4">
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+  <div class="flex min-w-0 flex-col gap-4">
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <div class="card card-hover p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">系统 / 域</p>
         <p class="mt-1.5 truncate text-base font-bold text-slate-900">{{ systemTitle }}</p>
@@ -30,7 +30,7 @@
       </div>
     </div>
 
-    <div class="grid gap-4 2xl:grid-cols-[minmax(0,1fr)_320px]">
+    <div class="grid min-w-0 grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,1fr)_320px]">
       <AppCard body-class="p-0">
         <template #header>
           <div class="min-w-0">

@@ -1,5 +1,5 @@
 <template>
-  <div class="relative flex h-screen overflow-hidden bg-[color:var(--color-canvas)]">
+  <div class="relative flex h-dvh overflow-hidden bg-[color:var(--color-canvas)]">
     <SideNav
       :groups="navGroups"
       :active="activeNav"
@@ -55,16 +55,16 @@
         <button type="button" class="btn h-8 shrink-0 px-3 text-xs" @click="uploadOpen = true">查看上传</button>
       </div>
 
-      <main class="relative min-h-0 flex-1 overflow-y-auto">
+      <main class="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         <!-- 资产检索是整屏工作台：撑满可用高度，滚动只发生在页面内部，外层不出现整页滚动条 -->
         <div
-          class="mx-auto w-full max-w-[1600px] px-4 py-5 lg:px-7"
+          class="mx-auto w-full max-w-[1600px] min-w-0 px-3 py-4 sm:px-4 sm:py-5 lg:px-7"
           :class="activeNav === 'assets' ? 'flex h-full min-h-0 flex-col' : ''"
         >
         <Transition :name="transitionName" mode="out-in">
           <div
             :key="activeNav + (activeNav === 'system' ? `-${systemId || 'none'}` : '')"
-            class="flex flex-col gap-5"
+            class="flex min-w-0 flex-col gap-5"
             :class="activeNav === 'assets' ? 'min-h-0 flex-1' : ''"
           >
             <!-- 概览 -->
@@ -222,12 +222,12 @@
 
                 <div class="card overflow-hidden">
                   <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[color:var(--color-hair)] px-4 py-2.5">
-                    <nav class="flex min-w-0 overflow-x-auto" aria-label="系统工作区">
+                    <nav class="flex min-w-0 flex-1 overflow-x-auto" aria-label="系统工作区">
                       <button
                         v-for="tab in tabs"
                         :key="tab.key"
                         type="button"
-                        class="flex h-9 shrink-0 items-center gap-1.5 rounded-[var(--radius-ctl)] px-3 text-sm font-semibold transition-colors"
+                        class="flex h-9 shrink-0 items-center gap-1.5 rounded-[var(--radius-ctl)] px-2.5 text-sm font-semibold transition-colors sm:px-3"
                         :class="activeTab === tab.key
                           ? 'bg-[color:var(--color-primary-soft)] text-[color:var(--color-primary-dark)]'
                           : 'text-[color:var(--color-muted)] hover:bg-[#f2f4f7] hover:text-[color:var(--color-ink)]'"
@@ -241,6 +241,8 @@
                     <!-- 报告导出是按轮次生成的：聚合视图没有可导出的单轮报告，先让用户选一轮 -->
                     <ReportMenu
                       v-if="activeTab === 'report'"
+                      class="shrink-0"
+                      :class="(isAggregate || !runId) && 'max-sm:hidden'"
                       :disabled="isAggregate || !runId"
                       :title="isAggregate ? '报告按轮次导出，请在「审核历史」里点选一轮后再下载' : ''"
                       :downloading="downloading"
@@ -253,11 +255,11 @@
                   <p v-if="reportError" class="border-b border-[color:var(--color-hair)] bg-[color:var(--color-bad-soft)] px-4 py-2 text-sm text-[color:var(--color-bad)]">{{ reportError }}</p>
 
                   <!-- 聚合视图有自己的骨架屏，这里的轮次报告骨架只在单轮模式下用 -->
-                  <div v-if="reportLoading && !report && !isAggregate" class="space-y-3 p-5">
+                  <div v-if="reportLoading && !report && !isAggregate" class="space-y-3 p-3 sm:p-5">
                     <div v-for="n in 4" :key="n" class="loading-pulse h-16 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
                   </div>
                   <Transition v-else name="fade-up" mode="out-in">
-                    <div :key="`${activeTab}-${reviewMode}`" class="p-5" :class="reportLoading && !isAggregate && 'opacity-60 transition-opacity'">
+                    <div :key="`${activeTab}-${reviewMode}`" class="min-w-0 p-3 sm:p-5" :class="reportLoading && !isAggregate && 'opacity-60 transition-opacity'">
                       <AggregateReportView
                         v-if="activeTab === 'report' && isAggregate"
                         :scope="reviewScope"
@@ -435,7 +437,7 @@
       <Transition name="fade-up">
         <div
           v-if="toast"
-          class="glass-panel fixed bottom-6 right-6 z-[95] flex max-w-md items-center gap-3.5 rounded-2xl border border-white/90 p-3.5 shadow-[var(--shadow-pop)]"
+          class="glass-panel fixed inset-x-3 bottom-4 z-[95] flex max-w-none items-center gap-3.5 rounded-2xl border border-white/90 p-3.5 shadow-[var(--shadow-pop)] sm:inset-x-auto sm:right-6 sm:bottom-6 sm:max-w-md"
         >
           <span class="chip h-9 w-9 shrink-0" :class="toneClass(toast.tone)">
             <component :is="toast.icon" :size="18" />

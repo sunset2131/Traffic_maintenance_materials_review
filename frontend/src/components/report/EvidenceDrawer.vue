@@ -25,7 +25,7 @@
             <button type="button" class="btn btn-soft h-8.5 w-8.5 shrink-0 p-0 text-slate-400 hover:text-slate-600" aria-label="关闭" @click="close"><X :size="18" /></button>
           </header>
 
-          <div class="grid min-h-0 flex-1 lg:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.35fr)]">
+          <div class="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.35fr)]">
             <div class="min-h-0 overflow-y-auto border-slate-200/70 p-5 lg:border-r">
               <h3 class="text-xs font-semibold text-slate-400 uppercase tracking-wider">证据与原句提取</h3>
               <div v-if="loading" class="mt-4 space-y-2">

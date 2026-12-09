@@ -5,7 +5,7 @@
     </p>
 
     <!-- 全局模式顶部紧凑概览统计条（固定 4 栏，不随筛选跳动高度） -->
-    <div v-if="isGlobal" class="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+    <div v-if="isGlobal" class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
       <button
         type="button"
         class="group card card-hover flex items-center gap-3.5 px-4 py-3.5 text-left transition-all"
@@ -125,7 +125,7 @@
         </button>
       </template>
 
-      <div class="grid gap-4" :class="splitByDomain ? 'lg:grid-cols-2' : ''">
+      <div class="grid min-w-0 grid-cols-1 gap-4" :class="splitByDomain ? 'lg:grid-cols-2' : ''">
         <section
           v-for="card in currentCards"
           :key="card.key"
