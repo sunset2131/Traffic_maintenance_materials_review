@@ -1,0 +1,341 @@
+openapi: 3.1.0
+info:
+  title: 通用文档处理服务
+  version: 1.0.0
+  description: >-
+    v1 契约草案。接受单个 Word 或 Excel 文件并同步返回解析结果或 PDF。
+    调用方负责保留原文件和需要归档的结果。
+paths:
+  /health/live:
+    get:
+      operationId: getLiveness
+      summary: 检查进程是否存活
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Healthy'
+  /health/ready:
+    get:
+      operationId: getReadiness
+      summary: 检查解析依赖是否就绪
+      description: 就绪状态反映处理依赖的可用性。当前队列满时由文件接口返回过载响应。
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Healthy'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/office/parse:
+    post:
+      operationId: parseOffice
+      summary: 解析 Word 或 Excel 文件
+      requestBody:
+        $ref: '#/components/requestBodies/OfficeFile'
+      responses:
+        '200':
+          description: 返回可用全文、结构化片段或两者。降级情况通过 warnings 报告。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ParseResult'
+              examples:
+                workbook:
+                  summary: 从 Excel 原始工作表读取第 7 行
+                  value:
+                    request_id: req_example_workbook
+                    file_name: 主机清单.xlsx
+                    doc:
+                      content: "主机名\t状态\n示例主机\t已启用"
+                      content_time: null
+                      content_time_candidates: []
+                    blocks:
+                      - block_id: '主机清单-row-7'
+                        content: "表头：主机名\t状态\n示例主机\t已启用"
+                        section: null
+                        source_location: {origin: original, sheet: 主机清单, row: 7}
+                        source_headers: [主机名, 状态]
+                        source_columns:
+                          - {column: 1, header: 主机名, value: 示例主机}
+                          - {column: 2, header: 状态, value: 已启用}
+                    warnings: []
+                textOnly:
+                  summary: Word 返回全文，原文位置不可得
+                  value:
+                    request_id: req_example_text
+                    file_name: 操作手册.doc
+                    doc:
+                      content: 本文说明备份恢复流程。
+                      content_time: null
+                      content_time_candidates: []
+                    blocks: []
+                    warnings:
+                      - code: TEXT_ONLY_FALLBACK
+                        message: 已提取全文，正文位置不可用。
+                        block_id: null
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/InputLimit'
+        '415':
+          $ref: '#/components/responses/UnsupportedFormat'
+        '422':
+          $ref: '#/components/responses/UnreadableDocument'
+        '429':
+          $ref: '#/components/responses/ClientBusy'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/DocumentTimeout'
+  /v1/office/preview.pdf:
+    post:
+      operationId: previewOfficePdf
+      summary: 将 Word 或 Excel 转换为可预览或下载的 PDF
+      parameters:
+        - in: query
+          name: download
+          description: 为 true 时返回附件，默认以内联方式返回。
+          schema: {type: boolean, default: false}
+      requestBody:
+        $ref: '#/components/requestBodies/OfficeFile'
+      responses:
+        '200':
+          description: 未附加业务高亮的 PDF 文件。
+          headers:
+            Content-Disposition:
+              description: 指示内联预览或附件下载，并提供安全的 PDF 文件名。
+              schema: {type: string}
+              example: 'attachment; filename="manual.pdf"'
+            X-Request-ID:
+              description: 本次处理请求的追踪标识。
+              schema: {type: string}
+          content:
+            application/pdf: {}
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/InputLimit'
+        '415':
+          $ref: '#/components/responses/UnsupportedFormat'
+        '422':
+          $ref: '#/components/responses/UnreadableDocument'
+        '429':
+          $ref: '#/components/responses/ClientBusy'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/DocumentTimeout'
+security:
+  - ServiceToken: []
+components:
+  securitySchemes:
+    ServiceToken:
+      type: http
+      scheme: bearer
+      description: 从部署方获取的独立调用程序凭证。
+  requestBodies:
+    OfficeFile:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required: [file]
+            additionalProperties: false
+            properties:
+              file:
+                description: 单个文件，扩展名为 .doc、.docx、.xls 或 .xlsx。初始大小上限为 25 MiB，由部署配置设定。
+                type: string
+                format: binary
+                contentMediaType: application/octet-stream
+  responses:
+    Healthy:
+      description: 状态正常。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status: {const: ok}
+    InvalidRequest:
+      description: INVALID_REQUEST 表示请求体不符合单文件上传要求，或参数无效。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unauthorized:
+      description: UNAUTHORIZED 表示 Bearer token 缺失、无效或已经撤销。
+      headers:
+        WWW-Authenticate:
+          schema: {type: string}
+          example: Bearer
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    InputLimit:
+      description: INPUT_LIMIT_EXCEEDED 表示上传文件、内部展开数据或文档结构规模超过限制。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    UnsupportedFormat:
+      description: UNSUPPORTED_FORMAT 表示文件实际格式不属于首版支持范围。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    UnreadableDocument:
+      description: DOCUMENT_UNREADABLE 表示文件损坏或加密。NO_READABLE_CONTENT 表示无可用内容。RESULT_LIMIT_EXCEEDED 表示结果超限。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    ClientBusy:
+      description: CLIENT_BUSY 表示调用程序已达到并发配额，可稍后重试。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    InternalError:
+      description: INTERNAL_ERROR 表示服务执行异常。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unavailable:
+      description: SERVICE_UNAVAILABLE 表示依赖不可用。SERVICE_BUSY 表示服务处理槽或等候队列已满，或排队等待超时。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    DocumentTimeout:
+      description: DOCUMENT_CONVERSION_TIMEOUT 表示本次单文件处理超过时限且无可用结果。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example:
+            request_id: req_example_timeout
+            code: DOCUMENT_CONVERSION_TIMEOUT
+            message: 单文件处理超过时限。
+            retryable: false
+  schemas:
+    ParseResult:
+      type: object
+      required: [request_id, file_name, doc, blocks, warnings]
+      properties:
+        request_id: {type: string, minLength: 1}
+        file_name:
+          type: string
+          minLength: 1
+          description: 上传文件的名称，不含路径。转换时沿用该名称。
+        doc:
+          oneOf:
+            - $ref: '#/components/schemas/Document'
+            - type: 'null'
+        blocks:
+          type: array
+          description: Excel 按工作表和行排序。Word 按段落、表格行、页眉页脚和文本框分组。
+          items: {$ref: '#/components/schemas/Block'}
+        warnings:
+          type: array
+          items: {$ref: '#/components/schemas/ParseWarning'}
+      anyOf:
+        - properties:
+            doc: {$ref: '#/components/schemas/Document'}
+        - properties:
+            blocks: {minItems: 1}
+    Document:
+      type: object
+      required: [content, content_time, content_time_candidates]
+      properties:
+        content: {type: string, minLength: 1}
+        content_time:
+          oneOf:
+            - $ref: '#/components/schemas/ContentTime'
+            - type: 'null'
+        content_time_candidates:
+          type: array
+          items: {$ref: '#/components/schemas/ContentTime'}
+    ContentTime:
+      type: object
+      required: [value, source, kind, confidence, evidence]
+      properties:
+        value:
+          type: string
+          format: date
+          description: 从正文中识别出的日期。
+        source: {const: document_content}
+        kind: {enum: [issued_time, created_time, updated_time, unknown]}
+        confidence: {enum: [high, medium, low]}
+        evidence: {type: [string, 'null']}
+    Block:
+      type: object
+      required: [block_id, content, section, source_location, source_columns, source_headers]
+      properties:
+        block_id:
+          type: string
+          minLength: 1
+          description: 当前响应内的块标识。
+        content: {type: string, minLength: 1}
+        section:
+          type: [string, 'null']
+          description: Word 章节标题，没有可识别标题时为 null。
+        source_location:
+          oneOf:
+            - $ref: '#/components/schemas/SourceLocation'
+            - type: 'null'
+        source_headers:
+          type: array
+          items: {type: string}
+        source_columns:
+          type: array
+          items:
+            type: object
+            required: [column, header, value]
+            properties:
+              column: {type: integer, minimum: 1}
+              header: {type: string, description: 未识别表头时为空字符串。}
+              value: {type: string}
+    SourceLocation:
+      type: object
+      required: [origin]
+      description: 缺失的位置字段表示不适用。所有位置编号从 1 开始。
+      properties:
+        origin:
+          enum: [original, converted, fallback_text]
+          description: 分别表示原文件、转换副本、降级文本。转换副本和降级文本的编号无法直接作为原文件锚点。
+        paragraph: {type: integer, minimum: 1}
+        table: {type: integer, minimum: 1}
+        sheet: {type: string, minLength: 1}
+        row: {type: integer, minimum: 1, description: 工作表原始行号或 Word 表格行号，具体以 origin 为准。}
+        line: {type: integer, minimum: 1, description: 降级文本行号。}
+        section: {type: integer, minimum: 1, description: Word 节的编号。}
+        part: {enum: [header, footer, text_box]}
+    ParseWarning:
+      type: object
+      required: [code, message, block_id]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: >-
+            TEXT_ONLY_FALLBACK 表示只获得可用全文，或使用降级文本定位。
+            CONVERTED_LOCATIONS 表示一个或多个位置来自转换副本。
+            PARTIAL_CONTENT 表示文件只有部分内容可用。
+            调用方应兼容新增标识并可显示对应说明。
+          examples: [TEXT_ONLY_FALLBACK, CONVERTED_LOCATIONS, PARTIAL_CONTENT]
+        message: {type: string, minLength: 1}
+        block_id:
+          type: [string, 'null']
+          description: 关联片段的标识。面向整份文件的警告为 null。
+    Error:
+      type: object
+      required: [request_id, code, message, retryable]
+      properties:
+        request_id: {type: string, minLength: 1}
+        code: {type: string, minLength: 1}
+        message: {type: string, minLength: 1}
+        retryable:
+          type: boolean
+          description: 使用相同文件和参数重新提交是否可能成功。
