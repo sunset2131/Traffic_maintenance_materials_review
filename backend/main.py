@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
+from threading import Event
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, File, UploadFile, HTTPException, Request, Query
@@ -30,6 +31,7 @@ from config import (
     STARTUP_ENV,
     configure_settings_provider,
     setting,
+    settings_scope,
 )
 from db.init_db import init_db
 from db.models import ReviewMilestoneSummary, ReviewRun, System
@@ -64,8 +66,10 @@ from services.review_store import (
 )
 from services.source_evidence import (
     EvidencePreviewError,
-    render_evidence_preview, resolve_evidence_preview,
     list_item_evidence,
+    preview_deadline,
+    render_evidence_preview_in_worker,
+    resolve_evidence_preview,
 )
 from services.system_service import SystemAliasValidationError
 from services.domain_catalog import ReviewDomainError, category_fields, stored_review_domain
@@ -603,15 +607,24 @@ async def get_review_item_evidence(run_id: int, item_id: int):
     try:
         return await run_in_threadpool(_list_item_evidence, run_id, item_id)
     except EvidencePreviewError as exc:
-        raise HTTPException(status_code=exc.http_status, detail={"code": exc.status, "message": exc.message})
+        raise HTTPException(status_code=exc.http_status, detail=exc.detail()) from None
 
 
 @app.get("/api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/preview.pdf")
-async def get_review_item_evidence_preview(run_id: int, item_id: int, evidence_id: str):
+async def get_review_item_evidence_preview(request: Request, run_id: int, item_id: int, evidence_id: str):
+    cancelled = Event()
+    disconnect = asyncio.create_task(_cancel_disconnected_preview(request, cancelled))
     try:
-        pdf_bytes, matches, preview_status = await run_heavy(_build_item_evidence_preview, run_id, item_id, evidence_id)
+        result = await run_heavy(_build_item_evidence_preview, run_id, item_id, evidence_id, cancelled)
     except EvidencePreviewError as exc:
-        raise HTTPException(status_code=exc.http_status, detail={"code": exc.status, "message": exc.message})
+        raise HTTPException(status_code=exc.http_status, detail=exc.detail()) from None
+    finally:
+        cancelled.set()
+        disconnect.cancel()
+        await asyncio.gather(disconnect, return_exceptions=True)
+    if result is None:
+        return Response(status_code=204)
+    pdf_bytes, matches, preview_status = result
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -622,15 +635,25 @@ async def get_review_item_evidence_preview(run_id: int, item_id: int, evidence_i
     )
 
 
+async def _cancel_disconnected_preview(request: Request, cancelled: Event) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+    cancelled.set()
+
+
 def _list_item_evidence(run_id: int, item_id: int) -> dict:
-    with SessionLocal() as db:
+    with read_sessions(SessionLocal)() as db:
         return list_item_evidence(db, run_id, item_id)
 
 
-def _build_item_evidence_preview(run_id: int, item_id: int, evidence_id: str):
-    with SessionLocal() as db:
+@settings_scope()
+def _build_item_evidence_preview(run_id: int, item_id: int, evidence_id: str, cancelled: Event):
+    if cancelled.is_set():
+        return None
+    deadline = preview_deadline()
+    with read_sessions(SessionLocal)() as db:
         source = resolve_evidence_preview(db, run_id, item_id, evidence_id)
-    return render_evidence_preview(source)
+    return render_evidence_preview_in_worker(source, deadline, cancelled)
 
 
 @app.get("/api/review-runs/{run_id}/report.pdf")

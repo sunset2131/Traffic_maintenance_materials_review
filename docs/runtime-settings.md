@@ -44,22 +44,26 @@
 
 ### 通用文档解析服务配置
 
-「通用文档解析服务」分组提供 `DOCUMENT_SERVICE_URL`（服务接口地址）和 `DOCUMENT_SERVICE_TOKEN`（访问 Token，秘密字段），供平台通过 HTTP 调用独立文档解析服务。目前审核材料的 TXT 解析已接入该服务；审核、索引和证据预览的生产切换由后续任务实施。正式切换前，本机 LibreOffice/Antiword/Office 参数继续保留，分组内仍提供独立的「本机文档工具检查」入口。
+「通用文档解析服务」分组提供 `DOCUMENT_SERVICE_URL`（服务接口地址）和 `DOCUMENT_SERVICE_TOKEN`（访问 Token，秘密字段），供平台通过 HTTP 调用独立文档解析服务。已接入范围：审核与复审材料解析（`.docx`、`.xlsx`、`.pdf`、`.txt`，含解析子进程与懒加载）、Office 证据预览的 PDF 转换，以及资产文档索引构建（同样经解析子进程）。解析上传、排队、接收与退避都计入调用方预算。正式切换与部署清理完成前，本机 LibreOffice/Antiword/Office 参数继续保留，分组内仍提供独立的「本机文档工具检查」入口。
+
+**迁移与回退边界**：仅当地址与 Token 都为空且无配置无效标记（`_DOCUMENT_SERVICE_CONFIG_INVALID`）时，解析才走原本机链路；其余任何配置状态按服务模式执行。远端模式的故障按错误分类上报（见下文「错误分类」），不回退本机解析，同一材料不因停服改用另一套解析结果。新上传的 `.doc`、`.xls` 沿用预检确认及解包跳过；新版后缀伪装的旧格式由服务按实际格式返回 `415`，平台补充「实际为旧版 .doc/.xls，请另存为 .docx/.xlsx」提示；加密 OOXML 使用独立材料提示。历史资产索引在远端模式把旧格式跳过记为覆盖缺口；历史证据预览遇旧格式返回 `409 unsupported_format`。平台逐文件发往服务。审核和证据预览先对识别出的账号清单执行既有脱敏规则，资产索引在读取前排除账号文件，并对其余入库文本过滤敏感表头。
 
 - **地址**：须为内网 HTTPS 基址，或由部署在同层授权的 HTTP 基址（如 Compose 服务名 `http://document-service:8000` 与本机联调地址）。允许部署路径前缀和末尾斜杠，例如 `https://docs.internal/document/` 对应请求路径 `/document/v1/office/parse`。平台校验协议、主机和显式端口，拒绝 URL 凭证、查询、片段和有歧义的路径；请求使用已校验的连接目标，禁用环境代理和重定向。
+- 平台通过 `UPLOAD_DIR/.document-service-locks` 协调访问同一规范化服务基址的审核、索引、预览和连接测试，锁文件按规范化基址哈希分桶，同基址共用一把锁。各工作进程须能读写同一目录。锁按单次 HTTP 请求持有，等待计入原有超时预算。排查时看日志中的 `queued`（是否等待）、`queue_ms`（本地等待毫秒数）和 `upstream_retries`（已发出的上游重试次数）。探针返回 `unavailable` 且错误码为 `DOCUMENT_SERVICE_ADMISSION_UNAVAILABLE` 时，先检查上传卷是否可写、锁目录是否可用。
 - **成对校验**：Token 只在其绑定的基址上可用。同一基址可只轮换 Token（Token 留空沿用当前值）；更换基址必须同时提供与当前值不同、且与新基址配对的 Token，仅换地址不换 Token 会被拒绝。
 - **成对恢复**：对基址「恢复文件配置」会同时移除两个字段的网页覆盖，改用配套的部署配置；仅恢复 Token 时也校验其绑定基址等于当前基址。热重载换址时若绑定凭证未同时更新，保留上一次有效快照。
 - **部署与文件层**：进程环境提供的地址与 Token 同层成对绑定，页面标记为部署配置且只读，网页提交改写锁定字段返回 `422`；仅锁定地址时可在该地址保存网页 Token。`.env` 提供的地址与 Token 按文件层成对绑定，网页可覆盖但仅在其绑定基址等于生效基址时可用；修改部署凭证应在部署配置中进行。
 - **配对存储**：网页 Token 加密保存（依赖 `SETTINGS_ENCRYPTION_KEY`），并记录它绑定的规范化基址；页面只显示凭证配置状态和来源。数据库、设置响应、历史和日志都不含 Token 明文。
 - **测试连接**：先查服务 `GET /health/ready`，再用合成 DOCX 验证 Token 与解析契约；测试来源可选「已保存设置」（默认）或「当前草稿」。草稿测试带同样的三个版本字段并只提交服务地址与 Token，后端在同一快照上校验版本并模拟保存，拒绝过期草稿；测试不保存修改，也不发送真实材料。结果状态为 `ok`、`not_configured`、`invalid_config`、`unreachable`、`timeout`、`auth_failed`、`unavailable`、`busy`、`protocol_error`；上游 `401` 为 `auth_failed`，平台管理员会话失效仍是平台自身的 `401`。省略探针类型时执行原有的本机工具检查。
-- **错误分类**：材料问题（超限、格式不支持、损坏、加密、无可提取文字、PDF 无文字层、结果超限、TXT 编码不支持——提示另存为 UTF-8）、单文件处理超时（保留来源与请求 ID）、配置或服务故障（无法连通、传输超时、鉴权错误、繁忙、依赖不可用、引擎异常、内部错误）及响应不符合约定。审核 TXT 在配置或服务故障时结束受影响任务；其余业务接入沿用同一分类。
+- **错误分类**：材料问题（超限、格式不支持、损坏、加密、无可提取文字、PDF 无文字层、结果超限、TXT 编码不支持——提示另存为 UTF-8）、单文件处理超时（保留来源与请求 ID）、配置或服务故障（无法连通、传输超时、鉴权错误、繁忙、依赖不可用、引擎异常、内部错误）及响应不符合约定（含服务有正文却无任何可定位证据块、坐标契约不符合）。各业务的失败语义：审核在配置或服务故障时结束受影响任务并保留已保存结论，材料级问题以文件旁提示和材料警告记录；资产文档索引在服务故障或工作进程失败时本次重建记 `failed`，已发布的可读快照（`ready`/`partial`）继续服务查询；证据预览映射为 `503 service_unavailable`/`503 service_configuration_error`、`502 service_response_invalid`/`502 preview_worker_failed` 和 `409 processing_timeout`。排查时同时记录平台请求标识（响应头 `x-request-id`）与文档服务请求标识（错误详情 `detail.request_id`）。
+- **索引迁移与回填**：服务停摆或迁移后，资产文档索引用 `localinstall\runtime\python\python.exe backend\scripts\backfill_asset_indexes.py` 先预检；确认后加 `--apply` 创建索引任务，可附 `--system-id`、`--run-id`，失败重排加 `--retry-failed --apply`。重排只把 `failed` 状态重新排队（清除错误与租约），不覆盖已就绪或部分可用的索引，也不触碰在途认领；新协调器取得独占协调锁时回收旧认领。日常轮询只回收心跳超过该任务租约时限的认领（`ASSET_INDEX_TIMEOUT_SECONDS`，默认 1800 秒），工作进程完成时按自身租约释放。`WORD_PART_UNAVAILABLE`、`WORD_BLOCK_SKIPPED`、`PDF_TABLE_SKIPPED` 告警与缺档、旧格式跳过一样计入覆盖缺口并记入覆盖记录，已有可读快照不因覆盖不足被替换。详见 [资产检索 API 与接入说明](asset-search-api-guide.md)。
 - **限额与部署**：平台客户端单文件上传 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束。独立服务实例部署限额为单文件 40 MiB、300 页；服务通过 `DOCUMENT_CLIENT_TOKENS` 按应用配置独立凭证，平台 Token 应使用自己的令牌，与其他应用分开。仅对可重试的繁忙（`429 CALLER_BUSY`、`503 SERVICE_BUSY` 且 `retryable: true`）在剩余预算内随机退避 0.5–1.5 秒重试一次；部署轮换 Token 前先排空使用旧快照的任务，或在过渡期保留旧凭证。
 
 联调与验收使用独立服务提交 `aa57d2e90b5ca59e0e9fdddeff802fe9744a1154`，本地 Linux 镜像 `document-processing-service:offline-review-aa57d2e90b5c`；镜像 `org.opencontainers.image.revision` 与该提交一致。该配置已通过真实平台设置 API 到镜像的端到端验收（结果记录见接入执行方案任务二）。接口契约、错误码与切换边界见[接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)。
 
 ## 服务器升级
 
-1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含 `20261203_01` 迁移。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。
+1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含最新迁移（当前为 `20261212_01`，为资产索引租约新增 `asset_indexes.lease_timeout_seconds` 列）。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。
 2. 覆盖应用文件和完整前端构建。在服务器项目根目录 `.env` 中设置安全随机生成的 32 字节 URL-safe Base64 `SETTINGS_ENCRYPTION_KEY`；也可以配置为后端进程环境变量，进程环境变量优先。该密钥在程序启动时读取，修改后必须重启后端。妥善备份并长期保留，变更密钥会导致 PostgreSQL 中已有的加密凭证无法解密。缺少密钥时页面不能保存新的 PostgreSQL 凭证覆盖。
 3. 在项目根目录执行 `.\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_database.py upgrade` 和 `check`，成功后执行 `.\project.bat --start`。
 4. 打开 `/settings`，测试现有 AI 和 SMTP。测试邮件须显式填写允许的测试收件地址。设置页面可通过内网 HTTP 或 HTTPS 访问；凭证操作仍要求管理员登录、请求来自允许的内网网段并通过同源校验。

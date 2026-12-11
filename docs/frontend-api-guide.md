@@ -663,7 +663,13 @@ const preview = await apiBlob(
 );
 ```
 
-证据预览响应是 PDF；`X-Evidence-Preview-Status` 可能表示未高亮或隐私脱敏，不能只凭 HTTP `200` 认为已命中高亮。
+抽屉显示检查项所属系统轮次 `run_no` 和每条证据的来源轮次 `evidence_run_no`。缺少轮次时显示“未记录”。用 `evidence_run_id` 与 `run_id` 判断本轮或历史轮次，预览请求始终使用检查项的 `run_id`。切换检查项时一起清空旧轮次与证据。
+
+预览成功返回 `200 application/pdf`。`X-Evidence-Preview-Status` 为 `ready` 时可以定位高亮，`evidence_not_found` 和 `scanned_pdf_unsupported` 时仍可阅读 PDF。隐私模式下预览返回 `409 privacy_redacted`。客户端遇到空文件或非 PDF 内容类型时显示错误并保留报告摘录。
+
+预览接口的错误正文也是 Blob：`fetchEvidencePreview` 会先把 JSON `detail` 解码出来，再交给统一错误入口，页面才能读到稳定错误码；不要把 Blob 正文当二进制丢弃或假定错误是纯文本。错误码为 `processing_timeout`（文件处理超时）、`service_unavailable`/`service_configuration_error`（文档服务暂不可用/配置异常）、`service_response_invalid`/`preview_worker_failed`（服务响应异常/预览进程失败）、`source_ambiguous`/`source_missing`/`archive_missing`/`privacy_redacted`/`unsupported_format`/`conversion_failed` 等，可附 32 位 `detail.request_id`。排查日志时注意平台与文档服务的请求标识是两个不同的值：平台看 `x-request-id`，文档服务看 `detail.request_id`，二者同时存在时应分别展示。
+
+对平台的 `429 HEAVY_REQUEST_BUSY`，客户端依据 `Retry-After` 等待后自动重试一次。最终仍为 `429` 时展示等待提示和手动重试按钮。`503 service_unavailable`、网络异常或传输超时也可手动重试。文件处理超时（`processing_timeout`）时提示检查文件或调整处理时限，配置或响应异常时提示联系管理员。切换证据、检查项或轮次，以及关闭或卸载抽屉时，客户端取消在途请求并释放旧 PDF，仅接受当前 `(run_id, item_id, evidence_id)` 的响应。
 
 下载审核报告和提取台账：
 

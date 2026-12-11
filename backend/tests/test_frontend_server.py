@@ -239,6 +239,127 @@ class FrontendServerTests(unittest.TestCase):
         asyncio.run(exercise_disconnect())
         self.assertEqual(completed_requests, ["DELETE"])
 
+    def test_preview_disconnect_closes_upstream_before_headers_over_tcp(self):
+        async def exercise():
+            started, closed = asyncio.Event(), asyncio.Event()
+
+            async def backend(reader, writer):
+                try:
+                    headers = await reader.readuntil(b"\r\n\r\n")
+                    if b"/slow/preview.pdf " in headers:
+                        started.set()
+                        await reader.read()
+                        closed.set()
+                    else:
+                        writer.write(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 3\r\n"
+                            b"X-Evidence-Matches: 1:20:30\r\nX-Evidence-Preview-Status: ready\r\n\r\nPDF"
+                        )
+                        await writer.drain()
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+            server = await asyncio.start_server(backend, "127.0.0.1", 0)
+            async with server:
+                port = server.sockets[0].getsockname()[1]
+                app = create_frontend_app(self.dist, f"http://127.0.0.1:{port}")
+                path = "/api/review-runs/1/items/2/evidence/slow/preview.pdf"
+                scope = {
+                    "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+                    "http_version": "1.1", "method": "GET", "scheme": "http",
+                    "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                    "headers": [], "client": ("127.0.0.1", 12345), "server": ("frontend", 9089),
+                }
+                incoming = asyncio.Queue()
+                incoming.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+                sent = []
+
+                async def send(message):
+                    sent.append(message)
+
+                async with app.router.lifespan_context(app):
+                    pending = asyncio.create_task(app(scope, incoming.get, send))
+                    try:
+                        await asyncio.wait_for(started.wait(), 3)
+                    finally:
+                        incoming.put_nowait({"type": "http.disconnect"})
+                        await asyncio.wait_for(pending, 3)
+                    await asyncio.wait_for(closed.wait(), 3)
+                    self.assertEqual(sent[0]["status"], 499)
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://frontend") as client:
+                        response = await client.get(path.replace("/slow/", "/ready/"))
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.content, b"PDF")
+                    self.assertEqual(response.headers["X-Evidence-Matches"], "1:20:30")
+                    self.assertEqual(response.headers["X-Evidence-Preview-Status"], "ready")
+
+        asyncio.run(exercise())
+
+    def test_document_tools_probe_disconnect_closes_upstream_after_forwarding_body(self):
+        async def exercise():
+            started, closed = asyncio.Event(), asyncio.Event()
+            payload = b'{"mode":"saved","probe":"document_service"}'
+            path = "/api/settings/groups/document_tools/test"
+            received = []
+
+            async def backend(reader, writer):
+                try:
+                    raw = await reader.readuntil(b"\r\n\r\n")
+                    head, *headers = raw.lower().split(b"\r\n")
+                    length = next(int(header.partition(b":")[2]) for header in headers
+                                  if header.startswith(b"content-length:"))
+                    body = await reader.readexactly(length)
+                    received.append((head, body))
+                    if body == payload:
+                        started.set()
+                        await reader.read()
+                        closed.set()
+                    else:
+                        writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
+                                     b'Content-Length: 15\r\n\r\n{"status":"ok"}')
+                        await writer.drain()
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+            server = await asyncio.start_server(backend, "127.0.0.1", 0)
+            async with server:
+                port = server.sockets[0].getsockname()[1]
+                app = create_frontend_app(self.dist, f"http://127.0.0.1:{port}")
+                scope = {
+                    "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+                    "http_version": "1.1", "method": "POST", "scheme": "http",
+                    "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode())],
+                    "client": ("127.0.0.1", 12345), "server": ("frontend", 9089),
+                }
+                incoming = asyncio.Queue()
+                incoming.put_nowait({"type": "http.request", "body": payload[:12], "more_body": True})
+                incoming.put_nowait({"type": "http.request", "body": payload[12:], "more_body": False})
+                sent = []
+
+                async def send(message):
+                    sent.append(message)
+
+                async with app.router.lifespan_context(app):
+                    pending = asyncio.create_task(app(scope, incoming.get, send))
+                    try:
+                        await asyncio.wait_for(started.wait(), 3)
+                    finally:
+                        incoming.put_nowait({"type": "http.disconnect"})
+                        await asyncio.wait_for(pending, 3)
+                    await asyncio.wait_for(closed.wait(), 3)
+                    self.assertEqual(sent[0]["status"], 499)
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://frontend") as client:
+                        response = await client.post(path, json={"mode": "saved"})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), {"status": "ok"})
+                    head = b"post " + path.encode() + b" http/1.1"
+                    self.assertEqual(received, [(head, payload), (head, b'{"mode":"saved"}')])
+
+        asyncio.run(exercise())
+
     def test_missing_build_and_invalid_target_fail_fast(self):
         with self.assertRaisesRegex(RuntimeError, "build is missing"):
             create_frontend_app(self.dist / "missing", "http://backend:8005")

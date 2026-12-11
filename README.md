@@ -174,7 +174,7 @@ localinstall\runtime\python\python.exe -c "import pymupdf,pythoncom,win32com.cli
 | 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL`、`AI_THINKING_TYPE`、`AI_REASONING_EFFORT` | 配置审核模型和思考模式 |
 | 审核限制 | `AI_TIMEOUT`、`AI_TOTAL_TIMEOUT`、`AI_MAX_RETRIES`、`REVIEW_*` | 配置 AI 超时、重试、上传大小、任务队列和检查项并发 |
 | 请求并发 | `API_UPLOAD_CONCURRENCY`、`API_HEAVY_CONCURRENCY` | 控制上传接收和重请求并发；超限返回 429 |
-| 材料解析 | `MATERIAL_CLASSIFICATION_*`、`MATERIAL_PRIVACY_REDACTION_ENABLED`、`DOCUMENT_SERVICE_URL`、`DOCUMENT_SERVICE_TOKEN`、`OFFICE_*`、`ANTIWORD_*`、`ZIP_FILENAME_ENCODING` | 控制证据分类、脱敏、可选独立文档解析服务（成对配置，见[运行设置接口与部署](docs/runtime-settings.md)）、本机 Office 转换和 ZIP 编码 |
+| 材料解析 | `MATERIAL_CLASSIFICATION_*`、`MATERIAL_PRIVACY_REDACTION_ENABLED`、`DOCUMENT_SERVICE_URL`、`DOCUMENT_SERVICE_TOKEN`、`OFFICE_*`、`ANTIWORD_*`、`ZIP_FILENAME_ENCODING` | 控制证据分类、脱敏、独立文档解析服务（成对配置；已覆盖审核解析、Office 预览与资产文档索引，仅两字段都为空才走本机链路，远端失败不回退，见[运行设置接口与部署](docs/runtime-settings.md)）、本机 Office 转换参数（暂保留，正式切换后清理）和 ZIP 编码 |
 | 通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 控制审核结果邮件 |
 | 资产问答 | `ASSET_QA_ENABLED`、`ASSET_QA_AI_*` | 可选启用 PostgreSQL 台账问答，详见资产检索文档 |
 

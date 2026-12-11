@@ -17,7 +17,7 @@ import re
 from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH, setting, settings_scope
 from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
-from services.document_text_service import TextServiceError
+from services.document_service_client import DocumentServiceError
 from services.handover_security import scrub_secret
 
 from .ai_client import create_chat_completion
@@ -229,7 +229,7 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
             break
         try:
             candidates = docs if level == 3 else material_index.retrieve({**check_item, "required_fields": missing}, synonyms or {}, level=level, directory=directory, limit=setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
-        except TextServiceError:
+        except DocumentServiceError:
             raise
         except Exception:
             logger.warning("材料索引检索失败，回退原检查项目录全文。", exc_info=True)
@@ -458,17 +458,26 @@ def _normalize_extracted(parsed: dict, required_fields: list[str], docs: list[di
             result[k] = _normalize_entry(v)
     _attach_doc_times(result, docs or [])
     for entry in result.values():
-        evidence = entry.get("evidence")
+        evidence = _norm_body(entry.get("evidence"))
         if entry.get("found") is not True or not evidence:
             continue
-        matches = [doc for doc in docs or [] if doc.get("block_id") and _norm_body(evidence) in _norm_body(doc.get("content"))]
-        source_matches = [doc for doc in matches if _source_match_score(str(entry.get("source") or ""), doc) > 0]
-        matches = source_matches or matches
+        matches = [doc for doc in docs or [] if (doc.get("path") or doc.get("block_id"))
+                   and evidence in _norm_body(doc.get("content"))]
+        scores = [_source_match_score(str(entry.get("source") or ""), doc) for doc in matches]
+        best_score = max(scores, default=0)
+        if best_score:
+            matches = [doc for doc, score in zip(matches, scores) if score == best_score]
+        # A PDF line or table row can repeat evidence already present in its parent page block.
+        detailed_pages = {(doc.get("path"), doc["source_location"].get("page")) for doc in matches
+                          if doc.get("source_type") in {"pdf_line", "table_row"} and doc.get("source_location", {}).get("page")}
+        matches = [doc for doc in matches if doc.get("source_type") != "pdf_page"
+                   or (doc.get("path"), doc["source_location"]["page"]) not in detailed_pages]
         if len(matches) == 1:
             doc = matches[0]
             entry["source"] = doc.get("path") or doc.get("file_name")
-            entry["source_block_id"] = doc["block_id"]
-            entry["source_location"] = doc.get("source_location") or {}
+            if doc.get("block_id"):
+                entry["source_block_id"] = doc["block_id"]
+                entry["source_location"] = doc.get("source_location") or {}
     return result
 
 

@@ -71,7 +71,11 @@ async def run_heavy(function, *arguments, wait_timeout=0):
         finally:
             _heavy_slots.release()
 
-    future = _heavy_pool.submit(execute)
+    try:
+        future = _heavy_pool.submit(execute)
+    except BaseException:
+        _heavy_slots.release()
+        raise
     return await asyncio.shield(asyncio.wrap_future(future))
 
 

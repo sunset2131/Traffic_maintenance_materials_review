@@ -409,6 +409,7 @@ class AssetIndex(Base):
     documents_status: Mapped[str] = mapped_column(String(24), default="pending")
     coverage_json: Mapped[str] = mapped_column(Text, default="{}")
     lease_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_timeout_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)

@@ -250,6 +250,11 @@ const EVIDENCE_STATUS = {
   conversion_failed: '转换失败',
   evidence_not_found: '原句未命中',
   privacy_redacted: '脱敏环境不可预览',
+  processing_timeout: '文件处理超时',
+  service_unavailable: '文档服务暂不可用',
+  service_configuration_error: '文档服务配置异常',
+  service_response_invalid: '文档服务响应异常',
+  preview_worker_failed: '预览进程失败',
 }
 
 const DIMENSIONS = {
@@ -511,12 +516,14 @@ export function readErrorInfo(error, fallback) {
   }
   if (!message) message = detail?.message || timeoutMessage || error?.message || fallback
   const retryAfter = Number(headerValue(response, 'retry-after'))
+  // 证据预览等接口会在 detail 里带安全请求标识，5xx 排查要和响应头同等对待。
+  const detailRequestId = typeof detail === 'object' && !Array.isArray(detail) ? detail?.request_id : null
   return {
     message,
     code: typeof detail === 'object' ? detail?.code || null : null,
     status: response?.status ?? null,
     retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
-    requestId: headerValue(response, 'x-request-id'),
+    requestId: headerValue(response, 'x-request-id') || (typeof detailRequestId === 'string' ? detailRequestId : null),
   }
 }
 
@@ -546,18 +553,42 @@ export function saveBlob(blob, filename) {
   URL.revokeObjectURL(url)
 }
 
-export async function readBlobError(error, fallback) {
+// blob 响应的错误正文也是 Blob。先解码 JSON detail，再交给统一入口，
+// 这样预览类接口既能拿到稳定错误码，又不会把 JSON 正文当成二进制丢掉。
+// 解码失败时沿用 fallback，避免把「Request failed with status code 409」这类文案暴露给用户。
+async function readBlobDetailInfo(error, fallback) {
   const data = error?.response?.data
-  if (data instanceof Blob) {
+  if (typeof Blob !== 'undefined' && data instanceof Blob) {
     const info = readErrorInfo(error, fallback)
+    // 过大的正文多半是代理返回的 HTML 或二进制文件，不做 JSON 解析，直接给兜底文案。
+    if (data.size > 65536) return { ...info, message: decorateError(fallback, info) }
     try {
       const parsed = JSON.parse(await data.text())
       const detail = parsed?.detail
+      const objectDetail = typeof detail === 'object' && detail && !Array.isArray(detail)
       const message = typeof detail === 'string' ? detail : detail?.message || fallback
-      return decorateError(message, info)
+      const detailRequestId = objectDetail && typeof detail.request_id === 'string' ? detail.request_id : null
+      return {
+        ...info,
+        message: decorateError(message, info),
+        code: objectDetail ? detail.code || null : null,
+        requestId: info.requestId || detailRequestId,
+      }
     } catch (_error) {
-      return decorateError(fallback, info)
+      return { ...info, message: decorateError(fallback, info) }
     }
   }
-  return readError(error, fallback)
+  return null
+}
+
+// 与 readError 相同，只是额外处理 Blob 错误正文；调用方可按 code / status 分支。
+export async function readBlobErrorInfo(error, fallback) {
+  const info = await readBlobDetailInfo(error, fallback)
+  if (info) return info
+  const plain = readErrorInfo(error, fallback)
+  return { ...plain, message: decorateError(plain.message, plain) }
+}
+
+export async function readBlobError(error, fallback) {
+  return (await readBlobErrorInfo(error, fallback)).message
 }

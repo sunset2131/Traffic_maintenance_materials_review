@@ -1,10 +1,12 @@
+import asyncio
 import json
 import time
+from contextlib import contextmanager
 from threading import BoundedSemaphore, Lock
 
 from fastapi import APIRouter, Query, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from services.runtime_settings.boundary import settings_client
@@ -96,7 +98,8 @@ def settings_history(request: Request, group: str = "", limit: int = Query(30, g
         return _failure(error)
 
 
-def _run_probe(group, payload, client, runtime):
+@contextmanager
+def _probe_slot(client):
     with _probe_rate_lock:
         now = time.monotonic()
         for address, until in tuple(_probe_clients.items()):
@@ -106,13 +109,37 @@ def _run_probe(group, payload, client, runtime):
             raise SettingsError("测试正在进行，请稍后重试。", status=429)
         _probe_clients[client] = now + 2
     try:
-        if "probe" in payload:
-            if group != "document_tools" or payload["probe"] != "document_service":
-                raise SettingsError("设置测试类型无效。")
-            values = runtime.document_probe_values(payload)
-            from services.document_service_client import probe_document_service
+        yield
+    finally:
+        _probe_slots.release()
 
-            return probe_document_service(values)
+
+async def _run_document_probe(group, payload, client, runtime, request):
+    from services.document_service_client import probe_document_service_async
+
+    async def wait_for_disconnect():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    with _probe_slot(client):
+        if group != "document_tools" or payload["probe"] != "document_service":
+            raise SettingsError("设置测试类型无效。")
+        values = await run_in_threadpool(runtime.document_probe_values, payload)
+        probe = asyncio.create_task(probe_document_service_async(values))
+        disconnect = asyncio.create_task(wait_for_disconnect())
+        try:
+            done, _ = await asyncio.wait((probe, disconnect), return_when=asyncio.FIRST_COMPLETED)
+            if probe in done:
+                return _response(probe.result())
+            return Response(status_code=204)
+        finally:
+            probe.cancel()
+            disconnect.cancel()
+            await asyncio.gather(probe, disconnect, return_exceptions=True)
+
+
+def _run_probe(group, payload, client, runtime):
+    with _probe_slot(client):
         values = runtime.probe_values(group, payload.get("mode", "saved"), payload.get("changes"))
         recipient = payload.get("recipient")
         if recipient is not None and (not isinstance(recipient, str) or len(recipient) > 320):
@@ -129,8 +156,6 @@ def _run_probe(group, payload, client, runtime):
         from services.runtime_settings.probes import probe
 
         return probe(group, values, recipient)
-    finally:
-        _probe_slots.release()
 
 
 @router.post("/groups/{group}/test")
@@ -138,7 +163,10 @@ async def test_settings(group: str, request: Request):
     try:
         client = settings_client(request, write=True)
         payload = await _payload(request)
-        result = await run_in_threadpool(_run_probe, group, payload, client, _runtime(request))
+        runtime = _runtime(request)
+        if "probe" in payload:
+            return await _run_document_probe(group, payload, client, runtime, request)
+        result = await run_in_threadpool(_run_probe, group, payload, client, runtime)
         return _response(result)
     except SettingsError as error:
         return _failure(error)

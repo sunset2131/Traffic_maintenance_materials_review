@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from config import settings_scope
 from pipeline.material_index import MaterialIndex, classify_block
 from pipeline import material_index, ai_extractor
 
@@ -51,6 +52,38 @@ class MaterialIndexTests(unittest.TestCase):
         result = index.retrieve({"name": "接口审核", "required_fields": ["接口地址"]}, {}, directory="/tmp")
         self.assertEqual(len(result), 1)
         self.assertIn("block_id=line-1", result[0]["file_name"])
+
+    def test_coordinate_metadata_does_not_crowd_out_evidence(self):
+        path = "演练记录.xlsx"
+        quote = "恢复时间：30 分钟"
+        blocks = [
+            {"path": path, "block_id": f"row-{row}", "content": "已核对演练步骤。" * 8,
+             "source_location": {"sheet": "演练", "row": row}}
+            for row in range(1, 9)
+        ]
+        blocks[-1]["content"] = quote
+        enriched = [
+            {**block, "source_location": {**block["source_location"], "origin": "original",
+                                         "merge_ranges": [f"{column}{row}:{column}{row + 1}"
+                                                          for column in "ABCDEFGHIJKLMNOPQRST"]}}
+            for row, block in enumerate(blocks, 1)
+        ]
+        rule = {"required_fields": []}
+        ordinary = MaterialIndex("/tmp", [], blocks).retrieve(rule, {}, level=2)
+        expanded = MaterialIndex("/tmp", [], enriched).retrieve(rule, {}, level=2)
+
+        with settings_scope({"MAX_TEXT_LENGTH": 2000}):
+            expected = ai_extractor._build_evidence_text(ordinary, [], {})
+            context = ai_extractor._build_evidence_text(expanded, [], {})
+
+        self.assertEqual(context, expected)
+        self.assertIn(quote, context)
+        result = ai_extractor._normalize_extracted({"恢复时间": {
+            "found": True, "value": "30 分钟", "source": expanded[-1]["file_name"], "evidence": quote,
+        }}, ["恢复时间"], expanded)["恢复时间"]
+        self.assertEqual(result["source"], path)
+        self.assertEqual(result["source_block_id"], "row-8")
+        self.assertEqual(result["source_location"], enriched[-1]["source_location"])
 
     def test_classification_failure_preserves_rule_labels_with_location_warning(self):
         index = MaterialIndex("/tmp", [], [{"path": "资产.txt", "content": "主机名：app01", "block_id": "line-1"}])

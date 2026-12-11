@@ -15,7 +15,7 @@ from services.notification_service import send_review_run_notification
 from services.review_task_runner import run_review_task
 from services.review_task_service import claim_next_task, mark_task_failed
 from services.process_control import OwnedProcess
-from config import REVIEW_TASK_TIMEOUT, setting, settings_scope
+from config import REVIEW_TASK_TIMEOUT, document_service_settings, setting, settings_scope, settings_values
 
 
 logger = logging.getLogger(__name__)
@@ -134,11 +134,15 @@ class ReviewTaskManager:
     def _run_process(self, task_id):
         timeout = setting("REVIEW_TASK_TIMEOUT", REVIEW_TASK_TIMEOUT)
         started = time.monotonic()
+        deadline = started + timeout
+        snapshot = {**settings_values(), **document_service_settings()}
         try:
             with tempfile.TemporaryDirectory(prefix="review-owned-") as workspace, OwnedProcess(
                 "review",
                 [str(task_id)],
-                env={"REVIEW_TASK_ID": str(task_id), "REVIEW_WORKSPACE_PARENT": workspace},
+                env={"REVIEW_TASK_ID": str(task_id), "REVIEW_WORKSPACE_PARENT": workspace,
+                     "REVIEW_TASK_DEADLINE": str(deadline)},
+                settings=snapshot,
                 input_timeout=min(10, timeout),
             ) as process:
                 with self._state_lock:
@@ -148,7 +152,7 @@ class ReviewTaskManager:
                         process.terminate()
                         mark_task_failed(self._session_factory, task_id, "REVIEW_TASK_INTERRUPTED", "服务停止导致审核任务中断，请重新提交。")
                         return
-                    if time.monotonic() - started >= timeout:
+                    if time.monotonic() >= deadline:
                         process.terminate()
                         mark_task_failed(self._session_factory, task_id, "REVIEW_TASK_TIMEOUT", "审核超过整体时限，请检查日志后重新提交。")
                         return

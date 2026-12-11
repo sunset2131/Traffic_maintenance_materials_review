@@ -241,7 +241,11 @@ def parse_workbook(content: bytes, kind: str, source_file: str, *, new_review=Fa
                     raise WorkbookExtractionError("HEADER_MISMATCH", "未找到新版容器清单第 2 行表头。")
             width = max((index + 1 for values in matrix for index, value in enumerate(values) if value is not None), default=0)
             matrix = [values[:width] + [None] * max(0, width - len(values)) for values in matrix]
-            headers = matrix[0] if matrix else []
+            header_row = 0
+            if kind == "accounts" and not new_review:
+                # Account sanitization leaves blank rows in place of title/notes.
+                header_row = next((i for i, row in enumerate(matrix) if any(v is not None for v in row)), 0)
+            headers = matrix[header_row] if matrix else []
             if kind == "accounts":
                 password_columns = {
                     index for index, header in enumerate(headers)
@@ -252,7 +256,8 @@ def parse_workbook(content: bytes, kind: str, source_file: str, *, new_review=Fa
                     [value for index, value in enumerate(row) if index not in password_columns]
                     for row in matrix
                 ]
-            rows = [{"row_number": number, "values": values} for number, values in enumerate(matrix[1:], 2)
+            rows = [{"row_number": number, "values": values}
+                    for number, values in enumerate(matrix[header_row + 1:], header_row + 2)
                     if any(value is not None for value in values) and (not new_review or not validation.is_example_row(values))]
             table = {"name": sheet.title, "headers": headers, "rows": rows}
             if kind == "assets" and sheet.title == TOPOLOGY_SHEET:

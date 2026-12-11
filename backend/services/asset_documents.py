@@ -1,145 +1,364 @@
-"""Bounded document indexing in owned processes, separate from HTTP and review."""
+"""Build a bounded document candidate from the ZIPs of a claimed review run."""
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 import tempfile
 import time
+import unicodedata
 import zipfile
+from collections import OrderedDict
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
-from config import ASSET_INDEX_TIMEOUT_SECONDS, REVIEW_FILE_TIMEOUT, UPLOAD_DIR, setting, settings_scope
+from config import (
+    ASSET_INDEX_TIMEOUT_SECONDS, REVIEW_FILE_TIMEOUT, UPLOAD_DIR,
+    document_service_settings, setting, settings_scope, settings_values,
+)
 from db.models import ReviewRun, ReviewTask, ReviewUpload
-from pipeline.archive_handler import _fix_filename, is_legacy_office_file
+from pipeline.archive_handler import ZIP_METADATA_FILE, _fix_filename, _zip_datetime, is_legacy_office_file
 from pipeline.doc_parser import SUPPORTED_EXTS
 from services.asset_common import scrub, secret_key
-from services.asset_index import run_columns
+from services.asset_index import DOCUMENT_BLOCK_LIMIT, DOCUMENT_BYTE_LIMIT
+from services.document_service_client import DocumentServiceError, enabled
 from services.domain_catalog import stored_review_domain
-from services.process_control import OwnedProcess
+from services.material_workbooks import account_filename
 from services.review_domain_state import run_domain_condition
+
+MAX_ARCHIVE_ENTRIES = 5000
+MAX_ARCHIVE_BYTES = 500 * 1024 * 1024
+MAX_MEMBER_BYTES = 100 * 1024 * 1024
+MAX_REPORTED_ERRORS = 200
+_SENSITIVE_PATH = re.compile(r"账号|账户|口令|密码")
+# These warnings omit text or structured rows that a published index may already contain.
+_INCOMPLETE_PARSE_WARNINGS = {"WORD_PART_UNAVAILABLE", "WORD_BLOCK_SKIPPED", "PDF_TABLE_SKIPPED"}
+_OPTIONAL_TXT = {
+    "6.安全加固服务/6.3 定级备案材料、ICP备案材料（外网系统涉及）.txt",
+    "5.资产配置管理/5.3 定级备案材料、ICP备案材料（外网系统涉及）.txt",
+}
 
 
 def source_archives(db, run):
     category = stored_review_domain(run.review_domain, run.domain)
-    runs = list(db.scalars(select(ReviewRun).options(run_columns()).where(ReviewRun.system_id == run.system_id, run_domain_condition(category), ReviewRun.run_no <= run.run_no).order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc())))
-    chain = []
-    for previous in runs:
-        if previous.review_type != "force_pass":
-            source = db.execute(
-                select(ReviewTask.source_file_path, ReviewUpload.preflight_json.is_not(None))
-                .outerjoin(ReviewUpload, ReviewUpload.review_task_id == ReviewTask.id)
-                .where(ReviewTask.review_run_id == previous.id)
-            ).first()
-            chain.append({
-                "run_id": previous.id,
-                "path": source[0] if source else None,
-                "type": previous.review_type,
-                "exclude_legacy_office": bool(source and source[1]),
-            })
-        if previous.review_type == "full":
+    rows = db.execute(
+        select(
+            ReviewRun.id, ReviewRun.domain_run_no, ReviewRun.review_type, ReviewTask.id.label("task_id"),
+            ReviewTask.source_file_path, ReviewTask.base_run_id, ReviewUpload.preflight_json.is_not(None).label("preflight"),
+        )
+        .outerjoin(ReviewTask, and_(
+            ReviewTask.review_run_id == ReviewRun.id,
+            ReviewTask.system_id == ReviewRun.system_id,
+            ReviewTask.status == "succeeded",
+            or_(
+                and_(ReviewRun.review_type == "full", ReviewTask.task_type.in_(("new_full", "existing_full"))),
+                and_(ReviewRun.review_type == "recheck", ReviewTask.task_type == "recheck"),
+            ),
+        ))
+        .outerjoin(ReviewUpload, ReviewUpload.review_task_id == ReviewTask.id)
+        .where(
+            ReviewRun.system_id == run.system_id,
+            run_domain_condition(category),
+            (ReviewRun.run_no < run.run_no) | ((ReviewRun.run_no == run.run_no) & (ReviewRun.id <= run.id)),
+        )
+        .order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc())
+    )
+    selected = []
+    for row in rows:
+        selected.append(row)
+        if row.review_type == "full":
             break
-    return list(reversed(chain))
+    chain = []
+    previous = None
+    for row in reversed(selected):
+        missing_base = row.review_type == "recheck" and row.base_run_id is not None and (
+            previous is None or row.base_run_id != previous.id
+        )
+        missing_run = previous is not None and previous.domain_run_no is not None and row.domain_run_no is not None and (
+            row.domain_run_no > previous.domain_run_no + 1
+        )
+        if (previous is None and row.review_type != "full") or missing_base or missing_run:
+            chain.append({"run_id": row.id, "type": "gap", "base_run_id": row.base_run_id})
+        if row.review_type != "force_pass":
+            chain.append({
+                "run_id": row.id, "type": row.review_type, "task_id": row.task_id,
+                "path": row.source_file_path, "exclude_legacy_office": bool(row.preflight),
+            })
+        previous = row
+    return chain
+
+
+class ArchiveGap(ValueError):
+    pass
+
+
+def _member_path(name):
+    normalized = name.replace("\\", "/")
+    path = PurePosixPath(normalized)
+    if path.is_absolute() or PureWindowsPath(normalized).drive or any(ord(char) < 32 for char in normalized):
+        raise ArchiveGap("ARCHIVE_MEMBER_PATH_UNSAFE")
+    parts = [part.rstrip(" .") for part in path.parts]
+    if not parts or any(not part or ":" in part for part in parts):
+        raise ArchiveGap("ARCHIVE_MEMBER_PATH_UNSAFE")
+    return "/".join(path.parts)
 
 
 def canonical_path(name):
-    path = PurePosixPath(name.replace("\\", "/"))
-    if path.is_absolute() or PureWindowsPath(str(path)).drive or ".." in path.parts or "\x00" in name:
-        raise ValueError("UNSAFE_ARCHIVE_PATH")
-    parts = list(path.parts)
+    parts = [part.rstrip(" .") for part in _member_path(name).split("/")]
     for position, part in enumerate(parts):
         if re.match(r"^\d+[.．、 -]", part):
-            parts = parts[position:]
-            break
+            return "/".join(parts[position:])
     return "/".join(parts)
 
 
+def _archive_stamp(stream):
+    value = os.fstat(stream.fileno())
+    return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+
+
+def _identity(entry):
+    return (entry.orig_filename, entry.header_offset, entry.CRC, entry.file_size, entry.flag_bits,
+            entry.compress_type, entry.compress_size, entry.external_attr)
+
+
+def _scan_archive(root, item, deadline):
+    if item.get("type") == "gap":
+        raise ArchiveGap("SOURCE_CHAIN_INCOMPLETE")
+    if not item.get("path"):
+        raise ArchiveGap("ARCHIVE_MISSING")
+    path = (root / item["path"]).resolve()
+    if root not in path.parents:
+        raise ArchiveGap("ARCHIVE_PATH_UNSAFE")
+    if not path.is_file():
+        raise ArchiveGap("ARCHIVE_MISSING")
+    with path.open("rb") as stream, zipfile.ZipFile(stream) as archive:
+        stamp = _archive_stamp(stream)
+        entries = archive.infolist()
+        if len(entries) > MAX_ARCHIVE_ENTRIES or sum(entry.file_size for entry in entries) > MAX_ARCHIVE_BYTES:
+            raise ArchiveGap("ARCHIVE_LIMIT")
+        seen, additions = set(), {}
+        for ordinal, entry in enumerate(entries):
+            if time.monotonic() >= deadline:
+                raise TimeoutError()
+            if "\x00" in entry.orig_filename:
+                raise ArchiveGap("ARCHIVE_MEMBER_PATH_UNSAFE")
+            repaired = _fix_filename(entry)
+            member = _member_path(repaired)
+            if entry.is_dir() or repaired.endswith("\\"):
+                continue
+            canonical = canonical_path(member)
+            suffix = PurePosixPath(canonical).suffix.lower()
+            if suffix not in SUPPORTED_EXTS or PurePosixPath(member).name.startswith("~$"):
+                continue
+            key = unicodedata.normalize("NFC", canonical).casefold()
+            if key in seen:
+                raise ArchiveGap("ARCHIVE_MEMBER_CONFLICT")
+            seen.add(key)
+            additions[key] = {
+                "file": member, "canonical_path": canonical, "suffix": suffix,
+                "source_run_id": item["run_id"], "archive": path, "stamp": stamp, "ordinal": ordinal,
+                "identity": _identity(entry), "modified_at": _zip_datetime(entry),
+                "exclude_legacy_office": item.get("exclude_legacy_office", False),
+                "sensitive": bool(_SENSITIVE_PATH.search(unicodedata.normalize("NFKC", member)) or account_filename(repaired)),
+            }
+        return additions
+
+
+def _read_member(item):
+    with item["archive"].open("rb") as stream, zipfile.ZipFile(stream) as archive:
+        if _archive_stamp(stream) != item["stamp"]:
+            raise ArchiveGap("ARCHIVE_CHANGED")
+        entries = archive.infolist()
+        if item["ordinal"] >= len(entries) or _identity(entry := entries[item["ordinal"]]) != item["identity"]:
+            raise ArchiveGap("ARCHIVE_CHANGED")
+        with archive.open(entry) as source:
+            content = source.read(MAX_MEMBER_BYTES + 1)
+        if len(content) != entry.file_size:
+            raise ArchiveGap("ARCHIVE_MEMBER_UNREADABLE")
+        return content
+
+
+def _member_error(item):
+    _name, _offset, _crc, size, flags, _method, _compressed_size, attributes = item["identity"]
+    if size > MAX_MEMBER_BYTES or len(item["file"]) > 1024:
+        return "ARCHIVE_MEMBER_LIMIT"
+    if flags & 1:
+        return "ARCHIVE_MEMBER_ENCRYPTED"
+    if stat.S_ISLNK(attributes >> 16):
+        return "ARCHIVE_MEMBER_UNSAFE"
+    return None
+
+
+def _parse_member(item, directory, position, content, cache, settings, deadline):
+    from pipeline.doc_parser import rebind_file_bundle
+    from services.parse_subprocess import parse_file_subprocess
+
+    name, suffix = scrub(item["file"]), item["suffix"]
+    key = (hashlib.sha256(content).digest(), suffix)
+    if key in cache:
+        cache.move_to_end(key)
+        return rebind_file_bundle(cache[key], name)
+    with tempfile.TemporaryDirectory(prefix=f"file-{position}-", dir=directory) as temporary:
+        source = Path(temporary) / ("material" + suffix)
+        source.write_bytes(content)
+        if item["modified_at"]:
+            source.with_name(ZIP_METADATA_FILE).write_text(
+                json.dumps({source.name: {"modified_at": item["modified_at"]}}), encoding="utf-8",
+            )
+        bundle = parse_file_subprocess(source, name, settings=settings, deadline=deadline, workspace=temporary)
+    if not any(block.get("parse_error") for block in bundle["blocks"]):
+        cache[key] = {"doc": None, "blocks": bundle["blocks"]}
+        if len(cache) > 4:
+            cache.popitem(last=False)
+    return bundle
+
+
+def _failure_details(code, status=None, request_id=None):
+    details = {"code": code}
+    if type(status) is int:
+        details["status"] = status
+    if isinstance(request_id, str) and re.fullmatch(r"[0-9a-f]{32}", request_id):
+        details["request_id"] = request_id
+    return details
+
+
 @settings_scope()
-def build_document_payload(chain):
-    started = time.monotonic()
-    index_timeout = setting("ASSET_INDEX_TIMEOUT_SECONDS", ASSET_INDEX_TIMEOUT_SECONDS)
-    file_timeout = setting("REVIEW_FILE_TIMEOUT", REVIEW_FILE_TIMEOUT)
-    errors, manifest, blocks = [], {}, []
+def build_document_payload(chain, *, settings=None, deadline=None, workspace=None):
+    if settings is None:
+        settings = {**settings_values(), **document_service_settings()}
+    if deadline is None:
+        deadline = time.monotonic() + setting("ASSET_INDEX_TIMEOUT_SECONDS", ASSET_INDEX_TIMEOUT_SECONDS)
+    file_timeout = settings.get("REVIEW_FILE_TIMEOUT", setting("REVIEW_FILE_TIMEOUT", REVIEW_FILE_TIMEOUT))
+    remote = enabled(settings)
+    errors, manifest, blocks, outcomes = [], {}, [], []
     root = UPLOAD_DIR.resolve()
+    fatal_error = None
     for item in chain:
         try:
-            path = (root / (item["path"] or "")).resolve()
-            path.relative_to(root)
-            if not path.is_file():
-                raise FileNotFoundError()
-            with zipfile.ZipFile(path) as archive:
-                entries = archive.infolist()
-                if len(entries) > 5000 or sum(entry.file_size for entry in entries) > 500 * 1024 * 1024:
-                    raise ValueError("ARCHIVE_LIMIT")
-                seen = set()
-                additions = {}
-                for entry in entries:
-                    if entry.file_size > 100 * 1024 * 1024 or entry.flag_bits & 1:
-                        raise ValueError("ARCHIVE_MEMBER_LIMIT")
-                    name = canonical_path(_fix_filename(entry))
-                    if entry.is_dir() or Path(name).name.startswith("~$") or Path(name).suffix.lower() not in SUPPORTED_EXTS:
-                        continue
-                    if item.get("exclude_legacy_office") and is_legacy_office_file(name):
-                        continue
-                    if name.casefold() in seen:
-                        raise ValueError("AMBIGUOUS_FILE")
-                    seen.add(name.casefold())
-                    additions[name.casefold()] = {"name": name, "archive": str(path), "member": entry.filename, "source_run_id": item["run_id"]}
-                manifest.update(additions)
-        except Exception as exc:
-            errors.append({"source_run_id": item["run_id"], "code": type(exc).__name__, "scope": "archive"})
+            manifest.update(_scan_archive(root, item, deadline))
+        except TimeoutError:
+            fatal_error = {"code": "ASSET_INDEX_TIMEOUT"}
+            break
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+            code = str(exc) if isinstance(exc, ArchiveGap) else "ARCHIVE_INVALID"
+            errors.append({"source_run_id": item["run_id"], "code": code, "scope": "archive"})
             manifest.clear()
+
     total_bytes, completed = 0, 0
-    truncated = False
-    with tempfile.TemporaryDirectory(prefix="asset-documents-") as temporary:
-        directory = Path(temporary)
-        cache = {}
-        for item in manifest.values():
-            if time.monotonic() - started > index_timeout - 2:
-                errors.append({"code": "INDEX_TIMEOUT"})
-                break
-            name = item["name"]
-            if re.search(r"账号|账户|口令|密码", name):
+    truncated, global_limit = False, False
+    cache = OrderedDict()
+    for position, item in enumerate(manifest.values()):
+        outcome = {"source_run_id": item["source_run_id"], "status": "pending"}
+        outcomes.append(outcome)
+        if item["sensitive"]:
+            outcome["status"] = "sensitive_excluded"
+            continue
+        outcome["file"] = scrub(item["file"])
+        if item["canonical_path"] != item["file"]:
+            outcome["canonical_path"] = scrub(item["canonical_path"])
+        if problem := _member_error(item):
+            outcome["status"] = "material_error"
+            errors.append({"file": outcome["file"], "source_run_id": item["source_run_id"], "code": problem})
+            continue
+        if is_legacy_office_file(item["file"]) and (remote or item["exclude_legacy_office"]):
+            outcome["status"] = "legacy_office"
+            errors.append({"file": outcome["file"], "source_run_id": item["source_run_id"], "code": "LEGACY_OFFICE_SKIPPED"})
+            continue
+        if fatal_error:
+            outcome["status"] = "not_processed"
+            continue
+        if global_limit or total_bytes >= DOCUMENT_BYTE_LIMIT or len(blocks) >= DOCUMENT_BLOCK_LIMIT:
+            outcome["status"] = "truncated"
+            truncated = True
+            continue
+        file_deadline = min(deadline, time.monotonic() + file_timeout)
+        if file_deadline <= time.monotonic():
+            fatal_error = {"code": "ASSET_INDEX_TIMEOUT", "file": outcome["file"], "source_run_id": item["source_run_id"]}
+            outcome["status"] = "not_processed"
+            continue
+        origin = {"file": outcome["file"], "source_run_id": item["source_run_id"]}
+        try:
+            content = _read_member(item)
+        except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
+            code = str(exc) if isinstance(exc, ArchiveGap) else "ARCHIVE_MEMBER_UNREADABLE"
+            if isinstance(exc, FileNotFoundError) or code == "ARCHIVE_CHANGED":
+                fatal_error = {**origin, "code": "ASSET_INDEX_SOURCE_CHANGED"}
+                outcome["status"] = "attempt_error"
                 continue
-            try:
-                with zipfile.ZipFile(item["archive"]) as archive:
-                    content = archive.read(item["member"])
-                digest = hashlib.sha256(content).hexdigest()
-                cache_key = (digest, Path(name).suffix.lower())
-                if cache_key not in cache:
-                    source = directory / (digest + Path(name).suffix.lower())
-                    output = directory / (digest + ".json")
-                    source.write_bytes(content)
-                    with OwnedProcess("parse", [str(source), name, str(output)]) as process:
-                        process.wait(min(file_timeout, max(1, index_timeout - (time.monotonic() - started))))
-                    cache[cache_key] = json.loads(output.read_text(encoding="utf-8"))
-                parsed = cache[cache_key]
-                file_blocks = parsed.get("blocks", [])
-                if not any(block.get("content") for block in file_blocks):
-                    errors.append({"file": name, "code": "NO_READABLE_TEXT", "source_run_id": item["source_run_id"]})
-                for block in file_blocks:
-                    if block.get("parse_error"):
-                        errors.append({"file": name, "code": "PARSE_ERROR"})
-                    if any(secret_key(header) for header in block.get("source_headers", [])) or any(secret_key(column.get("header", "")) for column in block.get("source_columns", [])):
-                        continue
-                    text = scrub(block.get("content", ""))
-                    if len(text) > 200000:
-                        text = text[:200000]
-                        truncated = True
-                    for offset in range(0, len(text), 1800):
-                        segment = text[offset:offset + 2200]
-                        total_bytes += len(segment.encode("utf-8"))
-                        if total_bytes > 20 * 1024 * 1024 or len(blocks) >= 10000:
-                            truncated = True
-                            break
-                        blocks.append({"path": scrub(name), "content": segment, "source_run_id": item["source_run_id"], "source_location": {**block.get("source_location", {}), "offset": offset}})
-                completed += 1
-            except Exception as exc:
-                errors.append({"file": name, "source_run_id": item["source_run_id"], "code": type(exc).__name__})
-            if total_bytes > 20 * 1024 * 1024 or len(blocks) >= 10000:
+            errors.append({**origin, "code": code})
+            outcome["status"] = "material_error"
+            continue
+        if not content and item["canonical_path"] in _OPTIONAL_TXT:
+            outcome["status"] = "optional_placeholder"
+            continue
+        try:
+            parsed = _parse_member(item, workspace, position, content, cache, settings, file_deadline)
+        except DocumentServiceError as exc:
+            fatal_error = {**origin, **_failure_details(exc.code, exc.status, exc.request_id)}
+            outcome["status"] = "attempt_error"
+            continue
+        finally:
+            del content
+        completed += 1
+        before, hidden, file_error, file_truncated = len(blocks), False, False, False
+        incomplete_parse = False
+        for block in parsed["blocks"]:
+            if warning := block.get("parse_warning"):
+                if warning in _INCOMPLETE_PARSE_WARNINGS:
+                    incomplete_parse = True
+                    errors.append({**origin, "code": warning, "source_location": scrub(block.get("source_location", {}))})
+                continue
+            if code := block.get("parse_error"):
+                file_error = True
+                details = _failure_details(code, block.get("parse_error_status"), block.get("request_id"))
+                if isinstance(hint := block.get("parse_error_hint"), str):
+                    details["parse_error_hint"] = scrub(hint)
+                errors.append({**origin, **details, "source_location": scrub(block.get("source_location", {}))})
+                continue
+            if (any(secret_key(header) for header in block.get("source_headers", []))
+                    or any(secret_key(column.get("header", "")) for column in block.get("source_columns", []))):
+                hidden = True
+                continue
+            content = scrub(block.get("content", ""))
+            if len(content) > 200000:
+                content = content[:200000]
+                file_truncated = True
+            for offset in range(0, len(content), 1800):
+                segment = content[offset:offset + 2200]
+                size = len(segment.encode("utf-8"))
+                if total_bytes + size > DOCUMENT_BYTE_LIMIT or len(blocks) >= DOCUMENT_BLOCK_LIMIT:
+                    file_truncated = global_limit = True
+                    break
+                total_bytes += size
+                blocks.append({"path": origin["file"], "content": segment, "source_run_id": item["source_run_id"],
+                               "source_location": {**scrub(block.get("source_location", {})), "offset": offset}})
+            if global_limit:
                 break
-    if len(errors) > 200:
-        errors = errors[:200] + [{"code": "MORE_ERRORS"}]
-    return {"blocks": blocks, "coverage": {"files": len(manifest), "completed": completed, "errors": errors, "truncated": truncated}}
+        if file_truncated:
+            truncated = True
+            outcome["status"] = "truncated"
+        elif file_error:
+            outcome["status"] = "material_error"
+        elif incomplete_parse:
+            outcome["status"] = "partial"
+        elif len(blocks) > before:
+            outcome["status"] = "indexed"
+        elif hidden:
+            outcome["status"] = "sensitive_excluded"
+        else:
+            errors.append({**origin, "code": "NO_READABLE_TEXT"})
+            outcome["status"] = "material_error"
+        if len(blocks) > before:
+            outcome["blocks"] = len(blocks) - before
+        if hidden:
+            outcome["sensitive_blocks_excluded"] = True
+    if fatal_error:
+        errors.insert(0, fatal_error)
+    if len(errors) > MAX_REPORTED_ERRORS:
+        errors = errors[:MAX_REPORTED_ERRORS] + [{"code": "MORE_ERRORS", "count": len(errors) - MAX_REPORTED_ERRORS}]
+    return {"blocks": blocks, "error_code": fatal_error["code"] if fatal_error else None,
+            "coverage": {"files": len(manifest), "completed": completed, "errors": errors,
+                         "members": outcomes, "truncated": truncated}}

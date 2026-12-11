@@ -10,7 +10,7 @@ from sqlalchemy.orm import load_only
 
 from db.models import AssetDocumentBlock, AssetDocumentTerm, AssetFact, AssetIndex, ReviewRun, System
 from services.asset_common import decode, encode, fail, field, normalize, scrub, secret_key
-from services.asset_index import index_states, terms, visible_indexes
+from services.asset_index import DOCUMENTS_READABLE, document_snapshot_status, index_states, terms, visible_indexes
 from services.asset_search import associated_facts, progress_result, search_assets, select_scope
 from services import asset_qa_ai
 
@@ -129,29 +129,40 @@ def document_candidates(db, row, requested):
     return selected[:12]
 
 
-def supplement_documents(session_factory, row, requested, result, deadline, cancelled, budget):
-    with session_factory() as db:
-        index = db.get(AssetIndex, row["index_id"])
-        if index is None:
-            result["warnings"].append({"code": "SOURCE_EXPIRED"})
-            return
-        state = index.documents_status
-        coverage = decode(index.coverage_json, {}).get("documents", {})
-        source_ids = set(coverage.get("source_run_ids", []))
-        if source_ids - set(db.scalars(select(ReviewRun.id).where(ReviewRun.id.in_(source_ids)))):
-            state = "partial"
-        blocks = document_candidates(db, row, requested) if state in {"ready", "partial"} else []
-        evidence, characters = [], 0
-        for block in blocks:
-            remaining = 24000 - characters
-            if remaining <= 0:
-                break
-            text = block.content[:remaining]
-            evidence.append({"id": str(block.id), "text": text, "file": block.file_path, "location": decode(block.location_json, {}), "source_run_id": block.source_run_id})
-            characters += len(text)
+def document_evidence(db, row, requested):
+    index = db.get(AssetIndex, row["index_id"])
+    if index is None:
+        return "expired", []
+    state = document_snapshot_status(index)
+    coverage = decode(index.coverage_json, {}).get("documents", {})
+    source_ids = set(coverage.get("source_run_ids", []))
+    if source_ids and source_ids - set(db.scalars(select(ReviewRun.id).where(ReviewRun.id.in_(source_ids)))):
+        state = "partial"
+    blocks = document_candidates(db, row, requested) if state in DOCUMENTS_READABLE else []
+    evidence, characters = [], 0
+    for block in blocks:
+        remaining = 24000 - characters
+        if remaining <= 0:
+            break
+        text = block.content[:remaining]
+        evidence.append({"id": str(block.id), "text": text, "file": block.file_path, "location": decode(block.location_json, {}), "source_run_id": block.source_run_id})
+        characters += len(text)
+    return state, evidence
+
+
+def supplement_documents(session_factory, row, requested, result, deadline, cancelled, budget, *, snapshot=None):
+    if snapshot is None:
+        with session_factory() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            snapshot = document_evidence(db, row, requested)
+    state, evidence = snapshot
     if cancelled():
         return
-    if state not in {"ready", "partial"}:
+    if state == "expired":
+        result["warnings"].append({"code": "SOURCE_EXPIRED"})
+        return
+    if state not in DOCUMENTS_READABLE:
         result["warnings"].append({"code": "DOCUMENT_INDEX_NOT_READY", "message": "文档索引尚未就绪，暂不能补查。"})
         return
     if not evidence:
@@ -342,10 +353,11 @@ def execute_query(session_factory, request, context, deadline, cancelled):
             result["answer"] = "\n".join(f"{name}：{field(row['values'], name) or '资产表未提供'}" for name in fields)
         else:
             missing = []
+        snapshot = document_evidence(db, row, missing) if missing else None
     if cancelled():
         return result, new_context, "succeeded"
     if missing:
-        supplement_documents(session_factory, row, missing, result, deadline, cancelled, budget)
+        supplement_documents(session_factory, row, missing, result, deadline, cancelled, budget, snapshot=snapshot)
     return result, new_context, "succeeded"
 
 

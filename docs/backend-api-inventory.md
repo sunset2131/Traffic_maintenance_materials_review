@@ -21,7 +21,7 @@
 
 资产检索与有据问答接口、返回结构、部署/迁移步骤及前端注意事项见 [资产检索 API 接入](asset-search-api-guide.md)。该功能默认关闭、要求 PostgreSQL；当前前端已接入单窗口资产助手，原确定性查询接口继续兼容，不改变原审核/信息提取接口。
 
-共享历史新增 GET `/api/asset-qa/conversations`（分页元数据）及 DELETE `/api/asset-qa/conversations/{id}`（整段人工删除，204；活动问题为409）。会话 GET 支持 `metadata_only=true`。所有人共享查看、续聊与删除，不要求令牌、不自动过期；历史回答含 `source_state`，来源变化/删除不隐藏快照。部署需先显式升级至 revision `20261020_02`，详见上述指南。
+共享历史新增 GET `/api/asset-qa/conversations`（分页元数据）及 DELETE `/api/asset-qa/conversations/{id}`（整段人工删除，204；活动问题为409）。会话 GET 支持 `metadata_only=true`。所有人共享查看、续聊与删除，不要求令牌、不自动过期；历史回答含 `source_state`，来源变化/删除不隐藏快照。共享会话由历史迁移 `20261020_02` 引入。部署时按上述指南升级至发布包的迁移头。
 
 更新时间：2026-10-25
 
@@ -204,7 +204,7 @@ System 新增 `overall_status/overall_score/overall_coverage_rate/overall_total/
 
 - OS纳管（`review_domain=S-OS, domain=S, system_type=OS纳管`）返回 `workbooks.devices/accounts`，不返回 `interfaces/assets/k8s` 或 AI `summary`。B/M/S 应用系统继续返回 `interfaces/assets` 及可选 `k8s`。
 - `devices` 精确匹配 `1.交维设备清单/1.1 交维设备清单.xlsx`，返回全部工作表，目前依次为：交维设备清单、文件系统规划、用户规划、网络映射关系。设备主表增加存储网IP、网卡、HBA卡、登陆端口等字段，前端应遍历 `sheets[].headers` 动态渲染。
-- `accounts` 精确匹配 `11.后台账号/11.1 主机账号清单.xlsx`，返回主机账号清单工作表。密码/口令/登录密码列在处理前剔除，表头与值保持对应，提取快照和变化比较均不保存密码；仅修改密码不产生变化提示。账号清单中的公式和批注也清除，避免间接复述密码。原始上传 ZIP 保留原文件，审核 AI 输入、报告证据和来源预览使用已屏蔽密码列的内容。
+- 旧版 `accounts` 匹配 `11.后台账号/11.1 主机账号清单.xlsx`。平台逐表定位表头，以已知业务列重建工作簿，保留原数据行号，丢弃表头前的说明、密码列、未知列、公式与批注。仅修改密码不会产生变化提示。非空表无法识别或列映射冲突时，平台将此清单排除在审核解析之外，标准提取报告失败，预览返回 `409 conversion_failed`。原始上传 ZIP 保持不变。
 - OS 不提取 `6.1 监控接入清单.xlsx`，该表仍参与监控交接审核；已删除的 1.3 表不列为检查要求。设备和账号表不调用 AI 生成概述。
 - OS 两项沿用本节状态和变化结构：本轮缺表且有可用历史时继承；没有历史返回 `missing`；新文件不可解析且有历史时返回 `stale`。复审提供新文件则重新提取并比较全部返回工作表，旧轮数据不改写。人工确认通过轮次继承快照。
 
@@ -450,11 +450,26 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 ### `GET /api/review-runs/{run_id}/items/{item_id}/evidence`
 
-返回 `{"run_id":1,"item_id":10,"item_name":"资产配置管理","evidences":[{"id":"服务端生成的证据标识","field_name":"主机信息","value":"app01","source_file_name":"资产清单.xlsx","evidence":"主机名 app01","evidence_run_id":1,"status":"ready"}]}`。证据标识必须原样传递；状态也可能是 `privacy_redacted`、`unsupported_format` 等，不应假定可预览。`404` 轮次或检查项不存在，错误体为 `{"detail":{"code":"item_missing","message":"检查项不存在。"}}`（记录不存在时 code 为 `run_missing`）。
+返回 `{"run_id":101,"run_no":3,"item_id":10,"item_name":"资产配置管理","evidences":[{"id":"服务端生成的证据标识","field_name":"主机信息","value":"app01","source_file_name":"资产清单.xlsx","evidence":"主机名 app01","evidence_run_id":77,"evidence_run_no":2,"status":"ready"}]}`。
+
+顶层 `run_no` 是检查项在该系统的审核轮次，`evidence_run_no` 是核实后的来源轮次。无法确认来源时，`evidence_run_id` 与 `evidence_run_no` 均为 `null`。来源已确认但档案缺失时仍保留编号。预览请求沿用检查项的 `run_id`、`item_id` 和原样返回的证据标识。状态也可能是 `privacy_redacted`、`unsupported_format` 等。轮次或检查项不存在时返回 `404`，错误码为 `run_missing` 或 `item_missing`。
 
 ### `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/preview.pdf`
 
-返回 `application/pdf`，`Content-Disposition:inline`；`X-Evidence-Preview-Status` 提供预览状态，`X-Evidence-Matches` 为逗号分隔的 `page:x:y` 匹配位置。`404` 证据/记录不存在；其他预览错误通常为 `409`，响应 `{"detail":{"code":"unsupported_format","message":"说明"}}`；常见 code 为 `privacy_redacted`、`archive_missing`、`converter_unavailable`、`unsupported_format`。匹配不到原文时可能仍返回未高亮 PDF，不应仅凭 200 假定高亮成功。
+成功响应类型为 `application/pdf`。`X-Evidence-Preview-Status` 提供预览状态（`ready`、`evidence_not_found`、`scanned_pdf_unsupported` 三种均返回可读 PDF），`X-Evidence-Matches` 为逗号分隔的 `page:x:y` 匹配位置，页码从 1 开始。未命中或扫描件仍返回可读 PDF 与空匹配，不应仅凭 200 假定高亮成功。客户端中途断开时平台取消预览并回收工作进程。
+
+来源成员按保存路径定位：证据带可信整包相对路径时只选 ZIP 内该精确成员；历史报告仅有短路径或基本名时，先按成员基本名收集候选，短路径只保留完整成员路径尾部（含目录部分，大小写不敏感）一致的候选，再用保存原句唯一消歧。候选多于一个时仅当恰好一个候选命中保存原句才返回高亮 PDF，零命中或多命中返回 `409 source_ambiguous`；唯一候选未命中仍返回可读 PDF 与 `evidence_not_found`。
+
+预览错误保留 `{"detail":{"code","message"}}` 结构，排查用请求标识有两个且含义不同：平台请求标识看响应头 `x-request-id`，文档服务请求标识看 `detail.request_id`（32 位小写十六进制，上游提供可信标识时可附带，包括文件级错误）。二者同时存在时前端可分别展示。
+
+| HTTP | code |
+| --- | --- |
+| `404` | 证据、检查项或轮次不存在 |
+| `409` | `privacy_redacted`、`archive_missing`、`source_missing`、`source_ambiguous`（多个同名候选无法唯一对应）、`unsupported_format`（含旧版 Office，提示另存为 `.docx`/`.xlsx`）、`conversion_failed`、`evidence_missing`、`processing_timeout`（源文件处理超时，需调整文件或处理时限后再试） |
+| `502` | `preview_worker_failed`（预览工作进程失败）、`service_response_invalid`（文档服务响应不符合契约） |
+| `503` | `service_unavailable`（文档服务暂不可用，恢复后可重试）、`service_configuration_error`（检查服务地址与 Token） |
+
+平台 401/403 继续走登录处理；平台 429 `HEAVY_REQUEST_BUSY` 沿 `Retry-After` 提示。配置文档解析服务后，Office 原件经独立服务统一生成 `preview_pdf`，原 PDF 仍由平台读取原件标注；旧版 `.doc`/`.xls` 无法重新生成预览，提示另存为新格式。
 
 ### `GET /api/review-runs/{run_id}/report.pdf` / `GET /api/review-runs/{run_id}/report.xlsx`
 
@@ -476,7 +491,7 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 - 保存（`PATCH /api/settings/groups/document_tools`）：地址与 Token 按规范化基址成对校验。同一基址可只提交新 Token（同址轮换）；更换基址必须同时提交与当前值不同、且与新基址配对的 Token；对基址使用 `restore_file` 会同时移除两个字段的网页覆盖，使用配套的部署配置，仅恢复 Token 时也校验其绑定基址等于当前基址。进程环境提供的字段只读，网页提交改写返回 `422` 及具体字段。仅由进程提供基址时，管理员可为该地址设置或轮换网页 Token。`.env` 文件层凭证仅在其绑定基址等于生效基址时可用。错配、格式无效为 `422`，版本过期为 `409`。保存只校验配置，连通验证由测试触发。
 - 测试（`POST /api/settings/groups/document_tools/test`）：文档服务探针需携带 `"probe":"document_service"`。`{"mode":"saved"}` 读取当前有效配置，`changes` 可为空；`{"mode":"draft"}` 需携带同样的 `group_version`、`effective_version`、`file_version` 和只含这两个字段操作的 `changes`，探针在同一快照上校验版本并模拟保存，拒绝过期草稿。流程为先查 `GET /health/ready`，再用合成 DOCX 验证 Token 与解析契约，结果以 `200` 返回 `{"status":...,"message":...,"code":...?,"request_id":...?}`；`status` 取 `ok`、`not_configured`、`invalid_config`、`unreachable`、`timeout`、`auth_failed`、`unavailable`、`busy`、`protocol_error`。上游 `401` 为 `auth_failed`，平台管理员会话失效仍是平台自身的 `401`。省略 `probe` 时执行原有的本机工具检查。草稿字段错误 `422`、版本冲突 `409`、探针限流 `429`。探针仅在内存使用候选值，不保存修改，也不发送真实材料。
-- 服务与限额：审核 TXT 已接入该服务，审核、索引和证据预览的生产切换由后续任务实施。平台客户端上传限单文件 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束；独立服务实例的部署限额为单文件 40 MiB、300 页。错误分类、请求 ID 与重试规则见[通用文档解析服务接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)。
+- 服务与限额：审核与复审材料解析（`.docx`、`.xlsx`、`.pdf`、`.txt`，含解析子进程与懒加载）、Office 证据预览和资产文档索引已接入该服务；仅地址与 Token 都为空且无配置无效标记时走原本机链路，远端失败不回退。正式切换、Linux 部署与本机 Office 参数清理仍属后续任务。平台客户端上传限单文件 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束；独立服务实例的部署限额为单文件 40 MiB、300 页。对同一规范化服务基址的请求经 `UPLOAD_DIR/.document-service-locks` 锁文件串行化，覆盖审核、索引、预览和连接测试；锁按单次 HTTP 请求持有，等待计入调用预算。错误分类、请求 ID 与重试规则见[通用文档解析服务接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)；审核、索引、预览各自失败语义与迁移回填命令见[运行设置接口与部署](runtime-settings.md)。
 
 ## 负责人接口
 

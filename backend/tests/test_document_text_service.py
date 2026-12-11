@@ -225,33 +225,38 @@ def test_txt_other_service_errors_retain_status_and_code(tmp_path, text_http, mo
 
 
 def test_txt_service_failure_survives_lazy_review_index_expansion(tmp_path, text_http):
-    replies, _ = text_http
+    replies, requests = text_http
     (tmp_path / "pending.txt").write_bytes(b"test")
     replies[b"test"] = (503, error_response("SERVICE_UNAVAILABLE", retryable=True))
     index = build_material_index(str(tmp_path), initial_directories=[])
 
     with pytest.raises(document_text_service.TextServiceError, match="SERVICE_UNAVAILABLE"):
         orchestrator.extract_fields({"name": "测试", "required_fields": ["字段"]}, [], material_index=index)
+    with pytest.raises(document_text_service.TextServiceError, match="SERVICE_UNAVAILABLE"):
+        index.expand()
+    assert len(requests) == 1
 
 
 def test_txt_worker_deadline_is_a_service_failure(tmp_path, text_http, monkeypatch):
     monkeypatch.setenv("REVIEW_TASK_ID", "text-worker-timeout-test")
     (tmp_path / "pending.txt").write_bytes(b"test")
     with patch.object(OwnedProcess, "wait", side_effect=TimeoutError):
-        with pytest.raises(document_text_service.TextServiceError, match="DOCUMENT_SERVICE_TIMEOUT"):
+        with pytest.raises(document_text_service.TextServiceError, match="DOCUMENT_SERVICE_WORKER_TIMEOUT"):
             parse_material_directory(str(tmp_path))
 
 
-def test_asset_parse_worker_keeps_its_local_txt_path(tmp_path, text_http):
-    _, requests = text_http
+def test_asset_parse_worker_uses_configured_txt_service(tmp_path, text_http):
+    replies, requests = text_http
     source = tmp_path / "assets.txt"
-    source.write_text("Local asset evidence", encoding="utf-8")
+    source.write_text("Asset evidence", encoding="utf-8")
+    replies[source.read_bytes()] = (200, success_response("Remote asset evidence"))
     output = tmp_path / "result.json"
     with OwnedProcess("parse", [str(source), source.name, str(output)]) as process:
-        process.wait(20)
+        assert process.wait(20) == 0
 
-    assert json.loads(output.read_text(encoding="utf-8"))["doc"]["content"] == "Local asset evidence"
-    assert requests == []
+    assert json.loads(output.read_text(encoding="utf-8"))["doc"]["content"] == "Remote asset evidence"
+    assert requests == [("/v1/office/parse?includeMarkdown=false&parseAttachments=false", "Bearer test-token",
+                         "material.txt", source.read_bytes())]
 
 
 def test_document_processing_timeout_keeps_material_path_and_request_id(tmp_path, text_http, monkeypatch):

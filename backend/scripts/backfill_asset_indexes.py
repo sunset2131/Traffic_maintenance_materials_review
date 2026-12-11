@@ -5,13 +5,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
-from db.models import AssetIndex, ReviewRun
+from db.models import ReviewRun
 from db.schema import require_current_schema
 from db.session import SessionLocal, engine
 from services.asset_index import ensure_indexes
 from services.asset_qa_service import begin_asset_write
+from services.asset_runtime import retry_failed_indexes
 
 
 def main():
@@ -37,11 +38,7 @@ def main():
             with SessionLocal() as db:
                 begin_asset_write(db)
                 added = ensure_indexes(db, run_ids=ids[offset:offset + 100])
-                retried = 0
-                if args.retry_failed:
-                    for index in db.scalars(select(AssetIndex).where(AssetIndex.run_id.in_(ids[offset:offset + 100]), AssetIndex.status == "failed")):
-                        index.status, index.error_code, index.lease_token = "pending", None, None
-                        retried += 1
+                retried = retry_failed_indexes(db, ids[offset:offset + 100]) if args.retry_failed else 0
                 db.commit()
                 print(f"新增索引任务：{len(added)}，失败重排：{retried}")
     print("原始审核和材料未修改。启用 ASSET_QA_ENABLED 后后台处理排队索引。")

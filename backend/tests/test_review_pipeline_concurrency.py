@@ -42,7 +42,7 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
             "load_rules": [item["rule"] for item in items],
             "load_synonyms": {},
             "match_check_items": items,
-            "parse_directory": [{"file_name": "a.txt", "path": "a.txt", "content": "系统名称：测试"}],
+            "parse_material_directory": ([{"file_name": "a.txt", "path": "监控服务/a.txt", "content": "系统名称：测试"}], []),
             "_collect_coverage_docs": [],
             "extract_fields": {},
             "prescreen": {"missing_fields": []},
@@ -62,7 +62,7 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
 
         def extract_fields(*_args, **kwargs):
             self.assertIs(kwargs["material_index"], index)
-            orchestrator.parse_directory.assert_not_called()
+            orchestrator.parse_material_directory.assert_not_called()
             return {}
 
         report = self._run_pipeline([_item("监控服务")], build_material_index=index, extract_fields=extract_fields)
@@ -76,7 +76,7 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
 
         def extract_fields(*_args, **kwargs):
             self.assertIsNone(kwargs["material_index"])
-            orchestrator.parse_directory.assert_called_once()
+            orchestrator.parse_material_directory.assert_called_once_with("/tmp/extract/监控服务", source_root="/tmp/extract")
             return {}
 
         report = self._run_pipeline([_item("监控服务")], build_material_index=failed_index, extract_fields=extract_fields)

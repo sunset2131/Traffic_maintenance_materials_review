@@ -57,6 +57,7 @@ def fetch_rows(system_id=None, review_domain=None):
     for record in records:
         coverage = decode(record["coverage_json"], {}) if record["coverage_json"] else {}
         documents = coverage.get("documents", {}) if isinstance(coverage, dict) else {}
+        attempt = coverage.get("documents_attempt") if isinstance(coverage, dict) else None
         rows.append(
             {
                 "system_id": record["system_id"],
@@ -72,6 +73,7 @@ def fetch_rows(system_id=None, review_domain=None):
                 "projection_version": coverage.get("projection_version") if isinstance(coverage, dict) else None,
                 "document_blocks": documents.get("blocks") if isinstance(documents, dict) else None,
                 "document_errors": documents.get("errors") if isinstance(documents, dict) else None,
+                "document_attempt": attempt,
                 "error_code": record["error_code"],
                 "updated_at": record["updated_at"].isoformat(sep=" ") if record["updated_at"] else None,
             }

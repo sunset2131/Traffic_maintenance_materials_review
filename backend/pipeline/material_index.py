@@ -10,11 +10,12 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 
-from config import AI_API_KEY, AI_MAX_RETRIES, MATERIAL_CLASSIFICATION_CHUNK_SIZE, MATERIAL_CLASSIFICATION_CONCURRENCY, MATERIAL_CLASSIFICATION_MAX_CHUNKS, setting, settings_scope
+from config import AI_API_KEY, AI_MAX_RETRIES, MATERIAL_CLASSIFICATION_CHUNK_SIZE, MATERIAL_CLASSIFICATION_CONCURRENCY, MATERIAL_CLASSIFICATION_MAX_CHUNKS, document_service_settings, setting, settings_scope, settings_values
+from services.document_service_client import DocumentServiceError
 from .ai_client import create_chat_completion
 from .material_security import scrub_classification_text
 
-from .doc_parser import parse_directory, parse_structured_directory, parse_material_directory, SUPPORTED_EXTS
+from .doc_parser import material_parse_error_hint, parse_material_directory, SUPPORTED_EXTS
 from .office_converter import office_conversion_session
 
 CATEGORY_TERMS = {
@@ -62,6 +63,8 @@ class MaterialIndex:
         self._lazy_lock = threading.RLock()
         self._pending_paths = []
         self._classify_ai = False
+        self._settings_snapshot = None
+        self._expansion_failure = None
         for block in self.blocks:
             path = str(block.get("path") or block.get("file_name") or "").replace("\\", "/")
             entry = self.files.setdefault(path, {"categories": set(), "blocks": []})
@@ -94,7 +97,7 @@ class MaterialIndex:
         for doc in docs:
             path = str(doc.get("path") or "").replace("\\", "/")
             if path.startswith(prefix + "/"):
-                result.append({**doc, "path": path[len(prefix) + 1:]})
+                result.append(dict(doc))
         return result
 
     def parse_errors_under(self, directory: str) -> dict[str, str]:
@@ -107,8 +110,15 @@ class MaterialIndex:
                 continue
             for block in entry["blocks"]:
                 if block.get("parse_error"):
-                    errors[path] = block.get("parse_error_hint") or errors.get(path, "")
+                    errors[path] = material_parse_error_hint(block) or errors.get(path, "")
         return errors
+
+    def parse_warnings_under(self, directory: str) -> list[dict]:
+        with self._lazy_lock:
+            blocks = self.blocks
+        prefix = os.path.relpath(directory, self.root_dir).replace("\\", "/").strip("/")
+        return [material_parse_warning(block) for block in blocks
+                if block.get("parse_warning") and (prefix == "." or block["path"].startswith(prefix + "/"))]
 
     @settings_scope()
     def classify_with_ai(self) -> None:
@@ -239,20 +249,28 @@ class MaterialIndex:
             if used >= limit:
                 break
             base = time_docs.get(block.get("path"), {})
-            location = block.get("source_location") or {}
             content = str(block.get("content") or "")[:max(0, limit - used)]
-            result.append({**base, **block, "content": content, "retrieval_score": -_score, "file_name": f"{block.get('path')} [block_id={block.get('block_id')}; {location}]"})
+            # Keep the prompt reference compact. The block carries its complete coordinates.
+            title = f"{block.get('path')} [block_id={block.get('block_id')}]"
+            result.append({**base, **block, "content": content, "retrieval_score": -_score, "file_name": title})
             used += len(content) + 100
         return result
 
     def expand(self):
         with self._lazy_lock:
+            if self._expansion_failure:
+                raise DocumentServiceError(*self._expansion_failure)
             if not self._pending_paths:
                 return
-            extra_docs, extra_blocks = parse_material_directory(self.root_dir, self._pending_paths)
-            extra = MaterialIndex(self.root_dir, extra_docs, extra_blocks)
-            if self._classify_ai:
-                extra.classify_with_ai()
+            with settings_scope(self._settings_snapshot):
+                try:
+                    extra_docs, extra_blocks = parse_material_directory(self.root_dir, self._pending_paths)
+                except DocumentServiceError as exc:
+                    self._expansion_failure = (exc.code, exc.status, exc.request_id)
+                    raise
+                extra = MaterialIndex(self.root_dir, extra_docs, extra_blocks)
+                if self._classify_ai:
+                    extra.classify_with_ai()
             expanded = MaterialIndex(self.root_dir, self.docs + extra.docs, self.blocks + extra.blocks)
             self.docs, self.blocks, self.files = expanded.docs, expanded.blocks, expanded.files
             self.warnings.extend(expanded.warnings)
@@ -260,6 +278,12 @@ class MaterialIndex:
             self._pending_paths = []
 
 
+def material_parse_warning(block: dict) -> dict:
+    return {"path": block["path"], "code": block["parse_warning"], "hint": block["parse_warning_hint"],
+            "source_location": block["source_location"]}
+
+
+@settings_scope()
 @office_conversion_session()
 def build_material_index(root_dir: str, classify_ai: bool = False, initial_directories: list[str] | None = None) -> MaterialIndex:
     if not os.path.isdir(root_dir):
@@ -276,6 +300,7 @@ def build_material_index(root_dir: str, classify_ai: bool = False, initial_direc
     index = MaterialIndex(root_dir, docs, blocks)
     index._pending_paths = pending
     index._classify_ai = classify_ai
+    index._settings_snapshot = {**settings_values(), **document_service_settings()}
     if classify_ai:
         try:
             index.classify_with_ai()

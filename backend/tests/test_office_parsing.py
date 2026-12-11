@@ -139,14 +139,16 @@ class OfficeParsingTests(unittest.TestCase):
                   "DOCUMENT_SERVICE_URL": "", "DOCUMENT_SERVICE_TOKEN": ""}
 
         def wait(timeout):
-            self.assertEqual(timeout, 22)
+            self.assertGreater(timeout, 21)
+            self.assertLessEqual(timeout, 22)
             arguments = owned.call_args.args[1]
             Path(arguments[2]).write_text('{"doc": null, "blocks": []}', encoding="utf-8")
+            return 0
 
         with (
             config.settings_scope(values),
             patch.dict(os.environ, {"REVIEW_TASK_ID": "test"}),
-            patch("services.process_control.OwnedProcess") as owned,
+            patch("services.parse_subprocess.OwnedProcess") as owned,
         ):
             owned.return_value.__enter__.return_value.wait.side_effect = wait
             self.assertEqual(doc_parser.parse_material_directory(str(self.root), [source]), ([], []))

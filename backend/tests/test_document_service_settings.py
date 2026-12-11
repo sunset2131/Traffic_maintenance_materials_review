@@ -200,12 +200,12 @@ def test_web_credential_rotation_address_change_and_paired_restore(sessions, app
         assert refused.status_code == 422 and TOKEN_FIELD in refused.json()["detail"]["fields"]
     changes = {URL_FIELD: _set(replacement), TOKEN_FIELD: _set("new-destination-secret")}
 
-    def probe_candidate(values):
+    async def probe_candidate(values):
         assert (values[URL_FIELD], values[TOKEN_FIELD]) == (replacement, "new-destination-secret")
         return {"status": "ok", "message": "测试配置已通过。"}
 
     with monkeypatch.context() as patch:
-        patch.setattr(document_service_client, "probe_document_service", probe_candidate)
+        patch.setattr(document_service_client, "probe_document_service_async", probe_candidate)
         tested = _probe(client, "draft", **_changes(current, changes))
         assert tested.status_code == 200 and tested.json()["status"] == "ok"
         assert _group(client.get(ROOT)) == current

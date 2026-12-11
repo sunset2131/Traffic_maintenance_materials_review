@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import datetime
+from itertools import islice
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import load_only
 
 from db.models import AssetDocumentBlock, AssetDocumentTerm, AssetFact, AssetIndex, AssetKey, K8SWorkbookExtraction, ReviewRun, WorkbookExtraction
@@ -13,6 +15,10 @@ from services.domain_catalog import stored_review_domain
 from services.review_domain_state import latest_run_ids, run_domain_condition
 
 INDEX_VERSION = 6
+DOCUMENT_BYTE_LIMIT = 20 * 1024 * 1024
+DOCUMENT_BLOCK_LIMIT = 10000
+DOCUMENT_TERM_LIMIT = 200000
+DOCUMENTS_READABLE = ("ready", "partial")
 KINDS = {"物理主机清单": "host", "云主机清单": "host", "数据库及特殊服务器": "database", "交维设备清单": "host", "中间件清单": "middleware", "证书清单": "certificate", "文件系统规划": "disk", "接口信息": "interface", "用户规划": "user"}
 KINDS.update(dict.fromkeys(("容器资产清单", "容器K8S资产清单"), "container"))
 
@@ -183,35 +189,80 @@ def terms(text):
     return sorted(result)[:256]
 
 
-def publish_documents(db, index, blocks, coverage):
-    db.execute(delete(AssetDocumentBlock).where(AssetDocumentBlock.index_id == index.id))
-    term_count = 0
+def prepare_documents(blocks, coverage):
+    prepared, retained, skipped = [], Counter(), set()
+    term_count, byte_count = 0, 0
+    members = [{**member} for member in coverage.get("members", [])]
+    coverage = {"errors": [], "truncated": False, **coverage}
     for block in blocks:
-        content = scrub(block.get("content", ""))
+        content = scrub(block["content"])
         if not content:
             continue
-        row = AssetDocumentBlock(index_id=index.id, source_run_id=block["source_run_id"], file_path=block["path"][:1024], content=content, location_json=encode(block.get("source_location", {})))
-        vocabulary = terms(content + " " + block["path"])
-        if term_count + len(vocabulary) > 200000:
+        path = scrub(block["path"])[:1024]
+        source = (block["source_run_id"], path)
+        size = len(content.encode("utf-8"))
+        vocabulary = terms(content + " " + path) if not skipped else ()
+        if (skipped or term_count + len(vocabulary) > DOCUMENT_TERM_LIMIT or byte_count + size > DOCUMENT_BYTE_LIMIT
+                or len(prepared) >= DOCUMENT_BLOCK_LIMIT):
             coverage["truncated"] = True
-            break
-        db.add(row)
-        db.flush()
-        db.add_all([AssetDocumentTerm(block_id=row.id, value=value) for value in vocabulary])
+            skipped.add(source)
+            continue
+        prepared.append(({
+            "source_run_id": source[0], "file_path": path, "content": content,
+            "location_json": encode(scrub(block.get("source_location", {}))),
+        }, vocabulary))
         term_count += len(vocabulary)
+        byte_count += size
+        retained[source] += 1
+    for member in members:
+        source = (member["source_run_id"], member.get("file"))
+        if source in skipped:
+            member.update(status="truncated", blocks=retained[source])
+    if "members" in coverage:
+        coverage["members"] = members
+    coverage.update(blocks=len(prepared), bytes=byte_count, terms=term_count,
+                    source_run_ids=sorted({run_id for run_id, _ in retained}))
+    return prepared, coverage
+
+
+def replace_documents(db, index, prepared, coverage):
+    db.execute(delete(AssetDocumentBlock).where(AssetDocumentBlock.index_id == index.id))
+    if prepared:
+        rows = [AssetDocumentBlock(index_id=index.id, **block) for block, _ in prepared]
+        db.add_all(rows)
+        db.flush()
+        vocabularies = (
+            {"block_id": row.id, "value": term}
+            for row, (_, vocabulary) in zip(rows, prepared, strict=True)
+            for term in vocabulary
+        )
+        while batch := list(islice(vocabularies, 2000)):
+            db.execute(insert(AssetDocumentTerm).values(batch))
     previous = decode(index.coverage_json, {})
-    coverage["terms"] = term_count
-    coverage["source_run_ids"] = sorted({block["source_run_id"] for block in blocks})
-    previous["documents"] = coverage
-    index.coverage_json = encode(previous)
-    index.documents_status = "partial" if coverage.get("errors") or coverage.get("truncated") else "ready"
+    previous.pop("documents_attempt", None)
+    status = "partial" if coverage.get("errors") or coverage.get("truncated") else "ready"
+    return status, encode({**previous, "documents": coverage})
+
+
+def publish_documents(db, index, blocks, coverage):
+    """Replace a snapshot inside the caller's transaction."""
+    prepared, coverage = prepare_documents(blocks, coverage)
+    index.documents_status, index.coverage_json = replace_documents(db, index, prepared, coverage)
     index.status = "ready"
     index.updated_at = datetime.utcnow()
 
 
+def document_snapshot_status(index):
+    if index.documents_status == "failed":
+        published = decode(index.coverage_json, {}).get("documents")
+        if isinstance(published, dict):
+            return "partial" if published.get("errors") or published.get("truncated") else "ready"
+    return index.documents_status
+
+
 def index_states(db, system_id=None, review_domain=None, run_ids=None):
     indexes = visible_indexes(db, system_id, review_domain, run_ids)
-    result = [{"index_id": index.id, "system_id": index.system_id, "review_run_id": index.run_id, "review_domain": index.review_domain, "assets_status": index.assets_status, "documents_status": index.documents_status, "coverage": decode(index.coverage_json, {}), "error_code": index.error_code} for index in indexes]
+    result = [{"index_id": index.id, "system_id": index.system_id, "review_run_id": index.run_id, "review_domain": index.review_domain, "assets_status": index.assets_status, "documents_status": document_snapshot_status(index), "coverage": decode(index.coverage_json, {}), "error_code": index.error_code} for index in indexes]
     source_ids = {state.get("source_run_id") for item in result for state in item["coverage"].get("workbooks", {}).values() if state.get("source_run_id")}
     existing = set(db.scalars(select(ReviewRun.id).where(ReviewRun.id.in_(source_ids))))
     for item in result:

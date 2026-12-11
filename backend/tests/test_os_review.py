@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import db.init_db as database_init
 import workbook_extraction_router as extraction_router
 from db.models import Base, ReviewRun, System, WorkbookExtraction
-from pipeline.archive_handler import sanitize_os_account_workbooks
+from pipeline.archive_handler import sanitize_os_account_workbook_bytes, sanitize_os_account_workbooks
 from pipeline.domain_detector import detect_domain
 from pipeline.orchestrator import load_rules, load_synonyms, match_check_items
 from pipeline import ai_extractor, orchestrator
@@ -105,7 +105,52 @@ class OSReviewTest(unittest.TestCase):
         self.assertIsNone(account["summary_input"])
         self.assertNotIn("secret-value", json.dumps(result))
         self.assertNotIn("密码", account["sheets"][0]["headers"])
-        self.assertEqual(account["sheets"][0]["rows"][0]["values"], ["app-01", "10.1.2.3", "root", "维护", None])
+        self.assertEqual(account["sheets"][0]["headers"], ["主机名", "主机IP", "用户名", "用途"])
+        self.assertEqual(account["sheets"][0]["rows"][0]["values"], ["app-01", "10.1.2.3", "root", "维护"])
+
+    def test_account_title_is_removed_and_original_row_numbers_survive(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["synthetic-private-title"])
+        sheet.append([])
+        sheet.append(["主机IP", "登录密码＊", "用户名", "用途", "其他"])
+        sheet.append(["10.1.2.3", "synthetic-private-pass", "operator", "=B4", "synthetic-private-extra"])
+        sheet.append(["10.1.2.4", "other", "operator", "维护"])
+        table = extraction.parse_workbook(workbook_bytes(book), "accounts", "11.1 主机账号清单.xlsx")["sheets"][0]
+        self.assertEqual(table["headers"], ["主机IP", "用户名", "用途"])
+        self.assertEqual(table["rows"], [
+            {"row_number": 4, "values": ["10.1.2.3", "operator", None]},
+            {"row_number": 5, "values": ["10.1.2.4", "operator", "维护"]},
+        ])
+
+    def test_account_column_mapping_rejects_ambiguous_headers(self):
+        for headers in (
+            ["用户名", "用户名", "密码"],
+            ["用户名", "主机IP", "IP"],
+            ["账号", "口令"],
+            ["用户名", "未知列"],
+        ):
+            with self.subTest(headers=headers):
+                book = Workbook()
+                book.active.append(headers)
+                book.active.append(["sample"] * len(headers))
+                with self.assertRaises(ValueError):
+                    sanitize_os_account_workbook_bytes(workbook_bytes(book))
+
+    def test_sanitized_account_text_cannot_become_a_formula(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["密码", "用户名", "用途"])
+        sheet.append(["password", "operator", "=A2"])
+        sheet["C2"].data_type = "s"
+        safe = load_workbook(io.BytesIO(sanitize_os_account_workbook_bytes(workbook_bytes(book))))
+        try:
+            self.assertEqual(safe.active["B2"].value, "=A2")
+            self.assertEqual(safe.active["B2"].data_type, "s")
+            self.assertTrue(safe.active["B2"].alignment.wrap_text)
+            self.assertEqual(safe.active.page_setup.fitToWidth, 1)
+        finally:
+            safe.close()
 
     def test_history_changes_inheritance_and_api(self):
         with self.Session() as db:
@@ -183,7 +228,8 @@ class OSReviewTest(unittest.TestCase):
         archive = self.root / "original.zip"
         path = extraction.TEMPLATES["OS"]["accounts"]
         archive.write_bytes(archive_bytes({path: content}))
-        _, preview = _read_source_member(archive, path, "root")
+        with zipfile.ZipFile(archive) as original:
+            preview = _read_source_member(original, original.getinfo(path), path)
         workbook = load_workbook(io.BytesIO(preview))
         self.assertNotIn("secret-value", repr(list(workbook.active.values)))
         workbook.close()

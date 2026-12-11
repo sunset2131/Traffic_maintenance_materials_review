@@ -7,6 +7,7 @@
 转换结果仅在当前解析任务内复用，任务结束清理，不修改源文件。
 """
 import logging
+import hashlib
 import io
 import json
 import os
@@ -19,7 +20,7 @@ import time
 from contextvars import ContextVar
 from functools import lru_cache
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import chardet
 
@@ -28,9 +29,9 @@ import chardet
 from utils.text_utils import clean_text
 from utils.time_utils import empty_time_entry, extract_document_time_info, make_time_entry
 from config import REVIEW_FILE_TIMEOUT, document_service_settings, setting, settings_scope, settings_values
-from services import document_text_service
+from services import document_service_client
 from services.runtime_settings.document_tools import resolve_document_tools
-from .office_converter import convert_office_file, office_conversion_session
+from .office_converter import _detect_source_suffix, convert_office_file, office_conversion_session
 
 logger = logging.getLogger(__name__)
 _bundle_cache = ContextVar("parser_bundle_cache", default=None)
@@ -661,39 +662,55 @@ def _txt_blocks(lines, relative_path: str) -> list[dict]:
     return blocks
 
 
-def _remote_txt_bundle(file_path: str, relative_path: str, values, deadline) -> dict:
-    remaining_budget = None if deadline is None else deadline - time.monotonic() - 5
+def _remote_file_bundle(file_path: str, relative_path: str, values, deadline: float, ext: str) -> dict:
+    from .document_service_adapter import adapt_document_response
+
     try:
-        text = document_text_service.parse_text(Path(file_path), values=values, remaining_budget=remaining_budget)
-    except document_text_service.TextServiceError as exc:
+        payload = document_service_client.parse_document(
+            file_path, values=values, remaining_budget=deadline - time.monotonic() - 5,
+        )
+        return adapt_document_response(file_path, relative_path, payload, deadline)
+    except document_service_client.DocumentServiceError as exc:
         result = {"doc": None, "blocks": []}
         # The distributed BM and S templates each include an optional, empty filing placeholder.
-        if ((exc.status, exc.code) == (422, "DOCUMENT_NO_USABLE_CONTENT")
-                and (Path(file_path).parent.name, Path(file_path).name) in {
+        source = PurePosixPath(relative_path)
+        if (ext == ".txt" and (exc.status, exc.code) == (422, "DOCUMENT_NO_USABLE_CONTENT")
+                and (source.parent.name, source.name) in {
                     ("6.安全加固服务", "6.3 定级备案材料、ICP备案材料（外网系统涉及）.txt"),
                     ("5.资产配置管理", "5.3 定级备案材料、ICP备案材料（外网系统涉及）.txt"),
                 } and os.path.getsize(file_path) == 0):
             return result
         if exc.file_hint is None:
             return {**result, "service_error": {"code": exc.code, "status": exc.status, "request_id": exc.request_id}}
-        block = {
-            "file_name": os.path.basename(file_path),
-            "path": relative_path,
-            "content": "",
-            "source_location": {},
-            "parse_error": exc.code,
-            "parse_error_status": exc.status,
-            "parse_error_hint": exc.file_hint,
-        }
-        if exc.request_id:
-            block["request_id"] = exc.request_id
-        result["blocks"].append(block)
+        hint = exc.file_hint
+        if (exc.status, exc.code) == (415, "UNSUPPORTED_FORMAT"):
+            legacy = ext if ext in {".doc", ".xls"} else _legacy_office_suffix(Path(file_path))
+            if legacy:
+                hint = f"文件实际为旧版 {legacy} 格式，请另存为 {legacy}x 后重新上传"
+        result["blocks"].append(_material_error_block(relative_path, exc, hint))
         return result
 
-    doc = _document_record(file_path, clean_text(text))
-    if doc is not None:
-        doc["path"] = relative_path
-    return {"doc": doc, "blocks": _txt_blocks(text.split("\n"), relative_path)}
+
+def _legacy_office_suffix(source: Path) -> str | None:
+    try:
+        return _detect_source_suffix(source, "word") or _detect_source_suffix(source, "excel")
+    except OSError:
+        return None
+
+
+def _material_error_block(path: str, error, hint: str) -> dict:
+    return {
+        "file_name": PurePosixPath(path).name, "path": path, "content": "", "source_location": {},
+        "parse_error": error.code, "parse_error_status": error.status, "parse_error_hint": hint,
+        **({"request_id": error.request_id} if error.request_id else {}),
+    }
+
+
+def material_parse_error_hint(block: dict) -> str:
+    hint = block.get("parse_error_hint", "")
+    if block.get("parse_error") == "DOCUMENT_PROCESSING_TIMEOUT" and block.get("request_id"):
+        return f"{hint}，请求 ID {block['request_id']}"
+    return hint
 
 
 def _looks_like_structured_header(cells: list[str]) -> bool:
@@ -947,26 +964,47 @@ def _location_sort_key(location: dict | None) -> tuple:
     )
 
 
+@settings_scope()
 @office_conversion_session()
-def parse_file_bundle(file_path: str, relative_path: str, *, use_document_service: bool = True,
-                      document_values=None, document_deadline: float | None = None) -> dict:
+def parse_file_bundle(file_path: str, relative_path: str, *, document_values=None,
+                      document_deadline: float | None = None) -> dict:
     token = _bundle_cache.set({})
     started = time.monotonic()
-    logger.info("file_parse_started task_id=%s file=%s bytes=%s", os.environ.get("REVIEW_TASK_ID"), relative_path, os.path.getsize(file_path))
+    relative_path = relative_path.replace("\\", "/")
     try:
+        logger.info("file_parse_started task_id=%s file=%s bytes=%s", os.environ.get("REVIEW_TASK_ID"), relative_path, os.path.getsize(file_path))
         ext = Path(file_path).suffix.lower()
-        use_remote_txt = use_document_service and ext == ".txt"
-        if use_remote_txt and document_values is None:
-            document_values = document_service_settings()
-        if use_remote_txt and document_text_service.enabled(document_values):
-            result = _remote_txt_bundle(file_path, relative_path, document_values, document_deadline)
+        if document_values is None:
+            document_values = {**settings_values(), **document_service_settings()}
+        if document_service_client.enabled(document_values):
+            deadline = started + document_values.get("REVIEW_FILE_TIMEOUT", REVIEW_FILE_TIMEOUT)
+            if document_deadline is not None:
+                deadline = min(deadline, document_deadline)
+            result = _remote_file_bundle(file_path, relative_path, document_values, deadline, ext)
         else:
             result = _local_file_bundle(file_path, relative_path, ext)
+        result = rebind_file_bundle(result, relative_path)
         doc, blocks = result["doc"], result["blocks"]
         logger.info("file_parse_finished task_id=%s file=%s elapsed_ms=%s blocks=%s characters=%s", os.environ.get("REVIEW_TASK_ID"), relative_path, round((time.monotonic() - started) * 1000), len(blocks), len(doc.get("content", "")) if doc else 0)
         return result
     finally:
         _bundle_cache.reset(token)
+
+
+def rebind_file_bundle(bundle: dict, relative_path: str) -> dict:
+    """Bind parsed content to the current archive member without mutating a cached bundle."""
+    path = relative_path.replace("\\", "/")
+    identity = {"file_name": PurePosixPath(path).name, "path": path}
+    digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
+    doc = bundle["doc"]
+    blocks = []
+    for block in bundle["blocks"]:
+        bound = {**block, **identity}
+        block_id = block.get("block_id", "")
+        if block_id.startswith("docsvc:"):
+            bound["block_id"] = f"docsvc:{digest}:{block_id.split(':', 2)[-1]}"
+        blocks.append(bound)
+    return {**bundle, "doc": {**doc, **identity} if doc is not None else None, "blocks": blocks}
 
 
 def _local_file_bundle(file_path: str, relative_path: str, ext: str) -> dict:
@@ -998,44 +1036,29 @@ def _local_file_bundle(file_path: str, relative_path: str, ext: str) -> dict:
 
 
 @settings_scope()
-def parse_material_directory(root_dir: str, paths=None) -> tuple[list[dict], list[dict]]:
-    from services.process_control import OwnedProcess
+def parse_material_directory(root_dir: str, paths=None, *, source_root=None) -> tuple[list[dict], list[dict]]:
+    from services.parse_subprocess import parse_file_subprocess
     from services.review_observability import progress
-    timeout = setting("REVIEW_FILE_TIMEOUT", REVIEW_FILE_TIMEOUT)
     values = {**settings_values(), **document_service_settings()}
+    timeout = values.get("REVIEW_FILE_TIMEOUT", REVIEW_FILE_TIMEOUT)
+    task_deadline = float(os.environ.get("REVIEW_TASK_DEADLINE") or "inf")
+    source_root = source_root or root_dir
     paths = sorted(paths if paths is not None else (path for path in Path(root_dir).rglob("*") if path.is_file() and path.suffix.lower() in SUPPORTED_EXTS and not path.name.startswith("~$")))
     docs, blocks = [], []
     for position, path in enumerate(paths):
-        relative = path.relative_to(root_dir).as_posix()
-        remote_txt = path.suffix.lower() == ".txt" and document_text_service.enabled(values)
+        relative = path.relative_to(source_root).as_posix()
         progress("parsing", current_file=relative, completed_files=position, total_files=len(paths))
-        try:
-            if os.environ.get("REVIEW_TASK_ID"):
-                with tempfile.TemporaryDirectory(prefix="review-parser-", dir=os.environ.get("REVIEW_WORKSPACE_PARENT")) as temporary:
-                    output = Path(temporary) / "result.json"
-                    arguments = [str(path), relative, str(output)]
-                    deadline = time.monotonic() + timeout if remote_txt else None
-                    if deadline is not None:
-                        arguments.append(str(deadline))
-                    with OwnedProcess("parse-review", arguments, settings=values) as process:
-                        process.wait(timeout if deadline is None else max(0, deadline - time.monotonic()))
-                        result = json.loads(output.read_text(encoding="utf-8"))
-            else:
-                result = parse_file_bundle(str(path), relative, document_values=values)
-        except Exception as exc:
-            logger.warning("file_parse_failed task_id=%s file=%s error_type=%s", os.environ.get("REVIEW_TASK_ID"), relative, type(exc).__name__)
-            if remote_txt:
-                if isinstance(exc, document_text_service.TextServiceError):
-                    raise
-                if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
-                    raise document_text_service.TextServiceError("DOCUMENT_SERVICE_TIMEOUT") from None
-                raise document_text_service.TextServiceError("DOCUMENT_SERVICE_WORKER_FAILED") from None
-            result = {"doc": None, "blocks": [{"path": relative, "file_name": path.name, "content": "", "source_location": {}, "parse_error": type(exc).__name__}]}
+        deadline = min(time.monotonic() + timeout, task_deadline)
+        if os.environ.get("REVIEW_TASK_ID"):
+            result = parse_file_subprocess(path, relative, settings=values, deadline=deadline, operation="parse-review")
+        else:
+            result = parse_file_bundle(str(path), relative, document_values=values, document_deadline=deadline)
         if failure := result.get("service_error"):
-            raise document_text_service.TextServiceError(**failure)
-        if result["doc"]:
-            docs.append(result["doc"])
-        blocks.extend(result["blocks"])
+            raise document_service_client.DocumentServiceError(**failure)
+        if doc := result["doc"]:
+            if content := doc.get("review_content", doc["content"]):
+                docs.append({**doc, "content": content} if "review_content" in doc else doc)
+        blocks.extend(block for block in result["blocks"] if not block.get("source_navigation"))
         progress(completed_files=position + 1)
     return docs, blocks
 

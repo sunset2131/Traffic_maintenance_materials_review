@@ -311,14 +311,16 @@ class AssetTests(unittest.TestCase):
             payload = asset_documents.build_document_payload([
                 {"run_id": 1, "path": "first.zip"},
                 {"run_id": 2, "path": "second.zip", "exclude_legacy_office": True},
-            ])
+            ], settings={"DOCUMENT_SERVICE_URL": "", "DOCUMENT_SERVICE_TOKEN": ""}, workspace=root)
         text = encode(payload["blocks"])
         self.assertIn("new-command", text)
         self.assertNotIn("old-command", text)
         self.assertIn("/var/log/nginx", text)
         self.assertNotIn("not-return", text)
-        self.assertEqual(payload["coverage"]["files"], 3)
-        self.assertFalse(payload["coverage"]["errors"])
+        self.assertEqual(payload["coverage"]["files"], 4)
+        self.assertEqual(payload["coverage"]["errors"], [{
+            "file": "其他包装/1.部署/旧版说明.DOC", "source_run_id": 2, "code": "LEGACY_OFFICE_SKIPPED",
+        }])
 
     def test_multiple_addresses_on_one_host_are_not_ambiguous(self):
         system, run, identifier = self.seed(address="10.252.10.11;10.252.20.11")

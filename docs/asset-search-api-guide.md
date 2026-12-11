@@ -42,7 +42,7 @@
 - 前端列表来自数据库，浏览器仅保存选中会话 ID，不存完整历史或令牌。当前页可见时列表每 15 秒刷新、空闲会话元数据每 5 秒刷新；活动问题按 poll_after_ms 轮询。会话被他人删除后 GET 为 404，清空当前视图并刷新列表。
 - `GET /api/asset-qa/questions/{id}` 的历史 result 新增 source_state：available（来源可核验）、changed（材料/索引变化）、deleted（来源系统/轮次已删除）、unknown（旧记录缺少完整来源版本）。后三种同时返回 warnings，但保留当时 answer/tables/sources；表格、候选、引用分页仍读取该快照，不重新调用 AI。引用详情也返回 source_state。
 - 继续确认旧候选仍校验当前来源，失效返回 409 ASSET_CANDIDATE_EXPIRED，不能把历史快照当作最新资产。来源状态读取时计算，不改写原回答。
-- 需先停服备份，再显式执行数据库 upgrade 到 `20261020_02`；迁移只补元数据/索引，不清空业务数据。旧 TTL 和保留天数配置不再控制共享会话。
+- 共享会话表由历史迁移 `20261020_02` 引入。部署当前版本请按下文步骤升级至发布包的迁移头。旧 TTL 和保留天数配置不再控制共享会话。
 
 ## 实时查询过程与滚动展示（2026-10-20）
 
@@ -85,7 +85,7 @@
 - AI 理解问题并生成最多 8 个白名单查询，支持同时询问归属、中间件、账号、主管、数据库、磁盘、接口及交维进度；程序取数和校验来源，不执行模型 SQL/Shell。摘要允许模型选择台账字段，但实际值由程序从来源回填。模型故障使用明确可识别问题降级，未知问题需要澄清，不用主机配置代答。
 - “这个系统有哪些主机/用户”解除上轮 IP 限制；“这台主机”继续限定 IP。多系统同 IP 的多主题分别查全，不因第一个子查询结果而错误缩小后续范围。
 - 用户规划与已剔除密码的 OS 账号表加入 user 分类；密码、密钥仍不能查询。主管只来自系统级登记时必须标注适用范围。
-- 台账投影升级为 projection_version=3，只重建台账，不重审、不重新解析完成文档；旧回答保留，来源变化显示警告。未建索引的历史轮次仍需显式 backfill；共享会话另需 revision `20261020_02`。
+- 台账投影按代码中的 `INDEX_VERSION` 更新。重建台账投影时保留审核和已发布文档，旧回答可继续查询，来源变化会显示警告。未建索引的历史轮次需显式回填。
 - 会话 GET 包含 total，questions 各项包含脱敏 question；按时间倒序分页，支持继续加载更早历史。共享会话不校验令牌。
 - 新建对话不删除旧会话、不取消旧任务；切换与刷新从服务端取状态，迟到响应不得写入其他会话。全局历史来自数据库，长期保留至人工删除。
 - 前端移除精准检索页与整块筛选区域，只有历史列表、新建对话和聊天窗口。表格使用返回 title，分页使用实际 id；不要假定 id 恒等于 assets。原精准检索接口仍兼容，kind 新增 user。
@@ -99,9 +99,9 @@
 
 1. 停止 project 服务，先按组织流程使用 `pg_dump` 备份 PostgreSQL。不要用复制 SQLite 文件代替 PostgreSQL 备份。
 2. 同步 backend（包含全部 Alembic revision 及对应的 `.sql` 文件）及文档；前端重新构建并同步静态文件。
-3. 执行 `localinstall\runtime\python\python.exe backend\scripts\manage_database.py upgrade`，显式升级至 `20261020_02`。无论是否开启检索，升级本版后端都应先升级 schema；原业务数据不会被清空。
+3. 执行 `localinstall\runtime\python\python.exe backend\scripts\manage_database.py upgrade`，升级至发布包的迁移头（本版为 `20261212_01`，含资产索引租约时限列）。确认命令输出 `PostgreSQL schema: OK` 后启动后端。
 4. 实际 `.env` 增加 `ASSET_QA_ENABLED=true`。复杂问法/手册补查需另配 `ASSET_QA_AI_BASE_URL`、`ASSET_QA_AI_API_KEY`、`ASSET_QA_AI_MODEL`；不自动使用审核密钥。未配置模型时，确定性查询、台账追问及进度查询仍可用，手册补查会提示不可用。
-5. 历史数据先预检：`localinstall\runtime\python\python.exe backend\scripts\backfill_asset_indexes.py`。确认后加 `--apply` 创建索引任务，可附 `--system-id 9` 或 `--run-id 35`。失败索引可加 `--retry-failed --apply` 重排；不会覆盖已就绪索引。脚本本身不调用 AI、不重审、不发邮件。
+5. 历史数据先预检：`localinstall\runtime\python\python.exe backend\scripts\backfill_asset_indexes.py`。确认后加 `--apply` 创建索引任务，可附 `--system-id 9` 或 `--run-id 35`。失败索引可加 `--retry-failed --apply` 重排：仅把 `failed` 状态重新排队（清除错误与租约），不覆盖已就绪或部分可用的索引，也不触碰在途认领。脚本本身不调用 AI、不重审、不发邮件。
    查看所有历史轮次（包含尚未创建索引记录的轮次）可运行 `localinstall\runtime\python\python.exe backend\scripts\list_asset_indexes.py`；支持 `--system-id 9`、`--domain B|M|S|S-OS` 和 `--json`。该脚本只读，不会创建或重排索引。
 6. 用原 `project.bat` 启动。仍只运行一个 API 协调器，不能通过增加 Uvicorn workers 提高问答并发。历史索引只有显式 apply 才创建；启用后的新审核和人工确认通过会自动排队索引。
 
@@ -109,7 +109,7 @@
 
 资产问答思考参数独立配置：`ASSET_QA_AI_THINKING_TYPE=enabled`、`ASSET_QA_AI_REASONING_EFFORT=low`，默认开启轻度思考，不继承审核的 `AI_THINKING_TYPE/AI_REASONING_EFFORT`。当前 GLM 可按需改为 high/max，提高强度可能增加延迟且仍受问答超时约束。供应商不支持某项时将该项留空，对应参数不发送；两项都留空使用服务端默认。变更后需重启后端，不改变前端接口，不展示模型内部思考。
 
-文档索引独立单消费者，文件解析在受控子进程执行；整体索引默认 1800 秒，单文件遵循 `REVIEW_FILE_TIMEOUT`。不会在 HTTP 事件循环解析压缩包。索引失败保留已发布的台账结果，文档状态失败不阻塞台账问答。
+文档索引独立单消费者，文件解析在受控子进程执行；配置文档解析服务后同样经子进程走服务。整体索引默认 1800 秒，单文件遵循 `REVIEW_FILE_TIMEOUT`。不会在 HTTP 事件循环解析压缩包。索引失败保留已发布的台账结果，文档状态失败不阻塞台账问答。文档块、词项和覆盖记录在同一事务内替换，读取方按同一快照看到替换前或替换后的完整版本。服务故障或覆盖不足（缺档、旧格式跳过及 `WORD_PART_UNAVAILABLE`、`WORD_BLOCK_SKIPPED`、`PDF_TABLE_SKIPPED` 告警）时本次尝试记 `failed` 并保留既有可读快照（`ready`/`partial`）；首次构建中存在可用块时允许发布 `partial`。服务解析任务在启动时固定当时的设置快照，期间改配置不影响在途索引。
 
 ## 2. 确定性检索，不用 AI
 

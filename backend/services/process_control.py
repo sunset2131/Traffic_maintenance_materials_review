@@ -21,6 +21,7 @@ from db.transactions import COORDINATOR_LOCK_KEY
 
 _local_locks = set()
 _local_lock_guard = threading.Lock()
+_coordinator_locks = set()
 
 
 def lock_name(purpose: str) -> str:
@@ -46,7 +47,10 @@ class InstanceLock:
                 self._db_lock = engine.connect()
                 self.acquired = self._db_lock.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": COORDINATOR_LOCK_KEY})
                 self._db_lock.commit()
-                if not self.acquired:
+                if self.acquired:
+                    with _local_lock_guard:
+                        _coordinator_locks.add(self.name)
+                else:
                     self.close()
                 return bool(self.acquired)
             except Exception:
@@ -86,6 +90,9 @@ class InstanceLock:
 
     def close(self) -> None:
         if self._db_lock is not None:
+            if self.acquired:
+                with _local_lock_guard:
+                    _coordinator_locks.discard(self.name)
             try:
                 self._db_lock.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": COORDINATOR_LOCK_KEY})
                 self._db_lock.commit()
@@ -112,6 +119,11 @@ class InstanceLock:
         self.acquired = False
 
 
+def holds_coordinator_lock(db) -> bool:
+    with _local_lock_guard:
+        return db.get_bind().url == engine.url and lock_name("coordinator") in _coordinator_locks
+
+
 _processes = set()
 _process_lock = threading.Lock()
 _closing = threading.Event()
@@ -119,6 +131,10 @@ _closing = threading.Event()
 
 def start_process_runtime() -> None:
     _closing.clear()
+
+
+def process_runtime_stopping() -> bool:
+    return _closing.is_set()
 
 
 def stop_owned_processes() -> None:
@@ -138,6 +154,7 @@ class OwnedProcess:
         env: dict | None = None,
         settings: dict | None = None,
         input_timeout: float = 10,
+        workspace: Path | None = None,
     ):
         values = settings_values() if settings is None else settings
         payload = None
@@ -149,11 +166,15 @@ class OwnedProcess:
                 ensure_ascii=False,
             ).encode("utf-8")
         self.job = None
+        self._assigned = False
+        self._owner_fd = None
+        self._terminated = False
         self.process = None
         self._lock = threading.RLock()
-        self._directory = tempfile.TemporaryDirectory(prefix="review-process-")
-        gate = Path(self._directory.name) / "start"
         environment = dict(os.environ, **(env or {}))
+        workspace = workspace or environment.get("REVIEW_WORKSPACE_PARENT")
+        self._directory = tempfile.TemporaryDirectory(prefix="review-process-", dir=workspace)
+        gate = Path(self._directory.name) / "start"
         if values:
             from services.runtime_settings.document_service_settings import DOCUMENT_SERVICE_FIELDS, SNAPSHOT_KEYS
 
@@ -184,8 +205,16 @@ class OwnedProcess:
                     environment["REVIEW_OWNER_JOB"] = job_name
                     self.process = subprocess.Popen(command, cwd=BACKEND_DIR, env=environment, creationflags=subprocess.CREATE_NO_WINDOW, **pipe)
                     win32job.AssignProcessToJobObject(self.job, int(self.process._handle))
+                    self._assigned = True
                 else:
-                    self.process = subprocess.Popen(command, cwd=BACKEND_DIR, env=environment, start_new_session=True, **pipe)
+                    read_fd, self._owner_fd = os.pipe()
+                    environment["REVIEW_OWNER_FD"] = str(read_fd)
+                    command[3] = "services.process_watchdog"
+                    try:
+                        self.process = subprocess.Popen(command, cwd=BACKEND_DIR, env=environment, start_new_session=True,
+                                                        pass_fds=(read_fd,), **pipe)
+                    finally:
+                        os.close(read_fd)
                 _processes.add(self)
                 gate.touch()
             if payload is not None:
@@ -223,19 +252,35 @@ class OwnedProcess:
 
     def terminate(self) -> None:
         with self._lock:
+            if self._terminated:
+                return
             if self.job is not None:
                 import win32job
                 win32job.TerminateJobObject(self.job, 1)
-            elif self.process is not None and self.process.poll() is None:
+            if self.process is not None:
                 if sys.platform == "win32":
-                    self.process.kill()
+                    if not self._assigned and self.process.poll() is None:
+                        self.process.kill()
                 else:
+                    if self._owner_fd is not None:
+                        os.close(self._owner_fd)
+                        self._owner_fd = None
+                        try:
+                            self.process.wait(timeout=1)
+                        except subprocess.TimeoutExpired:
+                            pass
                     try:
                         os.killpg(self.process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-            if self.process is not None:
                 self.process.wait(timeout=10)
+            if self.job is not None and self._assigned:
+                deadline = time.monotonic() + 10
+                while win32job.QueryInformationJobObject(self.job, win32job.JobObjectBasicAccountingInformation)["ActiveProcesses"]:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("工作进程未能退出")
+                    time.sleep(0.02)
+            self._terminated = True
 
     def close(self) -> None:
         with _process_lock:
@@ -247,6 +292,9 @@ class OwnedProcess:
                 if self.job is not None:
                     self.job.Close()
                     self.job = None
+                if self._owner_fd is not None:
+                    os.close(self._owner_fd)
+                    self._owner_fd = None
                 if self.process is not None and self.process.stdin is not None:
                     self.process.stdin.close()
                 self._directory.cleanup()

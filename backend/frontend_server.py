@@ -94,6 +94,32 @@ def check_frontend_build(dist_dir=None):
     return dist_dir
 
 
+async def _send_cancellable_request(client, upstream_request, receive, body_sent):
+    async def wait_for_disconnect():
+        # The request body stream is the only reader until it finishes.
+        await body_sent.wait()
+        while (await receive())["type"] != "http.disconnect":
+            pass
+
+    upstream = asyncio.create_task(client.send(upstream_request, stream=True))
+    disconnect = asyncio.create_task(wait_for_disconnect())
+    try:
+        done, _ = await asyncio.wait((upstream, disconnect), return_when=asyncio.FIRST_COMPLETED)
+        if disconnect in done:
+            disconnect.result()
+            raise ClientDisconnect()
+        return upstream.result()
+    except BaseException:
+        upstream.cancel()
+        response = (await asyncio.gather(upstream, return_exceptions=True))[0]
+        if isinstance(response, httpx.Response):
+            await response.aclose()
+        raise
+    finally:
+        disconnect.cancel()
+        await asyncio.gather(disconnect, return_exceptions=True)
+
+
 def create_frontend_app(dist_dir=None, api_target=None, transport=None):
     dist_dir = check_frontend_build(dist_dir)
     api_target = (api_target or os.environ.get("VITE_API_PROXY_TARGET") or f"http://127.0.0.1:{BACKEND_PORT}").rstrip("/")
@@ -119,6 +145,11 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         target = api_target + raw_path + ("?" + query if query else "")
         content_type = request.headers.get("content-type", "").lower()
         upload = (request.method in {"POST", "PUT"} and "multipart/form-data" in content_type) or (request.method == "PUT" and raw_path.startswith("/api/review-uploads/") and raw_path.endswith("/content"))
+        preview = (request.method == "GET" and request.url.path.startswith("/api/review-runs/")
+                   and "/evidence/" in request.url.path and request.url.path.endswith("/preview.pdf"))
+        document_tools_test = (request.method == "POST" and not upload
+                               and request.url.path == "/api/settings/groups/document_tools/test")
+        body_sent = asyncio.Event() if preview or document_tools_test else None
         admission_token = None
         client = request.app.state.proxy_client
 
@@ -131,10 +162,20 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
                     break
                 yield chunk
 
+        async def cancellable_stream():
+            async for chunk in request.stream():
+                yield chunk
+            body_sent.set()
+
+        content = request.stream()
+        if upload:
+            content = upload_stream()
+        elif body_sent is not None:
+            content = cancellable_stream()
         upstream_request = httpx.Request(
             request.method, target,
             headers=_forward_headers(request.headers, exclude_host=True),
-            content=upload_stream() if upload else request.stream(),
+            content=content,
         )
         for key in ("x-settings-client", "x-settings-authority", "forwarded", "x-forwarded-for",
                     "x-forwarded-host", "x-forwarded-proto", "x-upload-admission"):
@@ -171,11 +212,18 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
                 admission_token = admission.json()["token"]
                 upstream_request.headers["X-Upload-Admission"] = admission_token
             upstream_request.headers["X-Request-ID"] = request_id
-            upstream = await request.app.state.proxy_client.send(upstream_request, stream=True)
+            if body_sent is not None:
+                upstream = await _send_cancellable_request(client, upstream_request, request.receive, body_sent)
+            else:
+                upstream = await client.send(upstream_request, stream=True)
         except asyncio.TimeoutError:
             return JSONResponse({"detail": {"code": "UPLOAD_IDLE_TIMEOUT", "message": "上传长时间未收到数据，请重新上传。"}}, status_code=408, headers={"X-Request-ID": request_id})
         except ClientDisconnect:
             logger.info("proxy_client_disconnected request_id=%s method=%s path=%s elapsed_ms=%s", request_id, request.method, raw_path, round((time.monotonic() - started) * 1000))
+            if preview:
+                return JSONResponse({"detail": "预览请求已取消。"}, status_code=499, headers={"X-Request-ID": request_id})
+            if document_tools_test:
+                return JSONResponse({"detail": "文档工具测试已取消。"}, status_code=499, headers={"X-Request-ID": request_id})
             return JSONResponse(
                 {"detail": {"code": "UPLOAD_CLIENT_DISCONNECTED", "message": "客户端已断开上传连接。"}},
                 status_code=499,

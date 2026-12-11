@@ -15,6 +15,8 @@ from pathlib import PurePosixPath
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import Alignment
+from openpyxl.utils import get_column_letter
 
 from config import IGNORE_FILE_PREFIXES, IGNORE_FILE_NAMES, IGNORE_FILE_SUFFIXES, ZIP_FILENAME_ENCODING, setting, settings_scope
 from services.material_workbooks import account_filename, account_header, password_header
@@ -27,6 +29,76 @@ material_workspace = ContextVar("material_workspace", default=None)
 
 
 ACCOUNT_HEADERS = {"序号", "ip", "用户名", "路径目录", "环境变量", "用途", "备注"}
+LEGACY_ACCOUNT_HEADERS = ACCOUNT_HEADERS | {
+    "主机名", "账号类型", "责任合作方联系人", "责任合作方联系方式", "os维护组", "移动负责人", "移动负责人联系方式",
+}
+LEGACY_ACCOUNT_ALIASES = {
+    "主机ip": "ip", "用途说明": "用途", "外包联系人": "责任合作方联系人", "外包联系人电话": "责任合作方联系方式",
+    "os维保组": "os维护组", "移动负责人电话": "移动负责人联系方式",
+}
+
+
+def _account_layout(sheet, current):
+    """Validate the entire sheet before copying any data from its allowed columns."""
+    layout = None
+    has_content = False
+    for number, row in enumerate(sheet.iter_rows(), 1):
+        if not any(cell.value is not None for cell in row):
+            continue
+        has_content = True
+        labels = [(i, account_header(cell.value)) for i, cell in enumerate(row) if isinstance(cell.value, str)]
+        names = {name for _, name in labels}
+        if layout is not None:
+            # A second table could place passwords in a previously safe column.
+            if "用户名" in names or any(i in layout[1] and password_header(name) for i, name in labels):
+                raise ValueError("Ambiguous OS account workbook layout")
+            continue
+        has_password = any(password_header(name) for name in names)
+        if "用户名" not in names:
+            if current or has_password:
+                raise ValueError("Invalid OS account workbook headers")
+            continue
+        if current:
+            allowed = [(i, name) for i, name in labels if name in ACCOUNT_HEADERS]
+            if number != 1 or {name for _, name in allowed} != ACCOUNT_HEADERS:
+                raise ValueError("Invalid OS account workbook headers")
+        else:
+            normalized = [(i, LEGACY_ACCOUNT_ALIASES.get(name, name)) for i, name in labels]
+            allowed = [(i, name) for i, name in normalized if name in LEGACY_ACCOUNT_HEADERS]
+            if len(allowed) < 2 and not has_password:
+                raise ValueError("Invalid OS account workbook headers")
+        if len({name for _, name in allowed}) != len(allowed):
+            raise ValueError("Duplicate OS account workbook headers")
+        layout = (number, [i for i, _ in allowed])
+    if layout is None and (current or has_content):
+        raise ValueError("Missing OS account workbook headers")
+    return layout
+
+
+def _copy_account_sheet(safe, sheet, header_row, columns):
+    target = safe.create_sheet(sheet.title)
+    # Give the PDF converter room for an address or username next to other values.
+    for column in range(1, len(columns) + 1):
+        target.column_dimensions[get_column_letter(column)].width = 22
+    target.sheet_properties.pageSetUpPr.fitToPage = True
+    target.page_setup.fitToWidth = 1
+    target.page_setup.fitToHeight = 0
+    target.page_setup.orientation = "landscape"
+    wrap = Alignment(wrap_text=True)
+    for _ in range(header_row - 1):
+        target.append([])  # Keep original row numbers without copying preamble text.
+    for row in sheet.iter_rows(min_row=header_row):
+        values = []
+        for index in columns:
+            original = row[index]
+            value = None if original.data_type == "f" else scrub(original.value)
+            if isinstance(value, str):
+                cell = WriteOnlyCell(target, value=value)
+                cell.data_type = "s"
+                cell.alignment = wrap
+                value = cell
+            values.append(value)
+        target.append(values)
 
 
 def sanitize_os_account_workbook_bytes(content: bytes, *, current=False) -> bytes:
@@ -38,46 +110,15 @@ def sanitize_os_account_workbook_bytes(content: bytes, *, current=False) -> byte
     try:
         if len(workbook.worksheets) > 40 or sum(sheet.max_row * sheet.max_column for sheet in workbook) > 500000:
             raise ValueError("OS account workbook exceeds cell limits")
-        if current:
-            sheet = workbook["后台账号"]
-            headers = [(cell.column, account_header(cell.value), cell.value) for cell in sheet[1] if cell.value is not None]
-            allowed = [(column, name, label) for column, name, label in headers if name in ACCOUNT_HEADERS]
-            if len(allowed) != len(ACCOUNT_HEADERS) or {name for _, name, _ in allowed} != ACCOUNT_HEADERS:
-                raise ValueError("Invalid OS account workbook headers")
-            safe = Workbook(write_only=True)
-            target = safe.create_sheet("后台账号")
-            target.append([label for _, _, label in allowed])
-            for row in sheet.iter_rows(min_row=2):
-                values = []
-                for column, _, _ in allowed:
-                    original = row[column - 1]
-                    value = None if original.data_type == "f" else scrub(original.value)
-                    if isinstance(value, str):
-                        cell = WriteOnlyCell(target, value=value)
-                        cell.data_type = "s"
-                        value = cell
-                    values.append(value)
-                target.append(values)
-            sanitized = BytesIO()
-            safe.save(sanitized)
-            return sanitized.getvalue()
-        for sheet in workbook.worksheets:
-            password_columns = [
-                index for index, cell in enumerate(sheet[1], 1)
-                if password_header(cell.value)
-            ]
-            for column in reversed(password_columns):
-                sheet.delete_cols(column)
-            for row in sheet:
-                for cell in row:
-                    if cell.data_type == "f":
-                        cell.value = None
-                    elif cell.row > 1 and isinstance(cell.value, str):
-                        cell.value = scrub(cell.value)
-                    if cell.comment is not None:
-                        cell.comment = None
+        sheets = [workbook["后台账号"]] if current else workbook.worksheets
+        layouts = [(sheet, layout) for sheet in sheets if (layout := _account_layout(sheet, current))]
+        if not layouts:
+            raise ValueError("Empty OS account workbook")
+        safe = Workbook(write_only=True)
+        for sheet, layout in layouts:
+            _copy_account_sheet(safe, sheet, *layout)
         sanitized = BytesIO()
-        workbook.save(sanitized)
+        safe.save(sanitized)
         return sanitized.getvalue()
     finally:
         workbook.close()

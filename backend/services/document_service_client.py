@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import hashlib
 import json
 import logging
 import math
@@ -13,7 +15,7 @@ import ssl
 import time
 from collections.abc import Mapping
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -66,6 +68,7 @@ PROBE_ERRORS = {
     "DOCUMENT_SERVICE_CONFIG_INVALID": ("invalid_config", "请检查文档解析服务的地址和访问 Token。"),
     "DOCUMENT_SERVICE_UNREACHABLE": ("unreachable", "无法连接文档解析服务。"),
     "DOCUMENT_SERVICE_TIMEOUT": ("timeout", "连接或传输超时。"),
+    "DOCUMENT_SERVICE_ADMISSION_UNAVAILABLE": ("unavailable", "文档解析请求队列不可用，请检查平台上传目录权限。"),
     "UNAUTHORIZED": ("auth_failed", "文档解析服务拒绝了访问 Token。"),
     "UPLOAD_TIMEOUT": ("timeout", "文档解析服务接收文件超时。"),
     "DOCUMENT_PROCESSING_TIMEOUT": ("timeout", "文档解析服务处理文件超时。"),
@@ -75,10 +78,14 @@ PROBE_ERRORS = {
     "CALLER_BUSY": ("busy", "文档解析服务繁忙，请稍后重试。"),
     "SERVICE_BUSY": ("busy", "文档解析服务繁忙，请稍后重试。"),
     "DOCUMENT_SERVICE_RESPONSE_INVALID": ("protocol_error", "文档解析服务返回了不符合约定的响应。"),
+    "DOCUMENT_SERVICE_WORKER_FAILED": ("worker_failed", "文档解析工作进程未返回完整结果，请检查工作进程日志。"),
+    "DOCUMENT_SERVICE_WORKER_TIMEOUT": ("worker_timeout", "文档解析工作进程超过等待时限，请检查日志后重新提交。"),
 }
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _INVALID_TXT_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 _PROBE_TEXT = "regulatory-review-document-service-probe"
+_REQUEST_LOCK_BUCKETS = 4096
+_REQUEST_LOCK_POLL = 0.05
 
 
 def _trusted_id(value):
@@ -107,7 +114,8 @@ class DocumentServiceError(RuntimeError):
 
 def enabled(values: Mapping | None = None) -> bool:
     snapshot = config.document_service_settings() if values is None else values
-    return any(snapshot.get(key) for key in (URL_FIELD, TOKEN_FIELD, CONFIG_INVALID))
+    return (snapshot.get(URL_FIELD, "") != "" or snapshot.get(TOKEN_FIELD, "") != ""
+            or bool(snapshot.get(CONFIG_INVALID)))
 
 
 def _configured_target(values: Mapping) -> tuple[str, str]:
@@ -121,6 +129,33 @@ def _configured_target(values: Mapping) -> tuple[str, str]:
     if url.startswith("http://") and url != values.get(DEPLOYMENT_URL):
         raise DocumentServiceError("DOCUMENT_SERVICE_CONFIG_INVALID")
     return url, validate_token(token)
+
+
+def _request_lock_path(url: str) -> Path:
+    # Bound the number of files even when testing arbitrary draft targets.
+    # All credentials and operations for the same base URL share one bucket.
+    bucket = int.from_bytes(hashlib.sha256(url.encode("ascii")).digest()[:2], "big") % _REQUEST_LOCK_BUCKETS
+    return config.UPLOAD_DIR / ".document-service-locks" / f"{bucket:03x}.lock"
+
+
+def _try_request_lock(fd: int) -> bool:
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            if error.errno != errno.EACCES:
+                raise
+            return False
+    else:
+        import fcntl
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+    return True
 
 
 async def _prepare_target(url):
@@ -175,6 +210,9 @@ class _Call:
         self.status: int | None = None
         self.request_id: str | None = None
         self.header_id: str | None = None
+        self.queued = False
+        self.queue_seconds = 0.0
+        self.upstream_retries = 0
 
     async def run(self, values: Mapping, budget: float, work):
         started = time.monotonic()
@@ -211,11 +249,15 @@ class _Call:
             outcome = error.code
             self.request_id = error.request_id
             raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
         finally:
             _document_request.reset(scope)
-            logger.info("document_service operation=%s format=%s bytes=%d elapsed_ms=%d result=%s request_id=%s",
+            logger.info("document_service operation=%s format=%s bytes=%d elapsed_ms=%d queued=%d queue_ms=%d "
+                        "upstream_retries=%d result=%s request_id=%s",
                         self.operation, self.kind, self.upload_bytes, round((time.monotonic() - started) * 1000),
-                        outcome, self.request_id)
+                        self.queued, round(self.queue_seconds * 1000), self.upstream_retries, outcome, self.request_id)
 
     def _remaining(self) -> float:
         return self.deadline - asyncio.get_running_loop().time()
@@ -227,7 +269,28 @@ class _Call:
     def _invalid(self) -> DocumentServiceError:
         return DocumentServiceError("DOCUMENT_SERVICE_RESPONSE_INVALID", self.status, self.request_id)
 
-    async def _request(self, method, path, media_type, limit, *, upload=None, params=None):
+    @asynccontextmanager
+    async def _admission(self):
+        path = _request_lock_path(self.url)
+        with ExitStack() as resources:
+            started = time.monotonic()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # A separate handle per attempt releases its lock on close or process exit.
+                # Keep the empty file so waiters always open the same inode.
+                lock = resources.enter_context(path.open("a+b", buffering=0))
+                lock.seek(0)
+                while not _try_request_lock(lock.fileno()):
+                    self.queued = True
+                    await asyncio.sleep(_REQUEST_LOCK_POLL)
+            except OSError:
+                raise DocumentServiceError("DOCUMENT_SERVICE_ADMISSION_UNAVAILABLE") from None
+            finally:
+                self.queue_seconds += time.monotonic() - started
+            self._check_deadline()
+            yield
+
+    async def _request(self, method, path, media_type, limit, *, upload=None, params=None, retry=False):
         self._check_deadline()
         self.status = self.request_id = self.header_id = None
         headers = {"Accept-Encoding": "identity", "Accept": media_type}
@@ -236,6 +299,11 @@ class _Call:
             headers["Authorization"] = f"Bearer {self.token}"
             files = {"file": (f"material.{self.kind}", upload, MEDIA_TYPES[self.kind])}
         request = httpx.Request(method, self.url + path, headers=headers, files=files, params=params)
+        async with self._admission():
+            self.upstream_retries += retry
+            return await self._exchange(request, media_type, limit)
+
+    async def _exchange(self, request, media_type, limit):
         # Direct transport access avoids redirects, cookie handling and URL logging.
         response = await self.transport.handle_async_request(request)
         try:
@@ -310,7 +378,7 @@ class _Call:
     async def _file(self, source, path, media_type, limit, params):
         for attempt in range(2):
             with self._open_upload(source) as upload:
-                body = await self._request("POST", path, media_type, limit, upload=upload, params=params)
+                body = await self._request("POST", path, media_type, limit, upload=upload, params=params, retry=bool(attempt))
             if self.status == 200:
                 return body
             payload = self._json(body)
@@ -389,6 +457,10 @@ def preview_pdf(path: Path | str, *, values: Mapping | None = None, render_attac
 
 def probe_document_service(values: Mapping) -> dict:
     """Verify readiness, authentication and a known DOCX paragraph on the same target."""
+    return asyncio.run(probe_document_service_async(values))
+
+
+async def probe_document_service_async(values: Mapping) -> dict:
     async def probe(call):
         await call.ready()
         result = await call.parse(_probe_docx(), probe=True)
@@ -400,7 +472,7 @@ def probe_document_service(values: Mapping) -> dict:
         return {"status": "ok", "message": "文档解析服务就绪，合成 DOCX 解析通过。", "request_id": call.request_id}
 
     try:
-        return asyncio.run(_Call("probe", "docx").run(dict(values), PROBE_BUDGET, probe))
+        return await _Call("probe", "docx").run(dict(values), PROBE_BUDGET, probe)
     except DocumentServiceError as error:
         status, message = PROBE_ERRORS.get(error.code, PROBE_ERRORS["DOCUMENT_SERVICE_RESPONSE_INVALID"])
         result = {"status": status, "message": message, "code": error.code}

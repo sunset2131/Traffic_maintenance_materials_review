@@ -61,15 +61,31 @@ def _run(operation, *arguments):
         from pipeline.doc_parser import parse_file_bundle
         source, relative, output, *timing = arguments
         result = parse_file_bundle(
-            source, relative, use_document_service=operation == "parse-review",
-            document_deadline=float(timing[0]) if timing else None,
+            source, relative, document_deadline=float(timing[0]) if timing else None,
         )
-        Path(output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        output = Path(output)
+        temporary = output.with_name(output.name + ".tmp")
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(result, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        temporary.replace(output)
     elif operation == "asset-documents":
+        from config import settings_values
         from services.asset_documents import build_document_payload
-        source, output = arguments
-        result = build_document_payload(json.loads(Path(source).read_text(encoding="utf-8")))
-        Path(output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        source, output, deadline = arguments
+        source, output = Path(source), Path(output)
+        result = build_document_payload(
+            json.loads(source.read_text(encoding="utf-8")), settings=settings_values(),
+            deadline=float(deadline), workspace=source.parent,
+        )
+        temporary = output.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(result, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        temporary.replace(output)
+    elif operation == "evidence-preview":
+        from services.source_evidence import run_evidence_preview_worker
+
+        workspace, deadline = arguments
+        run_evidence_preview_worker(Path(workspace), float(deadline))
     elif operation == "asset-qa-ai":
         from config import ASSET_QA_AI_API_KEY, ASSET_QA_AI_BASE_URL, ASSET_QA_AI_MODEL, setting
         from pipeline.ai_client import build_openai_client

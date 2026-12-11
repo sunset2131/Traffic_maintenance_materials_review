@@ -199,6 +199,22 @@ export function fetchItemEvidence(runId, itemId, signal) {
   return api.get(`/review-runs/${runId}/items/${itemId}/evidence`, { signal }).then((response) => response.data)
 }
 
+// 预览接口是二进制响应，错误正文同样是 Blob；先安全解码 JSON detail，
+// 页面才能读到 detail.code / detail.message（readBlobErrorInfo 也会兜底处理未解码的 Blob）。
+const PREVIEW_ERROR_BLOB_LIMIT = 65536
+
+async function decodeBlobErrorDetail(error) {
+  const response = error?.response
+  const data = response?.data
+  if (typeof Blob === 'undefined' || !(data instanceof Blob) || data.size > PREVIEW_ERROR_BLOB_LIMIT) return
+  try {
+    const parsed = JSON.parse(await data.text())
+    if (parsed && typeof parsed === 'object') response.data = parsed
+  } catch {
+    // 非 JSON 错误正文保持原样，由调用方的兜底文案处理。
+  }
+}
+
 export function fetchEvidencePreview(runId, itemId, evidenceId, signal) {
   return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/preview.pdf`, {
     signal,
@@ -212,7 +228,10 @@ export function fetchEvidencePreview(runId, itemId, evidenceId, signal) {
       .map((entry) => entry.split(':').map(Number))
       .filter((entry) => entry.length === 3 && Number.isInteger(entry[0]) && entry[0] > 0 && entry.every(Number.isFinite))
       .map(([page, x, y]) => ({ page, x, y })),
-  }))
+  })).catch(async (error) => {
+    await decodeBlobErrorDetail(error)
+    throw error
+  })
 }
 
 // 交维进度里程碑：全局时间线、系统时间线与说明重试。
