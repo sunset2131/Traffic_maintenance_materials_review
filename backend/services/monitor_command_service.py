@@ -109,6 +109,10 @@ def generate_monitor_commands(extractions: dict) -> dict:
             handler = _monitor_sheet_handler(kind, sheet)
             if handler is None:
                 continue
+            header_indexes = {}
+            for index, header in enumerate(sheet.get("headers") or []):
+                header_indexes.setdefault(_normalize(header), []).append(index)
+            sheet = {**sheet, "header_indexes": header_indexes}
             for row in sheet.get("rows") or []:
                 values = row.get("values") or []
                 if handler is _container_row:
@@ -353,7 +357,11 @@ def _add(categories, category, context, label, check, target, fields, missing,
 
 def _field(sheet, values, *aliases):
     names = {_normalize(alias) for alias in aliases}
-    indexes = tuple(index for index, header in enumerate(sheet.get("headers") or []) if _normalize(header) in names)
+    indexes = tuple(sorted(index for name in names for index in sheet["header_indexes"].get(name, ())))
+    return _field_at_indexes(sheet, values, indexes)
+
+
+def _field_at_indexes(sheet, values, indexes):
     if not indexes:
         return Field(reason="missing")
     cells = [(index, values[index] if index < len(values) else None) for index in indexes]
@@ -365,15 +373,9 @@ def _field(sheet, values, *aliases):
 
 
 def _address_fields(sheet, values, names):
-    fields, seen = [], set()
-    for header in sheet.get("headers") or []:
-        normalized = _normalize(header)
-        if normalized in {_normalize(name) for name in names}:
-            if normalized in seen:
-                continue
-            seen.add(normalized)
-            fields.append(_field(sheet, values, header))
-    return fields
+    normalized_names = {_normalize(name) for name in names}
+    return [_field_at_indexes(sheet, values, tuple(indexes)) for name, indexes in sheet["header_indexes"].items()
+            if name in normalized_names]
 
 
 def _normalize(value):

@@ -18,7 +18,9 @@ from services.workbook_export import build_extractions_xlsx, build_monitor_xlsx
 from services.monitor_command_service import generate_monitor_commands, monitor_sheet_candidate
 from services.source_evidence import EvidencePreviewError, _archive_for_run
 from services.topology_image import TOPOLOGY_SHEET
-from services.workbook_extraction_service import enqueue_summary_retry, extraction_summary, list_run_extractions, read_topology_picture
+from services.workbook_extraction_service import (
+    WorkbookRowPage, enqueue_summary_retry, extraction_summary, list_run_extractions, read_topology_picture, row_matches_search,
+)
 from services.request_runtime import run_heavy
 
 router = APIRouter(tags=["标准清单信息"])
@@ -62,11 +64,16 @@ async def download_extractions(system_id: int, run_id: int | None = Query(None, 
 
 def _extraction_response(system_id, run_id, mode="full", workbook_type=None, sheet_name=None, offset=0, limit=100, query="", review_domain=None, source_review_domain=None, header_view="original"):
     source_domain = normalize_review_domain_filter(source_review_domain)
+    search = query.strip().casefold()
     try:
         with SessionLocal() as db:
             if mode in {"summary", "rows", "metadata"}:
                 sheet_filter = (lambda _kind, sheet: sheet.get("name") == sheet_name) if mode == "rows" else None
-                result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary", metadata_only=mode == "metadata", workbook_type=workbook_type, review_domain=review_domain, header_view=header_view, header_sheet_name=sheet_name, sheet_filter=sheet_filter)
+                row_page = WorkbookRowPage(offset, limit, search, source_domain) if mode == "rows" else None
+                result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary",
+                                              metadata_only=mode == "metadata", workbook_type=workbook_type,
+                                              review_domain=review_domain, header_view=header_view,
+                                              header_sheet_name=sheet_name, sheet_filter=sheet_filter, row_page=row_page)
             else:
                 result = list_run_extractions(db, system_id, run_id, review_domain=review_domain)
     except ReviewDomainError:
@@ -103,10 +110,13 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
         if sheet is None:
             raise HTTPException(404, detail={"code": "EXTRACTION_SHEET_NOT_FOUND", "message": "工作簿或工作表不存在。"})
         rows = sheet.get("rows", [])
-        scoped_rows = [row for row in rows if (row.get("source_review_domain") or result["review_domain"]) == source_domain] if source_domain not in (None, "all") else rows
-        search = query.strip().casefold()
-        matches = [row for row in scoped_rows if any(search in str(value.get("formula", "") if isinstance(value, dict) else value).casefold() for value in row.get("values", []) if value is not None)] if search else scoped_rows
-        result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "workbook_type": workbook_type, "sheet_name": sheet_name, "headers": sheet.get("headers", []), "row_count": len(rows), "total": len(matches), "offset": offset, "limit": limit, "source_review_domain": source_domain or "all", "rows": matches[offset:offset + limit]}
+        if "filtered_row_count" in sheet:
+            row_count, total, page_rows = sheet["row_count"], sheet["filtered_row_count"], rows
+        else:
+            scoped_rows = [row for row in rows if (row.get("source_review_domain") or result["review_domain"]) == source_domain] if source_domain not in (None, "all") else rows
+            matches = [row for row in scoped_rows if row_matches_search(row, search)] if search else scoped_rows
+            row_count, total, page_rows = len(rows), len(matches), matches[offset:offset + limit]
+        result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "workbook_type": workbook_type, "sheet_name": sheet_name, "headers": sheet.get("headers", []), "row_count": row_count, "total": total, "offset": offset, "limit": limit, "source_review_domain": source_domain or "all", "rows": page_rows}
         if sheet.get("headers_projected"):
             result["headers_projected"] = True
     if mode == "full":

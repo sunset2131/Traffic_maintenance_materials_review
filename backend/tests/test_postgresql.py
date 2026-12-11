@@ -1,4 +1,5 @@
 """Opt-in real PostgreSQL tests; only generated test databases are modified."""
+import json
 import os
 import sys
 import tempfile
@@ -64,6 +65,26 @@ class PostgreSQLTests(unittest.TestCase):
         with self.engine.connect() as connection:
             differences = compare_metadata(MigrationContext.configure(connection), Base.metadata)
         self.assertEqual([], differences)
+
+    def test_workbook_sheet_projection_and_invalid_legacy_json(self):
+        from services.workbook_extraction_service import list_run_extractions
+
+        expected = {"name": "目标表", "headers": ["IP"], "rows": [{"row_number": 2, "values": ["192.0.2.1"]}]}
+        with self.Session() as db:
+            system, run = self.make_run(db)
+            snapshot = WorkbookExtraction(system_id=system.id, review_run_id=run.id, status="ready", workbook_type="assets",
+                sheets_json=json.dumps([{"name": "参考表", "headers": [], "rows": []}, expected]),
+                metadata_json=json.dumps([{"name": "参考表"}, {"name": "目标表"}]))
+            db.add(snapshot)
+            db.commit()
+            options = {"workbook_type": "assets", "header_sheet_name": "目标表", "sheet_filter": lambda kind, sheet: sheet["name"] == "目标表"}
+            result = list_run_extractions(db, system.id, run.id, **options)
+            self.assertEqual(result["workbooks"]["assets"]["sheets"], [expected])
+            snapshot.sheets_json = "[invalid"
+            db.commit()
+            result = list_run_extractions(db, system.id, run.id, **options)
+            self.assertEqual(result["workbooks"]["assets"]["sheets"], [])
+            self.assertEqual(db.scalar(text("SELECT 1")), 1)
 
     def test_revision_failure_does_not_create_tables(self):
         with self.engine.begin() as connection:

@@ -90,7 +90,7 @@ async def exercise(directory, factory, archive):
         )
 
     async def query_client(position):
-        paths = ["/api/systems", "/api/review-runs/1", "/api/review-tasks?active=true", "/api/milestones?limit=5"]
+        paths = ["/api/systems", "/api/systems/1/review-summary", "/api/review-tasks?active=true", "/api/milestones?view=feed&limit=5"]
         async with authenticated_client() as client:
             count = 0
             while not finished.is_set() or count < 8:
@@ -120,11 +120,15 @@ async def exercise(directory, factory, archive):
                 if response.status_code != 202:
                     raise AssertionError(response.text)
 
-    async def export():
+    async def export(*, allow_overload=False):
         async with authenticated_client() as client:
             response = await client.get("/api/review-runs/1/report.xlsx")
+            if allow_overload and response.status_code == 429 and response.headers.get("Retry-After"):
+                if response.json().get("detail", {}).get("code") == "HEAVY_REQUEST_BUSY":
+                    return response.status_code
             if response.status_code != 200:
                 raise AssertionError(response.text)
+            return response.status_code
 
     def simulated_model_wait():
         time.sleep(2)
@@ -141,10 +145,13 @@ async def exercise(directory, factory, archive):
     started = time.perf_counter()
     with patch("auth_router.auth.read_session", return_value=Session("fixture", False)), patch.object(main, "SessionLocal", factory), patch.object(review_task_router, "SessionLocal", factory), patch.object(review_task_router, "UPLOAD_DIR", directory / "uploads"), patch.object(upload_service, "UPLOAD_DIR", directory / "uploads"), patch.dict(os.environ, {"REVIEW_TASK_ID": "isolated-load-check", "REVIEW_WORKSPACE_PARENT": str(directory)}):
         try:
-            docs_and_blocks, *_results = await asyncio.gather(asyncio.to_thread(parse_archive), upload(1), upload(2), export(), asyncio.to_thread(simulated_model_wait))
+            docs_and_blocks, _, _, export_status, _ = await asyncio.gather(
+                asyncio.to_thread(parse_archive), upload(1), upload(2), export(allow_overload=True), asyncio.to_thread(simulated_model_wait),
+            )
         finally:
             finished.set()
             await asyncio.gather(*clients)
+        export_retry_status = await export() if export_status == 429 else None
     if any(item["status"] != 200 for item in measurements):
         raise AssertionError([item for item in measurements if item["status"] != 200])
     by_path = {}
@@ -159,6 +166,8 @@ async def exercise(directory, factory, archive):
         "query_p95_ms": round(percentile95([item["milliseconds"] for item in measurements]), 2),
         "endpoints": {path: {"count": len(values), "p95_ms": round(percentile95(values), 2), "mean_ms": round(statistics.mean(values), 2)} for path, values in by_path.items()},
         "uploads": upload_results,
+        "export_status": export_status,
+        "export_retry_status": export_retry_status,
         "parsed_files": len(docs_and_blocks[0]),
         "parsed_blocks": len(docs_and_blocks[1]),
         "elapsed_seconds": round(time.perf_counter() - started, 2),

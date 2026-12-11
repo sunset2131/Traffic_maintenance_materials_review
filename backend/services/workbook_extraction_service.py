@@ -8,12 +8,15 @@ import posixpath
 import re
 import zipfile
 from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from itertools import islice
 from io import BytesIO
 from pathlib import PurePosixPath, PureWindowsPath
 
 from openpyxl import load_workbook
-from sqlalchemy import func, select
+from sqlalchemy import JSON, Text, case, cast, func, select
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, aliased, defer, load_only
 
 from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, MATERIAL_PRIVACY_REDACTION_ENABLED, setting, settings_scope
@@ -450,6 +453,46 @@ def compare_sheets(previous: list[dict], current: list[dict], from_run_id: int |
     return {"status": "changed" if added or removed or changed else "unchanged", "from_run_id": from_run_id, "added": added, "removed": removed, "changed": changed}
 
 
+def row_matches_search(row, search, column_count=None):
+    for value in islice(row.get("values") or (), column_count):
+        if isinstance(value, str):
+            if search in value.casefold():
+                return True
+        elif value is not None and search in str(value.get("formula", "") if isinstance(value, dict) else value).casefold():
+            return True
+    return False
+
+
+@dataclass
+class WorkbookRowPage:
+    offset: int
+    limit: int
+    search: str
+    source_domain: str | None
+    row_count: int = 0
+    total: int = 0
+
+    def select(self, rows, review_domain, column_count):
+        self.row_count += len(rows)
+        start = self.offset - self.total
+        stop = start + self.limit
+        if not self.search and self.source_domain in (None, "all"):
+            self.total += len(rows)
+            return rows[max(0, start):max(0, stop)]
+        page = []
+        count = 0
+        for row in rows:
+            if self.source_domain not in (None, "all") and row.get("source_review_domain", review_domain) != self.source_domain:
+                continue
+            if self.search and not row_matches_search(row, self.search, column_count):
+                continue
+            if start <= count < stop:
+                page.append(row)
+            count += 1
+        self.total += count
+        return page
+
+
 def list_run_extractions(
     db: Session,
     system_id: int,
@@ -463,6 +506,7 @@ def list_run_extractions(
     header_sheet_name: str | None = None,
     sheet_filter=None,
     keep_sheet_positions: bool = False,
+    row_page: WorkbookRowPage | None = None,
 ) -> dict | None:
     system = db.get(System, system_id)
     if system is None:
@@ -473,7 +517,7 @@ def list_run_extractions(
         return _list_merged_domain_extractions(db, system, summary_only=summary_only, metadata_only=metadata_only,
                                                workbook_type=workbook_type, header_sources=header_sources,
                                                header_sheet_name=header_sheet_name, sheet_filter=sheet_filter,
-                                               keep_sheet_positions=keep_sheet_positions)
+                                               keep_sheet_positions=keep_sheet_positions, row_page=row_page)
     if category_filter == "all":
         category_filter = None
     run_query = select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.system_id == system_id)
@@ -490,18 +534,48 @@ def list_run_extractions(
         return {"not_found": True}
     result = _read_run_extractions(db, system, run, summary_only=summary_only, metadata_only=metadata_only,
                                    workbook_type=workbook_type, header_sources=header_sources, sheet_filter=sheet_filter,
-                                   keep_sheet_positions=keep_sheet_positions)
+                                   keep_sheet_positions=keep_sheet_positions, target_sheet_name=header_sheet_name)
     if header_sources is not None:
         apply_current_header_view(header_sources, header_sheet_name)
     return result
 
 
-def _matching_sheets(row, kind, sheet_filter, keep_sheet_positions):
+def _project_workbook_sheets(db, model, candidates):
+    if not candidates:
+        return {}
+    position = case({key: value[0] for key, value in candidates.items()}, value=model.id)
+    projected = cast(cast(model.sheets_json, JSON).op("->")(position), Text)
+    try:
+        with db.begin_nested():
+            rows = db.execute(select(model.id, projected).where(model.id.in_(candidates))).all()
+    except DataError:
+        return {}
+    selected = {}
+    for row_id, content in rows:
+        sheet = _loads_json(content, None)
+        if isinstance(sheet, dict) and sheet.get("name") == candidates[row_id][1]:
+            selected[row_id] = sheet
+    return selected
+
+
+def _matching_sheets(db, row, kind, sheet_filter, keep_sheet_positions, target_sheet_name, projected_sheet=None):
     if sheet_filter is None:
         return _loads_json(row.sheets_json, [])
-    metadata = _loads_json(row.metadata_json, [])
-    if isinstance(metadata, list) and metadata and not any(sheet_filter(kind, sheet) for sheet in metadata):
+    if projected_sheet is not None:
+        return [projected_sheet]
+    metadata = _projection_metadata(row)
+    if metadata and not any(sheet_filter(kind, sheet) for sheet in metadata):
         return metadata if keep_sheet_positions else []
+    if metadata and (target_sheet_name is not None or keep_sheet_positions) and db.get_bind().dialect.name == "postgresql":
+        positions = [index for index, sheet in enumerate(metadata) if sheet_filter(kind, sheet)]
+        if len(positions) == 1:
+            position = positions[0]
+            projected = _project_workbook_sheets(db, type(row), {row.id: (position, metadata[position].get("name"))}).get(row.id)
+            if projected is not None:
+                if keep_sheet_positions:
+                    metadata[position] = projected
+                    return metadata
+                return [projected]
     sheets = _loads_json(row.sheets_json, [])
     if not isinstance(sheets, list):
         return []
@@ -514,8 +588,13 @@ def _matching_sheets(row, kind, sheet_filter, keep_sheet_positions):
     return result
 
 
+def _projection_metadata(row):
+    metadata = _loads_json(row.metadata_json, [])
+    return metadata if isinstance(metadata, list) and all(isinstance(sheet, dict) for sheet in metadata) else []
+
+
 def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workbook_type, header_sources,
-                          sheet_filter=None, keep_sheet_positions=False):
+                          sheet_filter=None, keep_sheet_positions=False, target_sheet_name=None, prefetched=None):
     statement = select(WorkbookExtraction).options(defer(WorkbookExtraction.comparison_json), defer(WorkbookExtraction.summary_input_json)).where(WorkbookExtraction.review_run_id == run.id)
     if summary_only:
         statement = statement.options(defer(WorkbookExtraction.sheets_json), defer(WorkbookExtraction.changes_json)).where(WorkbookExtraction.workbook_type.in_(SUMMARY_WORKBOOK_KINDS))
@@ -527,7 +606,12 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
         statement = statement.where(WorkbookExtraction.workbook_type == workbook_type)
     if sheet_filter is not None and not (summary_only or metadata_only):
         statement = statement.options(defer(WorkbookExtraction.sheets_json))
-    records = {r.workbook_type: r for r in db.execute(statement).scalars()}
+    if prefetched is None:
+        records = {r.workbook_type: r for r in db.execute(statement).scalars()}
+        selected = {}
+    else:
+        records_by_run, selected = prefetched
+        records = {workbook_type: records_by_run.get(run.id)}
     workbooks = {}
     domain_kinds = tuple(kind for kind in PERSISTED_WORKBOOK_KINDS if kind in TEMPLATES.get(rule_family(_run_review_domain(run)), {}))
     for kind in domain_kinds:
@@ -545,7 +629,7 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
                 metadata = _sheet_metadata(_loads_json(row.sheets_json, []))
             sheets = metadata if isinstance(metadata, list) else []
         else:
-            sheets = _matching_sheets(row, kind, sheet_filter, keep_sheet_positions)
+            sheets = _matching_sheets(db, row, kind, sheet_filter, keep_sheet_positions, target_sheet_name, selected.get(row.id))
         changes = _loads_json(row.changes_json, {}) if header_sources is not None or not (summary_only or metadata_only) else {}
         if not isinstance(changes, dict):
             changes = {}
@@ -565,9 +649,13 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
             k8s_statement = k8s_statement.options(defer(K8SWorkbookExtraction.changes_json))
     elif sheet_filter is not None:
         k8s_statement = k8s_statement.options(defer(K8SWorkbookExtraction.sheets_json))
-    k8s_row = db.scalar(k8s_statement) if not summary_only and workbook_type in (None, "k8s") else None
+    if prefetched is not None and workbook_type == "k8s":
+        k8s_row = records_by_run.get(run.id)
+    else:
+        k8s_row = db.scalar(k8s_statement) if not summary_only and workbook_type in (None, "k8s") else None
     if k8s_row is not None:
-        k8s_sheets = _loads_json(k8s_row.metadata_json, []) if metadata_only else _matching_sheets(k8s_row, "k8s", sheet_filter, keep_sheet_positions)
+        k8s_sheets = _loads_json(k8s_row.metadata_json, []) if metadata_only else _matching_sheets(
+            db, k8s_row, "k8s", sheet_filter, keep_sheet_positions, target_sheet_name, selected.get(k8s_row.id))
         if metadata_only and not k8s_sheets and k8s_row.status in {"ready", "inherited", "stale"}:
             k8s_sheets = _sheet_metadata(_loads_json(k8s_row.sheets_json, []))
         changes = _loads_json(k8s_row.changes_json, {}) if header_sources is not None or not metadata_only else {}
@@ -580,7 +668,7 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
 
 def _list_merged_domain_extractions(db: Session, system: System, *, summary_only: bool, metadata_only: bool,
                                     workbook_type: str | None, header_sources, header_sheet_name,
-                                    sheet_filter=None, keep_sheet_positions=False) -> dict:
+                                    sheet_filter=None, keep_sheet_positions=False, row_page=None) -> dict:
     runs = db.scalars(
         select(ReviewRun).options(load_only(ReviewRun.id, ReviewRun.domain, ReviewRun.review_domain,
                                            ReviewRun.run_no, ReviewRun.domain_run_no))
@@ -589,12 +677,13 @@ def _list_merged_domain_extractions(db: Session, system: System, *, summary_only
     latest = {}
     for run in runs:
         latest.setdefault(_run_review_domain(run), run)
+    prefetched = _prefetch_target_workbook(db, latest.values(), workbook_type, header_sheet_name) if row_page is not None and latest else None
     results = []
     for category, run in sorted(latest.items()):
         item = _read_run_extractions(
             db, system, run, summary_only=summary_only, metadata_only=metadata_only,
             workbook_type=workbook_type, header_sources=header_sources, sheet_filter=sheet_filter,
-            keep_sheet_positions=keep_sheet_positions,
+            keep_sheet_positions=keep_sheet_positions, target_sheet_name=header_sheet_name, prefetched=prefetched,
         )
         item["source_review_domain"] = category
         results.append(item)
@@ -630,11 +719,8 @@ def _list_merged_domain_extractions(db: Session, system: System, *, summary_only
             target["status"] = "ready"
             target["source_run_id"] = target["source_run_id"] or workbook.get("source_run_id")
             target["source_file"] = target["source_file"] or workbook.get("source_file")
-            _merge_workbook_sheets(target["sheets"], workbook.get("sheets") or [], result["source_review_domain"], workbook.get("source_run_id"))
-            for sheet in target["sheets"]:
-                for record in sheet.get("rows", []):
-                    if record["source_review_domain"] == result["source_review_domain"]:
-                        record["source_extraction_status"] = workbook["status"]
+            _merge_workbook_sheets(target["sheets"], workbook.get("sheets") or [], result["source_review_domain"],
+                                   workbook.get("source_run_id"), workbook["status"], row_page)
     for workbook in merged["workbooks"].values():
         statuses = {source["status"] for source in workbook["sources"]}
         if workbook["sheets"] and ("stale" in statuses or statuses - {"ready", "inherited"}):
@@ -642,7 +728,26 @@ def _list_merged_domain_extractions(db: Session, system: System, *, summary_only
     return merged
 
 
-def _merge_workbook_sheets(target: list[dict], source: list[dict], review_domain: str, source_run_id: int | None) -> None:
+def _prefetch_target_workbook(db, runs, workbook_type, sheet_name):
+    model = K8SWorkbookExtraction if workbook_type == "k8s" else WorkbookExtraction
+    statement = select(model).options(defer(model.sheets_json), defer(model.comparison_json)).where(
+        model.review_run_id.in_([run.id for run in runs]))
+    if model is WorkbookExtraction:
+        statement = statement.options(defer(model.summary_input_json)).where(model.workbook_type == workbook_type)
+    records = {row.review_run_id: row for row in db.scalars(statement)}
+    if db.get_bind().dialect.name != "postgresql":
+        return records, {}
+    candidates = {}
+    for row in records.values():
+        positions = [index for index, sheet in enumerate(_projection_metadata(row)) if sheet.get("name") == sheet_name]
+        if len(positions) == 1:
+            candidates[row.id] = (positions[0], sheet_name)
+    selected = _project_workbook_sheets(db, model, candidates)
+    return records, selected
+
+
+def _merge_workbook_sheets(target: list[dict], source: list[dict], review_domain: str, source_run_id: int | None,
+                           extraction_status: str | None = None, row_page: WorkbookRowPage | None = None) -> None:
     by_name = {str(sheet.get("name")): sheet for sheet in target}
     for sheet in source:
         name = str(sheet.get("name") or "未命名工作表")
@@ -671,22 +776,36 @@ def _merge_workbook_sheets(target: list[dict], source: list[dict], review_domain
             else:
                 available.remove(matched)
             index_map.append(matched)
-        for record in current.get("rows") or []:
-            record["values"] += [None] * (len(headers) - len(record["values"]))
+        added_columns = len(headers) - len(previous_headers)
+        if added_columns:
+            for record in current["rows"]:
+                record["values"].extend([None] * added_columns)
         current["headers"] = headers
+        aligned_header_order = index_map == list(range(len(headers)))
         has_rows = "rows" in sheet
-        for row in sheet.get("rows") or []:
+        rows = sheet.get("rows") or []
+        if row_page is not None:
+            rows = row_page.select(rows, review_domain, len(index_map))
+        for row in rows:
             enriched = dict(row)
-            values = list(row.get("values") or [])
-            aligned = [None] * len(headers)
-            for index, value in enumerate(values):
-                if index < len(index_map):
-                    aligned[index_map[index]] = value
+            values = row.get("values") or []
+            if aligned_header_order:
+                aligned = list(values[:len(headers)])
+                aligned.extend([None] * (len(headers) - len(aligned)))
+            else:
+                aligned = [None] * len(headers)
+                for index, value in zip(index_map, values):
+                    aligned[index] = value
             enriched["values"] = aligned
             enriched.setdefault("source_review_domain", review_domain)
             enriched.setdefault("source_run_id", source_run_id)
-            current.setdefault("rows", []).append(enriched)
-        if has_rows:
+            if extraction_status is not None and enriched["source_review_domain"] == review_domain:
+                enriched["source_extraction_status"] = extraction_status
+            current["rows"].append(enriched)
+        if row_page is not None:
+            current["row_count"] = row_page.row_count
+            current["filtered_row_count"] = row_page.total
+        elif has_rows:
             current["row_count"] = len(current.get("rows") or [])
         else:
             current["row_count"] = int(current.get("row_count") or 0) + int(sheet.get("row_count") or 0)

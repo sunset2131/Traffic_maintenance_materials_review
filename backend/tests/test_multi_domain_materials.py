@@ -215,7 +215,8 @@ class MultiDomainMaterialsTest(unittest.TestCase):
                 ))
                 source.sheets_json = json.dumps([{
                     "name": "物理主机清单", "headers": ["主机名", "VIP"],
-                    "rows": [{"row_number": number + 2, "values": [f"{domain}-{number:03d}", "10.0.0.1"]}
+                    "rows": [{"row_number": number + 2, "values": [f"{domain}-{number:03d}", {"formula": "=MIXED_CASE"}, "outside-headers"]
+                                                              if number == 1 else [f"{domain}-{number:03d}", "10.0.0.1"]}
                              for number in range(125)],
                 }], ensure_ascii=False)
             db.commit()
@@ -237,6 +238,14 @@ class MultiDomainMaterialsTest(unittest.TestCase):
             self.assertEqual((searched["total"], len(searched["rows"])), (5, 5))
             unfiltered = client.get(path, params={**params, "source_review_domain": "all"}).json()
             self.assertEqual(unfiltered["total"], 250)
+            all_domains = {**params, "source_review_domain": "all", "limit": 2}
+            domain_boundary = client.get(path, params={**all_domains, "offset": 124}).json()
+            self.assertEqual([row["source_review_domain"] for row in domain_boundary["rows"]], ["B", "S"])
+            formula = client.get(path, params={**all_domains, "q": "mixed_case", "offset": 1}).json()
+            self.assertEqual((formula["row_count"], formula["total"], len(formula["rows"])), (250, 2, 1))
+            self.assertEqual(formula["rows"][0]["values"], ["S-001", {"formula": "=MIXED_CASE"}])
+            extra_cell = client.get(path, params={**all_domains, "q": "outside-headers"}).json()
+            self.assertEqual(extra_cell["total"], 0)
             single = {**params, "run_id": first, "review_domain": "B"}
             self.assertEqual(client.get(path, params=single).json()["total"], 0)
             with self.assertRaises(ReviewDomainError):
