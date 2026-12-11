@@ -189,8 +189,10 @@ export function saveSystemContacts(systemId, contacts) {
   }).then((response) => response.data)
 }
 
-export function fetchReviewRun(runId, signal) {
-  return api.get(`/review-runs/${runId}`, { signal }).then((response) => response.data)
+// params 传 { view: 'compact' } 时只返回 { run, report }（report 内检查项带 review_item_id），
+// 默认响应仍带 items 明细；页面按需选用，不改变后端默认语义。
+export function fetchReviewRun(runId, params = {}, signal) {
+  return api.get(`/review-runs/${runId}`, { params, signal }).then((response) => response.data)
 }
 
 export function fetchItemEvidence(runId, itemId, signal) {
@@ -214,13 +216,22 @@ export function fetchEvidencePreview(runId, itemId, evidenceId, signal) {
 }
 
 // 交维进度里程碑：全局时间线、系统时间线与说明重试。
-// params 支持 limit、offset、review_domain 以及 processing_status / status / summary_status 三类过滤。
+// params 支持 view=feed、limit、cursor（续页）、review_domain、q 以及 processing_status /
+// status / summary_status 三类过滤；轮询用重复的 event_id 查询当前事件（上限 30）。
+// event_id 是重复的同名参数，必须 indexes: null（axios 默认会序列化成 event_id[]=）。
+const MILESTONE_PARAMS = { indexes: null }
+
 export function fetchMilestones(params = {}, signal) {
-  return api.get('/milestones', { params, signal }).then((response) => response.data)
+  return api.get('/milestones', { params, signal, paramsSerializer: MILESTONE_PARAMS }).then((response) => response.data)
 }
 
 export function fetchSystemMilestones(systemId, params = {}, signal) {
-  return api.get(`/systems/${systemId}/milestones`, { params, signal }).then((response) => response.data)
+  return api.get(`/systems/${systemId}/milestones`, { params, signal, paramsSerializer: MILESTONE_PARAMS }).then((response) => response.data)
+}
+
+// feed 列表只给基础事件；展开时按 event_id 取单个完整事件（检查项明细）。
+export function fetchMilestoneEvent(eventId, params = {}, signal) {
+  return api.get(`/milestones/events/${encodeURIComponent(eventId)}`, { params, signal }).then((response) => response.data)
 }
 
 export function retryMilestoneSummary(runId) {

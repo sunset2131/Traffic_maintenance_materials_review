@@ -552,7 +552,8 @@ const SettingsView = defineAsyncComponent(() => import('./components/views/Setti
 const {
   systems, runs, report, systemId, runId,
   systemsLoading, runsLoading, reportLoading, systemsError, reportError,
-  selectedSystem, selectedRun, loadSystems, selectSystem, selectRun, loadRuns,
+  selectedSystem, selectedRun, loadSystems, selectSystem, selectSystemOnly, selectRun, loadRuns, loadReport,
+  reportRunId,
   saveAlias: persistAlias, loadContacts, saveContacts, applySystemsRefresh,
 } = useSystems()
 
@@ -842,10 +843,7 @@ async function handleQuickDrawerOpenDetail({ system, runId: targetRunId = null, 
   if (!system?.id) return
   quickDrawerOpen.value = false
   if (!navigateTo('system')) return
-  const changed = systemId.value !== system.id || !selectedSystem.value
-  if (changed) {
-    await selectSystem(system.id)
-  }
+  await selectSystem(system.id)
   if (systemId.value !== system.id) return
   if (targetRunId) {
     reviewMode.value = 'single'
@@ -860,14 +858,17 @@ async function handleQuickDrawerOpenDetail({ system, runId: targetRunId = null, 
     }
   }
   activeTab.value = tab || 'report'
-  loadContactsTab()
+  // 抽屉只打开报告/整改页：汇总视图补汇总与检查项，单轮则由 selectRun 取报告。
+  if (reviewMode.value === 'single') await ensureSelectedReport()
+  else await ensureReviewLoaded()
 }
 
 async function handleQuickDrawerRecheck({ system, domain }) {
   if (!system?.id) return
   quickDrawerOpen.value = false
   if (systemId.value !== system.id || !selectedSystem.value) {
-    await selectSystem(system.id)
+    // 复审只要系统对象与各域最新轮次，不为此预取详情。
+    selectSystemOnly(system.id)
   }
   openUpload('recheck', domain || '', system.display_name || system.system_name || '')
 }
@@ -875,18 +876,17 @@ async function handleQuickDrawerRecheck({ system, domain }) {
 async function openSystemRectification(system) {
   if (!system?.id) return
   if (!navigateTo('system')) return
-  if (systemId.value !== system.id || !selectedSystem.value) {
-    await selectSystem(system.id)
-  }
+  await selectSystem(system.id)
   if (systemId.value !== system.id) return
   const failedRun = latestFailedRunOfCurrentSystem()
   if (failedRun) {
     reviewMode.value = 'single'
     await selectRun(failedRun.id)
     await alignScopeToRun(failedRun.id)
+  } else {
+    await ensureReviewLoaded()
   }
   activeTab.value = 'rectification'
-  loadContactsTab()
 }
 
 const transitionName = computed(() => (activeNav.value === 'overview' ? 'fade-l' : 'fade-r'))
@@ -1035,6 +1035,26 @@ function openRound(id) {
   return selectRun(id)
 }
 
+// ---- 详情页按需加载 ----
+// 概览、设置、登记簿只看 GET /systems；历史、单轮报告、汇总和检查项只在真正进入详情时取。
+
+// 单轮视图才需要报告；聚合视图只读汇总和检查项，不预取任何一轮的完整报告。
+async function ensureSelectedReport() {
+  if (isAggregate.value || !runId.value) return null
+  if (reportRunId.value === runId.value) return null
+  return loadReport(runId.value)
+}
+
+// 进入系统详情：历史 + 当前视图所需数据（聚合=汇总/检查项，单轮=该轮报告）。
+async function ensureSystemView(targetId = null) {
+  const id = targetId ?? systemId.value
+  if (!id) return
+  await selectSystem(id)
+  if (systemId.value !== id) return
+  await ensureReviewLoaded()
+  await ensureSelectedReport()
+}
+
 function allowSettingsNavigation() {
   return !settingsPending.value && (!settingsDirty.value || window.confirm('此分组有未保存的修改。要放弃草稿并离开吗？'))
 }
@@ -1143,23 +1163,31 @@ function handleNav(key) {
   if (!navigateTo(key)) return
   if (key === 'system') {
     activeTab.value = 'report'
-    ensureReviewLoaded()
-    if (systemId.value) loadContactsTab()
+    reviewMode.value = 'aggregate'
+    clearSystemReview()
+    void ensureSystemView()
   }
 }
 
 function openSystem(system) {
+  if (!system?.id) return
   if (!navigateTo('system')) return
   activeTab.value = 'report'
   reviewMode.value = 'aggregate'
-  selectSystem(system.id).then(() => {
-    if (systemId.value === system.id) loadContactsTab()
-  })
+  // 从列表再次点进同一系统时也回到「全部域汇总」，避免停在上一次的单域范围。
+  clearSystemReview()
+  void ensureSystemView(system.id)
 }
 
 function openTab(key) {
   activeTab.value = key
+  // 负责人按需加载：只有真的打开该页签才请求。
   if (key === 'contacts') loadContactsTab()
+  else if (key === 'report') {
+    // 从整改/空态回到报告时，聚合汇总可能还没取过（例如从整改入口直接进入）。
+    if (isAggregate.value && !reviewSummary.value) void ensureReviewLoaded()
+    else if (!isAggregate.value) void ensureSelectedReport()
+  }
 }
 
 // 里程碑事件 → 打开对应轮次的审核报告。
@@ -1169,9 +1197,7 @@ async function openMilestoneRun(event) {
   if (!targetSystemId) return
   if (!navigateTo('system')) return
   activeTab.value = 'report'
-  if (targetSystemId !== systemId.value || !selectedSystem.value) {
-    await selectSystem(targetSystemId)
-  }
+  await selectSystem(targetSystemId)
   if (systemId.value !== targetSystemId) return
   // 换系统会重置聚合状态，所以模式放在 selectSystem 之后设置。
   reviewMode.value = 'single'
@@ -1193,9 +1219,13 @@ function openFields(item) {
 }
 
 async function refreshAll() {
-  await Promise.all([loadSystems(), refreshTaskLists(), loadAppFeatures()])
-  if (systemId.value && activeNav.value === 'system') await loadContactsTab()
-  await ensureReviewLoaded()
+  const onSystemPage = activeNav.value === 'system'
+  await Promise.all([loadSystems({ withDetail: onSystemPage }), refreshTaskLists(), loadAppFeatures()])
+  if (onSystemPage) {
+    await ensureReviewLoaded()
+    await ensureSelectedReport()
+    if (activeTab.value === 'contacts') await loadContactsTab()
+  }
   await recoverUploadSession()
 }
 
@@ -1731,15 +1761,18 @@ async function reportUploadFailure(attempt, error) {
       const { upload } = await fetchReviewUpload(attempt.id)
       if (upload.review_task_id) {
         const { task } = await fetchReviewTask(upload.review_task_id)
-        await registerReviewTask(task)
         forgetUploadSession(attempt.id)
         uploadOpen.value = false
-        showToast({
-          title: '材料已上传，审核已排队',
-          message: '响应丢失但服务端已入队，正在跟踪审核进度。',
-          tone: 'ok',
-          icon: CircleCheck,
-        })
+        // 跑得快的任务可能在响应丢失期间已经结束：走同一终态提示，而不是谎报“已排队”。
+        const terminal = await adoptUploadedTask(task)
+        if (!terminal) {
+          showToast({
+            title: '材料已上传，审核已排队',
+            message: '响应丢失但服务端已入队，正在跟踪审核进度。',
+            tone: 'ok',
+            icon: CircleCheck,
+          })
+        }
         return
       }
       // 上传响应丢失但服务端已暂存待确认：恢复清单等待用户确认，不按失败处理，也不自动取消。
@@ -1855,6 +1888,7 @@ function releaseUploadConfirmation(confirmation, message, { notice = false } = {
 const discardedUploadNotice = '已取消待确认上传，请重新选择压缩包。'
 
 // 确认/取消成功后发现任务已存在（幂等重试或响应丢失后接管）：注册任务并只提示一次。
+// 任务若已结束，走与轮询相同的终态入口，避免重复通知。
 async function adoptQueuedUpload(confirmation, { task = null, taskId = '', warning = null } = {}) {
   if (!task?.id && taskId) {
     try {
@@ -1863,7 +1897,6 @@ async function adoptQueuedUpload(confirmation, { task = null, taskId = '', warni
       await Promise.all([refreshActiveReviewTasks(), refreshRecentReviewTasks()])
     }
   }
-  if (task?.id) await registerReviewTask(task)
   forgetUploadSession(confirmation.id)
   if (uploadConfirmation.value?.id === confirmation.id) uploadConfirmation.value = null
   uploadError.value = ''
@@ -1871,7 +1904,12 @@ async function adoptQueuedUpload(confirmation, { task = null, taskId = '', warni
   uploadStatus.value = ''
   syncRecoveryRequired()
   uploadOpen.value = false
-  showUploadQueuedToast(warning)
+  if (!task?.id) {
+    showUploadQueuedToast(warning)
+    return
+  }
+  const terminal = await adoptUploadedTask(task)
+  if (!terminal) showUploadQueuedToast(warning)
 }
 
 // 「继续预审」：同一 ZIP 入队新任务并跳过旧格式文件；确认幂等，重试返回同一任务。
@@ -1978,14 +2016,14 @@ async function cancelUpload() {
         const { upload } = await fetchReviewUpload(attempt.id)
         if (upload.review_task_id) {
           const { task } = await fetchReviewTask(upload.review_task_id)
-          await registerReviewTask(task)
           attempt.queued = true
           attempt.awaitingCancellation = false
           attempt.controller.abort()
           attempt.retryController?.abort()
           forgetUploadSession(attempt.id)
           uploadOpen.value = false
-          showUploadQueuedToast()
+          const terminal = await adoptUploadedTask(task)
+          if (!terminal) showUploadQueuedToast()
         } else if (upload.status === 'cancelled' || (upload.status === 'failed' && upload.error_code !== 'UPLOAD_CLIENT_DISCONNECTED')) {
           attempt.cancelled = true
           attempt.awaitingCancellation = false
@@ -2026,11 +2064,23 @@ async function cancelUpload() {
   return attempt.cancelled || attempt.queued
 }
 
+// 上传流程里查到已有审核任务时统一入口：已结束的沿用原终态通知（不登记，避免轮询再提示一次），
+// 进行中的照常进任务列表继续跟踪。返回 true 表示已按终态处理。
+async function adoptUploadedTask(task) {
+  if (!task?.id) return false
+  if (task.status === 'succeeded' || task.status === 'failed') {
+    await handleTaskTerminal(task)
+    return true
+  }
+  await registerReviewTask(task)
+  return false
+}
+
 async function viewTaskReport(task) {
   if (!task?.system_id || !task?.review_run_id) return
   if (!navigateTo('system')) return
   activeTab.value = 'report'
-  if (task.system_id !== systemId.value) await selectSystem(task.system_id)
+  await selectSystem(task.system_id)
   // 从任务列表进来是要看这一轮的结论，所以直接落到单轮快照（换系统会重置成聚合，故放在后面设置）。
   reviewMode.value = 'single'
   await selectRun(task.review_run_id)
@@ -2046,12 +2096,12 @@ async function resubmitTask(task) {
   }
   if (!task?.system_id) return
   if (!navigateTo('system')) return
-  await selectSystem(task.system_id)
   const mode = task.task_type === 'recheck' ? 'recheck' : 'full'
   // 失败任务保留当时的操作意图：切换失败重提时仍默认切换，源域也带回去。
   const options = mode === 'full'
     ? { action: task?.material_domain_action || '', sourceDomain: task?.source_review_domain || '' }
     : {}
+  await ensureSystemView(task.system_id)
   openUpload(mode, domain, '', options)
 }
 
@@ -2209,7 +2259,8 @@ async function resumeSavedUpload(saved) {
     return
   }
   try {
-    await selectSystem(saved.systemId)
+    // 只要把系统选回来供投递使用，不预取详情。
+    selectSystemOnly(saved.systemId)
   } catch (_error) {
     // 系统已不存在时仍按原类型打开弹窗，由提交时的校验给出提示。
   }
@@ -2220,12 +2271,20 @@ async function resumeSavedUpload(saved) {
   })
 }
 
+const handledTerminalTaskIds = new Set()
+
 async function handleTaskTerminal(task) {
+  if (!task?.id || (task.status !== 'succeeded' && task.status !== 'failed')) return
+  const taskKey = String(task.id)
+  if (handledTerminalTaskIds.has(taskKey)) return
+  handledTerminalTaskIds.add(taskKey)
   const switchApplied = task?.material_domain_action === 'switch_domain' && Boolean(task?.domain_switch_applied)
   try {
-    await applySystemsRefresh(task.system_id)
+    const onDetailPage = activeNav.value === 'system'
+    await applySystemsRefresh(task.system_id, { withDetail: onDetailPage })
     // 新轮次会改变该域的整体统计，详情页正看着这个系统时同步刷新聚合视图。
-    if (task.system_id && task.system_id === systemId.value) {
+    // 不在详情页时只对齐列表，不为全局页面预取历史/报告/汇总/检查项。
+    if (onDetailPage && task.system_id && task.system_id === systemId.value) {
       // 聚合视图下 systemId/runId/域可能都不变，用 epoch 强制提取、监控和交维进度重新取数。
       dataEpoch.value += 1
       if (switchApplied) {
@@ -2242,6 +2301,7 @@ async function handleTaskTerminal(task) {
       } else {
         await ensureReviewLoaded()
       }
+      await ensureSelectedReport()
     }
   } catch (error) {
     console.warn('refresh after task failed', error)
@@ -2390,14 +2450,14 @@ async function downloadReport(format) {
 // 域集合变化（换系统、新增材料域、域被移除）后把范围收拢到仍可选的值：
 // 单域系统锁定到那一个域；从单域变成多域或系统新增了域，都回到「全部域」看汇总，否则刚登记的域在统计里看不到。
 watch(reviewScopeOptions, (options, previous) => {
-  if (!options.length || !systemId.value) return
+  if (activeNav.value !== 'system' || !options.length || !systemId.value) return
   const values = options.map((option) => option.value)
   const before = previous?.length || 0
   if (!values.includes(reviewScope.value)) {
     changeReviewScope(values.includes('all') ? 'all' : values[0])
     return
   }
-  // before 为 0 是首屏首次算出可选域，汇总由 systemId 的监听负责，这里不重复请求。
+  // 首次进入详情由入口读取汇总，域集合后续变化才由这里刷新。
   if (before > 0 && options.length > before && reviewScope.value === 'all') changeReviewScope('all')
 })
 
@@ -2415,17 +2475,15 @@ watch([systemId, runId, reviewScope], () => {
   forcePassTarget.value = null
 })
 
+// 选中系统变化只重置本地视图状态。详情数据由打开详情的入口（导航、抽屉、任务/时间线跳转）
+// 显式加载，避免在概览或设置页被默认系统顺带预取。
 watch(systemId, (value) => {
   if (!value) return
   evidenceItem.value = null
   forcePassConfirming.value = false
   reviewMode.value = 'aggregate'
   clearSystemReview()
-  ensureReviewLoaded()
-  if (activeNav.value === 'system') {
-    activeTab.value = 'report'
-    loadContactsTab()
-  }
+  if (activeNav.value === 'system') activeTab.value = 'report'
 })
 
 const hasBlockingOverlay = computed(() => Boolean(
@@ -2452,11 +2510,12 @@ function handleGlobalShortcut(event) {
 }
 
 // 系统列表与审核任务互不依赖，首屏并行发起，避免串行等待。
+// 首屏只取登记簿与任务列表：不自动选中默认系统，因此概览/设置不会带出历史、报告、汇总或检查项。
 onMounted(async () => {
   if (activeNav.value === 'settings') writeNavigation(navigationUrl, 'settings', true)
   window.addEventListener('popstate', handleLocationChange)
   window.addEventListener('keydown', handleGlobalShortcut)
-  await Promise.all([loadSystems({ selectLatest: false }), startReviewTasks(), loadAppFeatures()])
+  await Promise.all([loadSystems(), startReviewTasks(), loadAppFeatures()])
   // 首屏数据就绪后再处理上次没走完的上传：注册任务会刷新活动任务列表，
   // 与首刷并行会互相覆盖。
   if (!workbenchUnmounted) await recoverUploadSession()
