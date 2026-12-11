@@ -634,14 +634,14 @@ await apiJson(`/systems/${systemId}/contacts`, {
 await apiJson<Contact>("/address-book/contacts", {
   method: "POST",
   body: JSON.stringify({
-    name: "张三", email: "ops@example.com", role: "运维负责人",
+    name: "张三", email: "ops@example.com",
     phone: "", enabled: true,
   }),
 });
 await apiJson<Contact>(`/address-book/contacts/${contactId}`, {
   method: "PUT",
   body: JSON.stringify({
-    name: "张三", email: "ops@example.com", role: "运维负责人",
+    name: "张三", email: "ops@example.com",
     phone: "", enabled: true,
   }),
 });

@@ -251,7 +251,6 @@ export function createAddressBookContact(payload) {
   const data = {
     name: payload.name || '',
     email: payload.email || '',
-    role: payload.role || '',
     phone: payload.phone || '',
     enabled: payload.enabled !== false,
   }
@@ -262,7 +261,6 @@ export function updateAddressBookContact(contactId, payload) {
   const data = {
     name: payload.name || '',
     email: payload.email || '',
-    role: payload.role || '',
     phone: payload.phone || '',
     enabled: payload.enabled !== false,
   }

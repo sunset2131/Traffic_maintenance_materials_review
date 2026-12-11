@@ -14,7 +14,7 @@
           <input
             v-model="query"
             type="search"
-            placeholder="按姓名、邮箱、角色或电话搜索..."
+            placeholder="按姓名、邮箱或联系电话搜索"
             class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/70 pl-9 pr-3 text-xs outline-none transition-colors placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
             @keydown.enter.prevent="loadContacts"
           >
@@ -52,8 +52,7 @@
               </th>
               <th class="px-3 py-2.5">姓名</th>
               <th class="px-3 py-2.5">邮箱</th>
-              <th class="px-3 py-2.5">角色</th>
-              <th class="px-3 py-2.5">电话</th>
+              <th class="px-3 py-2.5">联系电话</th>
               <th class="w-24 px-3 py-2.5 text-right">状态</th>
             </tr>
           </thead>
@@ -79,10 +78,6 @@
               </td>
               <td class="px-3 py-2.5 font-mono text-slate-600">
                 {{ item.email }}
-              </td>
-              <td class="px-3 py-2.5 text-slate-600">
-                <span v-if="item.role" class="rounded bg-slate-100 px-1.5 py-0.5 text-[0.68rem] text-slate-600 border border-slate-200/60">{{ item.role }}</span>
-                <span v-else class="text-slate-400">—</span>
               </td>
               <td class="px-3 py-2.5 text-slate-500">
                 {{ item.phone || '—' }}
@@ -221,7 +216,6 @@ function confirmSelection() {
     .map((item) => ({
       name: item.name || '',
       email: item.email || '',
-      role: item.role || '',
       phone: item.phone || '',
       enabled: item.enabled !== false,
     }))

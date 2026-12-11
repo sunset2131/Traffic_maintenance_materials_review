@@ -110,7 +110,6 @@ def contact_to_dict(contact: SystemContact) -> dict:
         "id": contact.id,
         "name": contact.name or "",
         "email": contact.email,
-        "role": contact.role or "",
         "phone": contact.phone or "",
         "enabled": contact.enabled,
     }
@@ -142,7 +141,6 @@ def _normalize_contacts(contacts: list[dict]) -> list[dict]:
         normalized.append({
             "name": _normalize_optional_text(raw_contact.get("name")),
             "email": email,
-            "role": _normalize_optional_text(raw_contact.get("role")),
             "phone": _normalize_optional_text(raw_contact.get("phone")),
             "enabled": _normalize_enabled(raw_contact.get("enabled")),
         })

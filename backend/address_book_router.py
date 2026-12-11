@@ -18,12 +18,11 @@ CONTACT_BODY = {
                     "properties": {
                         "name": {"type": "string", "maxLength": 255, "default": ""},
                         "email": {"type": "string", "maxLength": 255},
-                        "role": {"type": "string", "maxLength": 255, "default": ""},
                         "phone": {"type": "string", "maxLength": 64, "default": ""},
                         "enabled": {"type": "boolean", "default": True},
                     },
                 },
-                "example": {"name": "张三", "email": "ops@example.com", "role": "运维负责人", "phone": "", "enabled": True},
+                "example": {"name": "张三", "email": "ops@example.com", "phone": "", "enabled": True},
             },
         },
     },

@@ -121,7 +121,7 @@
 - 用途：新系统完整审核。
 - 请求：`multipart/form-data`；必填 `file`（ZIP）、`contacts_json`（负责人 JSON 数组）；可选 `domain=B|M|S|S-OS`、`system_name`，名称与同名限制同新上传接口。
 - 示例（以服务地址 `http://localhost:8000` 为例）：`curl -F 'file=@materials.zip' -F 'contacts_json=[{"name":"运维负责人","email":"ops@example.com","enabled":true}]' http://localhost:8000/api/review/full`。
-- 至少一名负责人；每名负责人必须有合法、不重复的 `email`；可选 `name`、`role`、`phone`、`enabled`（默认 true）。
+- 至少一名负责人，每名负责人必须有合法且不重复的 `email`。可选 `name`、`phone` 和通知开关 `enabled`（默认 true）。
 - 成功：`202`，返回 `{"task": Task}`（完整 Task 字段见后文），响应头 `Location: /api/review-tasks/{id}`、`Cache-Control: no-store`。
 - 常见错误：`400` 文件类型、空文件或负责人 JSON 无效；`413` 超过上传限制；`429` 上传接收繁忙或任务队列满；`503` 任务管理器不可用。
 
@@ -484,20 +484,20 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 | `PUT /api/address-book/contacts/{contact_id}` | 整条替换，JSON 请求体 | `200 SavedContact` |
 | `DELETE /api/address-book/contacts/{contact_id}` | 删除列表条目 | `204`，无响应体 |
 
-列表查询参数：`q` 可选，最多 100 字符，忽略两侧空白；匹配姓名、邮箱、角色或电话中任一字段，忽略英文大小写，`%` 和 `_` 按普通字符匹配。`enabled=true|false` 可选，不传时返回全部；`offset` 默认 0 且非负；`limit` 默认 50，范围 1–200。按 ID 倒序，`total` 是筛选后分页前的总数。用于表单选择时建议传 `enabled=true`。
+列表查询的 `q` 可选，最多 100 字符，匹配姓名、邮箱或联系电话，忽略输入两侧空白与英文大小写，`%` 和 `_` 按普通字符匹配。`enabled=true|false` 可选，省略时返回全部。`offset` 默认 0 且非负，`limit` 默认 50，范围 1–200。结果按 ID 倒序，`total` 是筛选后分页前的总数。表单选择时传 `enabled=true`。
 
 POST 和 PUT 请求示例：
 
 ```json
-{"name":"张三","email":"ops@example.com","role":"运维负责人","phone":"13800000000","enabled":true}
+{"name":"张三","email":"ops@example.com","phone":"13800000000","enabled":true}
 ```
 
-`email` 必填，合法邮箱，最多 255 字符；保存时去两侧空白并转小写，全列表唯一。`name`、`role` 为可选字符串，各最多 255 字符；`phone` 可选，最多 64 字符；三个字段省略时为 `""`。`enabled` 可选，必须为 JSON 布尔值，默认 true。字符串均去两侧空白，禁止 null、其他类型和额外字段。PUT 是完整替换，省略字段重置为默认值。
+`email` 必填，最多 255 字符，保存时去两侧空白并转小写，全列表唯一。`name` 和 `phone` 可选，分别最多 255 和 64 字符，省略时为空字符串。`enabled` 是通知开关，接受 JSON 布尔值，默认 true。PUT 完整替换可编辑字段，省略字段使用默认值。旧版客户端传入的 `role` 会被忽略，通讯录仍校验其他额外字段和已声明字段的类型。
 
 SavedContact 完整返回示例（时间为 UTC ISO 8601）：
 
 ```json
-{"id":1,"name":"张三","email":"ops@example.com","role":"运维负责人","phone":"13800000000","enabled":true,"created_at":"2026-10-12T02:00:00Z","updated_at":"2026-10-12T02:00:00Z"}
+{"id":1,"name":"张三","email":"ops@example.com","phone":"13800000000","enabled":true,"created_at":"2026-10-12T02:00:00Z","updated_at":"2026-10-12T02:00:00Z"}
 ```
 
 错误格式：`{"detail":{"code":"CONTACT_EMAIL_EXISTS","message":"该邮箱已存在于负责人列表。"}}`。
@@ -512,7 +512,7 @@ SavedContact 完整返回示例（时间为 UTC ISO 8601）：
 ### 提交材料和系统内维护负责人
 
 1. 新系统材料页以及系统负责人编辑页先调用 `GET /api/address-book/contacts?enabled=true`，需要时添加 `q` 搜索。
-2. 选中后只复制 `name`、`email`、`role`、`phone`、`enabled` 到表单，不传列表的 `id` 或时间。按去空白小写后的邮箱去重；同邮箱已在表单时保留用户编辑的字段。
+2. 选中后只复制 `name`、`email`、`phone` 和 `enabled` 到表单。以去空白、转小写后的邮箱去重，同邮箱已在表单时保留用户编辑的字段。
 3. 手工录入并选择保存到负责人列表时，显式调用上述 POST；提交系统表单不会自动保存到可复用列表。
 4. 提交新系统材料继续调用 `POST /api/review/full`，使用 multipart `file` 和 `contacts_json`（序列化后的负责人数组字符串）。文件及至少一名负责人必填；无需负责人列表 ID。
 5. 点击系统内负责人时通过下述 GET 加载该系统的实际负责人；选择列表条目后，通过下述 PUT 提交完整负责人数组，避免遗漏其他负责人。列表中的修改不会自动同步到系统。
@@ -520,8 +520,8 @@ SavedContact 完整返回示例（时间为 UTC ISO 8601）：
 ### 系统实际负责人
 
 - `GET /api/systems/{system_id}/contacts`：`200 {"items":[Contact]}`，`404` 系统不存在。
-- `PUT /api/systems/{system_id}/contacts`：JSON `{"contacts":[{"name":"运维负责人","email":"ops@example.com","role":"运维","phone":"","enabled":true}]}`；整批替换，至少一名负责人，邮箱必填且不重复。`200 {"items":[Contact]}`，`400` 校验失败、`404` 系统不存在、`500` 保存失败。
-- Contact 完整示例：`{"id":1,"name":"运维负责人","email":"ops@example.com","role":"运维","phone":"","enabled":true}`。这些信息是用户录入的通知负责人，不是材料中抽取的账号实体。
+- `PUT /api/systems/{system_id}/contacts` 接收 `{"contacts":[{"name":"张三","email":"ops@example.com","phone":"","enabled":true}]}`，整批替换，至少一名负责人，邮箱必填且不重复。成功返回 `200 {"items":[Contact]}`。`400` 表示校验失败，`404` 表示系统不存在，`500` 表示保存失败。
+- Contact 示例为 `{"id":1,"name":"张三","email":"ops@example.com","phone":"","enabled":true}`。这些信息由用户录入，用于审核通知。
 
 ## 已移除的接口
 

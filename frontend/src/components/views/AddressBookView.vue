@@ -10,7 +10,7 @@
               共 {{ total }} 人
             </span>
           </div>
-          <p class="mt-0.5 text-xs text-slate-500">支持按姓名、邮箱、角色或电话检索与维护</p>
+          <p class="mt-0.5 text-xs text-slate-500">支持按姓名、邮箱或联系电话搜索</p>
         </div>
       </template>
 
@@ -44,7 +44,7 @@
           <input
             v-model="searchQuery"
             type="search"
-            placeholder="搜索姓名、邮箱、角色或电话..."
+            placeholder="搜索姓名、邮箱或联系电话"
             class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pl-9 pr-3 text-xs outline-none transition-colors placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
           >
         </div>
@@ -98,12 +98,7 @@
                   </button>
                 </div>
                 <p class="mt-0.5 break-all font-mono text-xs text-slate-600">{{ item.email }}</p>
-                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <span v-if="item.role" class="rounded border border-slate-200/60 bg-slate-100 px-2 py-0.5 text-xs text-slate-700">
-                    {{ item.role }}
-                  </span>
-                  <span class="text-xs text-slate-500">{{ item.phone || '—' }}</span>
-                </div>
+                <p v-if="item.phone" class="mt-1.5 text-xs text-slate-500">{{ item.phone }}</p>
                 <p class="mt-1 text-xs text-slate-400">更新于 {{ formatDate(item.updated_at || item.created_at) }}</p>
               </div>
             </div>
@@ -119,13 +114,12 @@
         </div>
 
         <div class="hidden overflow-x-auto sm:block">
-          <table class="w-full min-w-[860px] border-collapse text-left text-sm">
+          <table class="w-full min-w-[740px] border-collapse text-left text-sm">
           <thead>
             <tr class="border-b border-slate-200/70 bg-slate-50/50 text-xs font-semibold text-slate-500">
               <th class="px-5 py-3 font-semibold">姓名</th>
               <th class="px-4 py-3 font-semibold">邮箱</th>
-              <th class="px-4 py-3 font-semibold">角色</th>
-              <th class="px-4 py-3 font-semibold">电话</th>
+              <th class="px-4 py-3 font-semibold">联系电话</th>
               <th class="w-28 px-4 py-3 text-center font-semibold">通知状态</th>
               <th class="px-4 py-3 font-semibold">更新时间</th>
               <th class="w-32 px-5 py-3 text-right font-semibold">操作</th>
@@ -143,12 +137,6 @@
               </td>
               <td class="px-4 py-3.5">
                 <span class="font-mono text-xs text-slate-700 bg-slate-50 px-2 py-1 rounded border border-slate-200/60">{{ item.email }}</span>
-              </td>
-              <td class="px-4 py-3.5">
-                <span v-if="item.role" class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700 border border-slate-200/60">
-                  {{ item.role }}
-                </span>
-                <span v-else class="text-xs text-slate-400">—</span>
               </td>
               <td class="px-4 py-3.5 text-xs text-slate-600">
                 {{ item.phone || '—' }}
@@ -203,10 +191,23 @@
     >
       <form class="flex flex-col gap-4" @submit.prevent="submitForm">
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">
-            邮箱地址 <span class="text-rose-500">*</span>
+          <label for="address-book-name" class="block text-xs font-semibold text-slate-700 mb-1">姓名</label>
+          <input
+            id="address-book-name"
+            v-model="form.name"
+            type="text"
+            placeholder="负责人姓名"
+            class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10"
+            :disabled="submitting"
+          >
+        </div>
+
+        <div>
+          <label for="address-book-email" class="block text-xs font-semibold text-slate-700 mb-1">
+            邮箱 <span class="text-rose-500">*</span>
           </label>
           <input
+            id="address-book-email"
             v-model="form.email"
             type="email"
             placeholder="例如 ops@example.com"
@@ -219,30 +220,9 @@
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">姓名</label>
+          <label for="address-book-phone" class="block text-xs font-semibold text-slate-700 mb-1">联系电话</label>
           <input
-            v-model="form.name"
-            type="text"
-            placeholder="负责人姓名"
-            class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10"
-            :disabled="submitting"
-          >
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">角色/职责</label>
-          <input
-            v-model="form.role"
-            type="text"
-            placeholder="如：运维保障 / 系统架构 / 研发负责人"
-            class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10"
-            :disabled="submitting"
-          >
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">联系电话</label>
-          <input
+            id="address-book-phone"
             v-model="form.phone"
             type="tel"
             placeholder="手机号码或座机"
@@ -333,7 +313,6 @@ const deleting = ref(false)
 const form = reactive({
   name: '',
   email: '',
-  role: '',
   phone: '',
   enabled: true,
 })
@@ -388,7 +367,6 @@ function openCreateModal() {
   editingId.value = null
   form.name = ''
   form.email = ''
-  form.role = ''
   form.phone = ''
   form.enabled = true
   formError.value = ''
@@ -399,7 +377,6 @@ function openEditModal(item) {
   editingId.value = item.id
   form.name = item.name || ''
   form.email = item.email || ''
-  form.role = item.role || ''
   form.phone = item.phone || ''
   form.enabled = item.enabled !== false
   formError.value = ''
@@ -418,7 +395,6 @@ async function submitForm() {
     const payload = {
       name: form.name.trim(),
       email,
-      role: form.role.trim(),
       phone: form.phone.trim(),
       enabled: Boolean(form.enabled),
     }
@@ -453,7 +429,6 @@ async function toggleEnabled(item) {
     await updateAddressBookContact(item.id, {
       name: item.name,
       email: item.email,
-      role: item.role,
       phone: item.phone,
       enabled: !item.enabled,
     })

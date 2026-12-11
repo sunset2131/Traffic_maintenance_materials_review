@@ -18,8 +18,9 @@ class AddressBookError(ValueError):
 def normalize_contact(payload):
     if not isinstance(payload, dict):
         raise AddressBookError(400, "CONTACT_INVALID", "联系人必须为 JSON 对象。")
-    limits = {"name": 255, "email": 255, "role": 255, "phone": 64}
-    if set(payload) - (set(limits) | {"enabled"}):
+    limits = {"name": 255, "email": 255, "phone": 64}
+    # Allow older clients to send the retired field without saving it.
+    if set(payload) - (set(limits) | {"enabled", "role"}):
         raise AddressBookError(400, "CONTACT_INVALID", "联系人包含不支持的字段。")
     values = {}
     for name, limit in limits.items():
@@ -40,7 +41,7 @@ def normalize_contact(payload):
 def contact_resource(row):
     return {
         "id": row.id, "name": row.name or "", "email": row.email,
-        "role": row.role or "", "phone": row.phone or "", "enabled": row.enabled,
+        "phone": row.phone or "", "enabled": row.enabled,
         "created_at": _iso(row.created_at), "updated_at": _iso(row.updated_at),
     }
 
@@ -67,7 +68,7 @@ def list_contacts(db, *, q=None, enabled=None, offset=0, limit=50):
     if q and q.strip():
         query = query.where(or_(*[
             column.icontains(q.strip(), autoescape=True)
-            for column in (AddressBookContact.name, AddressBookContact.email, AddressBookContact.role, AddressBookContact.phone)
+            for column in (AddressBookContact.name, AddressBookContact.email, AddressBookContact.phone)
         ]))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.scalars(query.order_by(AddressBookContact.id.desc()).offset(offset).limit(limit)).all()

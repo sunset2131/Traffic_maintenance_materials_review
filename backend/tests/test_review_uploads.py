@@ -74,7 +74,7 @@ class ReviewUploadTest(unittest.TestCase):
                 "task_type": "new_full",
                 "file_name": "材料.zip",
                 "file_size": len(content),
-                "contacts": [{"name": "负责人", "email": "owner@example.com"}],
+                "contacts": [{"name": "负责人", "email": "owner@example.com", "phone": "12345", "role": "旧客户端"}],
             },
         )
         self.assertEqual(created.status_code, 201)
@@ -91,7 +91,9 @@ class ReviewUploadTest(unittest.TestCase):
         task_id = completed.json()["task"]["id"]
         with self.Session() as db:
             task = db.get(ReviewTask, task_id)
-            self.assertEqual(json.loads(task.request_payload_json)["contacts"][0]["email"], "owner@example.com")
+            self.assertEqual(json.loads(task.request_payload_json)["contacts"], [
+                {"name": "负责人", "email": "owner@example.com", "phone": "12345", "enabled": True},
+            ])
             upload = db.get(ReviewUpload, upload_id)
             self.assertEqual(upload.review_task_id, task_id)
             self.assertEqual(upload.received_bytes, len(content))

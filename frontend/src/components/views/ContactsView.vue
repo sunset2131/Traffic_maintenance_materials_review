@@ -49,16 +49,10 @@
               :disabled="loading"
             >
           </label>
-          <div class="grid grid-cols-1 gap-3">
-            <label class="block">
-              <span class="mb-1 block text-xs font-medium text-slate-500">角色</span>
-              <input v-model="row.role" placeholder="如：运维/架构" class="field h-9 w-full px-3 text-sm" :disabled="loading">
-            </label>
-            <label class="block">
-              <span class="mb-1 block text-xs font-medium text-slate-500">电话</span>
-              <input v-model="row.phone" type="tel" placeholder="联系电话" class="field h-9 w-full px-3 text-sm" :disabled="loading">
-            </label>
-          </div>
+          <label class="block">
+            <span class="mb-1 block text-xs font-medium text-slate-500">联系电话</span>
+            <input v-model="row.phone" type="tel" placeholder="联系电话" class="field h-9 w-full px-3 text-sm" :disabled="loading">
+          </label>
           <div class="flex flex-wrap justify-end gap-2">
             <button
               type="button"
@@ -75,13 +69,12 @@
       </div>
 
       <div class="hidden overflow-x-auto sm:block">
-        <table class="w-full min-w-[760px] border-collapse text-left text-sm">
+        <table class="w-full min-w-[640px] border-collapse text-left text-sm">
         <thead>
           <tr class="border-b border-slate-200/70 bg-slate-50/50 text-xs font-semibold text-slate-500">
             <th class="px-5 py-2.5 font-semibold">姓名</th>
             <th class="px-4 py-2.5 font-semibold">邮箱</th>
-            <th class="px-4 py-2.5 font-semibold">角色</th>
-            <th class="px-4 py-2.5 font-semibold">电话</th>
+            <th class="px-4 py-2.5 font-semibold">联系电话</th>
             <th class="w-20 px-4 py-2.5 font-semibold text-center">启用</th>
             <th class="w-36 px-4 py-2.5 text-right font-semibold">操作</th>
           </tr>
@@ -101,10 +94,7 @@
               >
             </td>
             <td class="px-4 py-2.5">
-              <input v-model="row.role" placeholder="如：运维/架构" class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/90 px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" :disabled="loading">
-            </td>
-            <td class="px-4 py-2.5">
-              <input v-model="row.phone" placeholder="联系电话" class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/90 px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" :disabled="loading">
+              <input v-model="row.phone" type="tel" placeholder="联系电话" class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/90 px-3 text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" :disabled="loading">
             </td>
             <td class="px-4 py-2.5 text-center">
               <input v-model="row.enabled" type="checkbox" class="h-4 w-4 rounded accent-blue-600" :disabled="loading">
@@ -175,19 +165,19 @@ watch(
 )
 
 function blank() {
-  return { localId: seq++, name: '', email: '', role: '', phone: '', enabled: true, error: false }
+  return { localId: seq++, name: '', email: '', phone: '', enabled: true, error: false }
 }
 
 function normalize(item) {
   return {
     localId: seq++,
-    name: item.name || '', email: item.email || '', role: item.role || '', phone: item.phone || '',
+    name: item.name || '', email: item.email || '', phone: item.phone || '',
     enabled: item.enabled !== false, error: false,
   }
 }
 
 function hasContent(row) {
-  return Boolean(String(row.name || '').trim() || String(row.email || '').trim() || String(row.role || '').trim() || String(row.phone || '').trim())
+  return Boolean(String(row.name || '').trim() || String(row.email || '').trim() || String(row.phone || '').trim())
 }
 
 function isEmail(value) {
@@ -208,11 +198,10 @@ function validate() {
     .map((row) => ({
       name: String(row.name || '').trim(),
       email: String(row.email || '').trim().toLowerCase(),
-      role: String(row.role || '').trim(),
       phone: String(row.phone || '').trim(),
       enabled: row.enabled !== false,
     }))
-    .filter((row) => row.name || row.email || row.role || row.phone)
+    .filter((row) => row.name || row.email || row.phone)
 
   if (cleaned.length && !cleaned.some((row) => row.enabled)) {
     return { ok: false, message: '请至少启用一位负责人。' }
@@ -262,7 +251,6 @@ function handlePickerSelect(chosen) {
         localId: seq++,
         name: item.name || '',
         email: item.email || '',
-        role: item.role || '',
         phone: item.phone || '',
         enabled: item.enabled !== false,
         error: false,
@@ -292,7 +280,6 @@ async function saveRowToAddressBook(row) {
     await createAddressBookContact({
       name: String(row.name || '').trim(),
       email,
-      role: String(row.role || '').trim(),
       phone: String(row.phone || '').trim(),
       enabled: row.enabled !== false,
     })

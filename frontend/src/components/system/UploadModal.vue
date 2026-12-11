@@ -691,7 +691,7 @@ onBeforeUnmount(() => {
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 
 function blankContact() {
-  return { name: '', email: '', role: '', phone: '', enabled: true }
+  return { name: '', email: '', phone: '', enabled: true }
 }
 
 // 再点一次已选中的同名系统即取消选择，回到「新建」分支，避免选中后无法反悔。

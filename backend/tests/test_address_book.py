@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import address_book_router
 import db.init_db as init_db_module
-from db.models import Base, System, SystemContact
+from db.models import AddressBookContact, Base, System, SystemContact
+from services.contact_service import list_system_contacts, replace_system_contacts
 
 
 class AddressBookTest(unittest.TestCase):
@@ -42,13 +43,17 @@ class AddressBookTest(unittest.TestCase):
         saved = response.json()
         self.assertEqual(saved["email"], "ops@example.com")
         self.assertEqual(saved["name"], "张三")
+        self.assertEqual(saved["phone"], "123")
+        self.assertNotIn("role", saved)
+        with self.Session() as db:
+            self.assertEqual(db.get(AddressBookContact, saved["id"]).role, "")
         self.assertTrue(saved["enabled"])
         self.assertTrue(saved["created_at"].endswith("Z"))
         detail = f"{self.url}/{saved['id']}"
         self.assertEqual(self.client.get(detail).json(), saved)
         updated = self.client.put(detail, json={"email": "new@example.com", "enabled": False})
         self.assertEqual(updated.status_code, 200)
-        self.assertEqual(updated.json()["role"], "")
+        self.assertNotIn("role", updated.json())
         self.assertEqual(updated.json()["name"], "")
         self.assertFalse(updated.json()["enabled"])
         response = self.client.delete(detail)
@@ -77,11 +82,18 @@ class AddressBookTest(unittest.TestCase):
 
     def test_filters_pagination_and_literal_search(self):
         self.client.post(self.url, json={"email": "a@example.com", "name": "100%_负责人", "phone": "12345"})
-        newest = self.client.post(self.url, json={"email": "b@example.com", "role": "DEV", "enabled": False}).json()
-        self.assertEqual(self.client.get(self.url).json()["items"][0]["id"], newest["id"])
-        for query in ("%_", "12345", "100"):
+        with self.Session.begin() as db:
+            old_contact = AddressBookContact(email="b@example.com", role="归档角色", enabled=False)
+            db.add(old_contact)
+            db.flush()
+            newest_id = old_contact.id
+        newest = self.client.get(self.url).json()["items"][0]
+        self.assertEqual(newest["id"], newest_id)
+        self.assertNotIn("role", newest)
+        for query in ("%_", "12345", "100", "a@example.com"):
             self.assertEqual(self.client.get(self.url, params={"q": query}).json()["total"], 1)
-        self.assertEqual(self.client.get(self.url, params={"q": "dev", "enabled": False}).json()["total"], 1)
+        self.assertEqual(self.client.get(self.url, params={"q": "归档角色", "enabled": False}).json()["total"], 0)
+        self.assertEqual(self.client.get(self.url, params={"enabled": False}).json()["total"], 1)
         page = self.client.get(self.url, params={"offset": 1, "limit": 1}).json()
         self.assertEqual((page["total"], page["offset"], page["limit"], len(page["items"])), (2, 1, 1, 1))
         for params in ({"offset": -1}, {"limit": 0}, {"limit": 201}, {"q": "x" * 101}, {"enabled": "invalid"}):
@@ -109,6 +121,22 @@ class AddressBookTest(unittest.TestCase):
             init_db_module.init_db()
         self.assertIn("address_book_contacts", inspect(self.engine).get_table_names())
 
+    def test_system_contacts_ignore_legacy_roles_on_read_and_write(self):
+        with self.Session() as db:
+            system = System(system_key="legacy-owner", system_name="test", normalized_name="test", domain="BM")
+            db.add(system)
+            db.flush()
+            db.add(SystemContact(system_id=system.id, name="负责人", email="owner@example.com", phone="123", role="旧角色"))
+            db.commit()
+
+            original = list_system_contacts(db, system.id)[0]
+            self.assertEqual((original["name"], original["email"], original["phone"]), ("负责人", "owner@example.com", "123"))
+            self.assertNotIn("role", original)
+            [updated] = replace_system_contacts(db, system.id, [{**original, "role": "旧客户端", "phone": "456"}])
+            self.assertEqual(updated["phone"], "456")
+            self.assertNotIn("role", updated)
+            self.assertIsNone(db.get(SystemContact, updated["id"]).role)
+
     def test_openapi_exposes_owner_label_and_json_request_contract(self):
         paths = self.client.get("/openapi.json").json()["paths"]
         self.assertEqual(paths[self.url]["get"]["tags"], ["负责人"])
@@ -116,6 +144,7 @@ class AddressBookTest(unittest.TestCase):
             schema = paths[path][method]["requestBody"]["content"]["application/json"]["schema"]
             self.assertEqual(schema["required"], ["email"])
             self.assertFalse(schema["additionalProperties"])
+            self.assertNotIn("role", schema["properties"])
             self.assertEqual(schema["properties"]["phone"]["maxLength"], 64)
 
 
