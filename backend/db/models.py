@@ -174,11 +174,15 @@ class ReviewTask(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+UPLOAD_TRANSFER_STATUSES = ("created", "uploading", "validating")
+ACTIVE_UPLOAD_STATUSES = (*UPLOAD_TRANSFER_STATUSES, "awaiting_confirmation")
+
+
 class ReviewUpload(Base):
     __tablename__ = "review_uploads"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('created', 'uploading', 'validating', 'review_queued', 'failed', 'cancelled')",
+            "status IN ('created', 'uploading', 'validating', 'awaiting_confirmation', 'review_queued', 'failed', 'cancelled')",
             name="ck_review_uploads_status",
         ),
         CheckConstraint(
@@ -210,6 +214,7 @@ class ReviewUpload(Base):
     temp_file_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     source_file_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     contacts_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    preflight_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     review_task_id: Mapped[int | None] = mapped_column(ForeignKey("review_tasks.id"), nullable=True, unique=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

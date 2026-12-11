@@ -17,7 +17,7 @@ from alembic.runtime.migration import MigrationContext
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from db.models import AddressBookContact, Base, ReviewItem, ReviewMilestoneSummary, ReviewRun, ReviewTask, System, WorkbookExtraction
+from db.models import AddressBookContact, Base, ReviewItem, ReviewMilestoneSummary, ReviewRun, ReviewTask, ReviewUpload, System, WorkbookExtraction
 from db.schema import require_current_schema, upgrade_schema
 from db.sqlite_transfer import TransferError, transfer
 from db.transactions import begin_write
@@ -25,6 +25,7 @@ from services.milestone_summary_service import claim_next_summary, ensure_milest
 from services.review_store import list_system_review_items, save_full_review
 from services.review_task_service import claim_next_task
 from services.review_upload_service import begin_upload, cancel_upload, create_upload, queue_review_task, set_validating, update_progress
+import services.review_upload_service as upload_service
 
 
 @unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
@@ -84,6 +85,49 @@ class PostgreSQLTests(unittest.TestCase):
             task_id = task.id
         self.assertEqual(task_id, claim_next_task(self.Session))
         self.assertIsNone(claim_next_task(self.Session))
+
+    def test_pending_confirmation_and_cancellation_serialize(self):
+        root = Path(self.directory.name)
+        with patch.object(upload_service, "UPLOAD_DIR", root):
+            with self.Session() as db:
+                upload = create_upload(db, task_type="new_full", system_id=None, base_run_id=None,
+                                       file_name="test.zip", file_size=128, contacts=[])
+                upload_id = upload.id
+                begin_upload(db, upload_id)
+                db.rollback()
+                set_validating(db, upload_id, 128)
+                db.rollback()
+                relative = f"review-tasks/{upload_id}.zip"
+                original = root / relative
+                original.parent.mkdir()
+                original.write_bytes(b"a" * 128)
+                upload_service.stage_upload_confirmation(
+                    db, upload_id, relative, 128, upload_service.UploadPreflight(["旧表.xls"], True),
+                )
+
+            barrier = threading.Barrier(2)
+
+            def change(confirm):
+                with self.Session() as db:
+                    barrier.wait(timeout=5)
+                    try:
+                        if confirm:
+                            queue_review_task(db, upload_id, confirmed=True)
+                            return "review_queued"
+                        cancel_upload(db, upload_id)
+                        return "cancelled"
+                    except upload_service.ReviewUploadError as exc:
+                        self.assertEqual(exc.status_code, 409)
+                        return "conflict"
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = list(pool.map(change, [True, False]))
+            self.assertEqual(outcomes.count("conflict"), 1)
+            with self.Session() as db:
+                upload = db.get(ReviewUpload, upload_id)
+                self.assertIn(upload.status, outcomes)
+                self.assertEqual(original.is_file(), upload.status == "review_queued")
+                self.assertEqual(upload.review_task_id is not None, upload.status == "review_queued")
 
     def test_duplicate_name_concurrent_submission(self):
         barrier = threading.Barrier(2)

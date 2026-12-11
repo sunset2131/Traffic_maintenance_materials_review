@@ -17,6 +17,7 @@ def expired_upload_filter(now=None):
         and_(ReviewUpload.status == "created", ReviewUpload.created_at <= now - timedelta(seconds=created_ttl)),
         and_(ReviewUpload.status == "uploading", func.coalesce(ReviewUpload.last_progress_at, ReviewUpload.started_at, ReviewUpload.created_at) <= now - timedelta(seconds=idle_timeout + 15)),
         and_(ReviewUpload.status == "validating", func.coalesce(ReviewUpload.last_progress_at, ReviewUpload.created_at) <= now - timedelta(seconds=validating_ttl)),
+        and_(ReviewUpload.status == "awaiting_confirmation", func.coalesce(ReviewUpload.last_progress_at, ReviewUpload.created_at) <= now - timedelta(seconds=created_ttl)),
     )
 
 
@@ -34,7 +35,10 @@ def expire_uploads(db):
         paths.append(f"review-tasks/{upload.id}.zip")
         upload.status = "failed"
         upload.error_code = "UPLOAD_SESSION_EXPIRED"
-        upload.error_message = "上传会话长时间未继续或校验超时，请重新上传。"
+        upload.error_message = (
+            "上传确认已过期，请重新上传。" if upload.preflight_json else "上传会话长时间未继续或校验超时，请重新上传。"
+        )
+        upload.preflight_json = None
         upload.temp_file_path = None
         upload.finished_at = datetime.utcnow()
     db.commit()

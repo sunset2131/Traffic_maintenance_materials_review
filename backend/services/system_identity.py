@@ -3,7 +3,7 @@ import json
 
 from sqlalchemy import or_, select
 
-from db.models import ReviewRun, ReviewTask, ReviewUpload, System
+from db.models import ACTIVE_UPLOAD_STATUSES, ReviewRun, ReviewTask, ReviewUpload, System
 from services.domain_catalog import category_fields, stored_review_domain, system_domain_fields
 from services.system_service import normalize_system_name
 from services.upload_expiry import expired_upload_filter
@@ -58,7 +58,7 @@ def ensure_new_name(db, name, *, exclude_upload_id=None, exclude_task_id=None):
     uploads = select(ReviewUpload.id).where(
         ReviewUpload.task_type == "new_full",
         ReviewUpload.requested_normalized_name == normalized,
-        ReviewUpload.status.in_(("created", "uploading", "validating")),
+        ReviewUpload.status.in_(ACTIVE_UPLOAD_STATUSES),
         ~expired_upload_filter(),
     )
     tasks = select(ReviewTask.id).where(

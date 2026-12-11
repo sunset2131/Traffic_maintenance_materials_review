@@ -11,6 +11,7 @@ import zipfile
 from datetime import datetime
 from io import BytesIO
 from contextvars import ContextVar
+from pathlib import PurePosixPath
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.cell import WriteOnlyCell
@@ -99,6 +100,10 @@ def sanitize_os_account_workbooks(extract_dir: str) -> None:
                 os.remove(path)
 
 
+def is_legacy_office_file(filename: str) -> bool:
+    return PurePosixPath(filename.replace("\\", "/")).suffix.lower() in {".doc", ".xls"}
+
+
 def _should_ignore(filename: str) -> bool:
     """
     判断文件是否应被过滤。
@@ -181,7 +186,7 @@ def extract_and_filter(zip_bytes: bytes) -> str:
             filename = _fix_filename(member)
 
             # 过滤临时文件和系统文件
-            if _should_ignore(filename):
+            if _should_ignore(filename.replace("\\", "/")) or (not member.is_dir() and is_legacy_office_file(filename)):
                 logger.info(f"已过滤: {filename}")
                 skipped += 1
                 continue

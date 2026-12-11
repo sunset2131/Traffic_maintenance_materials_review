@@ -14,13 +14,14 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import httpx
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import config
 from db.models import Base, ReviewRun, ReviewTask, ReviewUpload, System
+from pipeline.archive_handler import extract_and_filter, material_workspace
 import review_task_router as router_module
 import services.review_upload_service as upload_service
 import services.request_runtime as request_runtime
@@ -103,6 +104,93 @@ class ReviewUploadTest(unittest.TestCase):
             headers={"Content-Type": "application/zip"},
         )
         self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(self.client.post(f"/api/review-uploads/{upload_id}/confirm").status_code, 409)
+
+    def test_legacy_office_upload_waits_and_confirmation_is_idempotent(self):
+        content = self._zip_bytes({
+            "手册/维护.doc": b"old",
+            "设备/维护.XLS": b"old",
+            "设备/~$维护.xls": b"lock",
+            "示例.doc/说明.txt": b"explanation",
+        })
+        upload_id = self._create_session(len(content))
+        url = f"/api/review-uploads/{upload_id}"
+        response = self.client.put(f"{url}/content", content=content)
+        self.assertEqual(response.status_code, 200, response.text)
+        upload = response.json()["upload"]
+        self.assertEqual(upload["status"], "awaiting_confirmation")
+        self.assertEqual(set(upload["legacy_office_files"]), {"手册/维护.doc", "设备/维护.XLS"})
+        self.assertTrue(upload["can_continue"])
+        self.assertIsNone(upload["review_task_id"])
+        with self.Session() as db:
+            self.assertEqual(db.scalar(select(func.count(ReviewTask.id))), 0)
+        self.assertEqual(upload_service.recover_interrupted_uploads(self.Session), 0)
+        self.assertEqual(self.client.get(url).json()["upload"]["legacy_office_files"], upload["legacy_office_files"])
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            confirmations = list(pool.map(self.client.post, [f"{url}/confirm"] * 2))
+        self.assertEqual([reply.status_code for reply in confirmations], [202, 202])
+        self.assertEqual(confirmations[0].json()["task"]["id"], confirmations[1].json()["task"]["id"])
+        self.assertEqual(self.client.delete(url).status_code, 409)
+        with self.Session() as db:
+            self.assertEqual(db.scalar(select(func.count(ReviewTask.id))), 1)
+            task = db.scalar(select(ReviewTask))
+            self.assertEqual((self.upload_dir / task.source_file_path).read_bytes(), content)
+
+        token = material_workspace.set(str(self.upload_dir))
+        try:
+            extracted = Path(extract_and_filter(content))
+        finally:
+            material_workspace.reset(token)
+        self.assertTrue((extracted / "示例.doc" / "说明.txt").is_file())
+        self.assertFalse(any(path.suffix.lower() in {".doc", ".xls"} for path in extracted.rglob("*") if path.is_file()))
+
+    def test_legacy_only_cannot_continue_and_cancellation_removes_the_zip(self):
+        content = self._zip_bytes({"a.DOC": b"old", "a.txt": b"", "说明.png": b"not reviewed"})
+        upload_id = self._create_session(len(content))
+        url = f"/api/review-uploads/{upload_id}"
+        response = self.client.put(f"{url}/content", content=content)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()["upload"]["can_continue"])
+        self.assertEqual(self.client.post(f"{url}/confirm").json()["detail"]["code"], "REVIEW_UPLOAD_NO_REVIEWABLE_FILES")
+        self.assertEqual(self.client.delete(url).json()["upload"]["status"], "cancelled")
+        self.assertEqual(self.client.post(f"{url}/confirm").status_code, 409)
+        self.assertFalse((self.upload_dir / "review-tasks" / f"{upload_id}.zip").exists())
+        with self.Session() as db:
+            self.assertEqual(db.scalar(select(func.count(ReviewTask.id))), 0)
+
+    def test_queue_full_keeps_pending_zip_and_expiry_prevents_confirmation(self):
+        content = self._zip_bytes({"a.xls": b"old", "说明.txt": b"readable"})
+        upload_id = self._create_session(len(content))
+        url = f"/api/review-uploads/{upload_id}"
+        response = self.client.put(f"{url}/content", content=content)
+        self.assertEqual(response.status_code, 200, response.text)
+        with config.settings_scope({"REVIEW_MAX_QUEUED_TASKS": 0}):
+            unavailable = self.client.post(f"{url}/confirm")
+        self.assertEqual(unavailable.status_code, 429)
+        self.assertEqual(self.client.get(url).json()["upload"]["status"], "awaiting_confirmation")
+        final_path = self.upload_dir / "review-tasks" / f"{upload_id}.zip"
+        self.assertTrue(final_path.is_file())
+        with self.Session() as db:
+            db.get(ReviewUpload, upload_id).last_progress_at = datetime.utcnow() - timedelta(days=1)
+            db.commit()
+        expired = self.client.post(f"{url}/confirm")
+        self.assertEqual(expired.status_code, 409)
+        self.assertEqual(expired.json()["detail"]["code"], "UPLOAD_SESSION_EXPIRED")
+        self.assertFalse(final_path.exists())
+
+    def test_legacy_multipart_submission_lists_unsupported_files_without_queueing(self):
+        content = self._zip_bytes({"文档/手册.doc": b"old", "说明.txt": b"readable"})
+        response = self.client.post(
+            "/api/review/full",
+            files={"file": ("test.zip", content, "application/zip")},
+            data={"contacts_json": '[{"email":"owner@example.com"}]'},
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "REVIEW_UPLOAD_CONFIRMATION_REQUIRED")
+        self.assertEqual(response.json()["detail"]["context"]["legacy_office_files"], ["文档/手册.doc"])
+        with self.Session() as db:
+            self.assertEqual(db.scalar(select(func.count(ReviewTask.id))), 0)
 
     def test_explicit_domain_is_normalized_and_frozen_with_latest_baseline(self):
         with self.Session() as db:
@@ -677,10 +765,11 @@ class ReviewUploadTest(unittest.TestCase):
             return run
 
     @staticmethod
-    def _zip_bytes() -> bytes:
+    def _zip_bytes(members=None) -> bytes:
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
-            archive.writestr("材料/说明.txt", "测试材料")
+            for name, content in (members if members is not None else {"材料/说明.txt": "测试材料"}).items():
+                archive.writestr(name, content)
         return stream.getvalue()
 
 

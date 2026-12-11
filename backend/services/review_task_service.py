@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from config import REVIEW_MAX_QUEUED_TASKS, setting
-from db.models import ReviewRun, ReviewTask, ReviewUpload, System
+from db.models import ACTIVE_UPLOAD_STATUSES, ReviewRun, ReviewTask, ReviewUpload, System
 from db.transactions import begin_write
 from services.domain_catalog import ReviewDomainError, business_domain, category_fields, normalize_review_domain, stored_review_domain
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
@@ -488,7 +488,7 @@ def _ensure_no_system_activity(db: Session, system_id: int | None, *, exclude_up
         )
     upload_query = select(ReviewUpload.id).where(
         ReviewUpload.system_id == system_id,
-        ReviewUpload.status.in_(("created", "uploading", "validating")),
+        ReviewUpload.status.in_(ACTIVE_UPLOAD_STATUSES),
     )
     from services.upload_expiry import expired_upload_filter
     upload_query = upload_query.where(~expired_upload_filter())

@@ -12,8 +12,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from sqlalchemy import select
 
 from config import ASSET_INDEX_TIMEOUT_SECONDS, REVIEW_FILE_TIMEOUT, UPLOAD_DIR, setting, settings_scope
-from db.models import ReviewRun, ReviewTask
-from pipeline.archive_handler import _fix_filename
+from db.models import ReviewRun, ReviewTask, ReviewUpload
+from pipeline.archive_handler import _fix_filename, is_legacy_office_file
 from pipeline.doc_parser import SUPPORTED_EXTS
 from services.asset_common import scrub, secret_key
 from services.asset_index import run_columns
@@ -28,8 +28,17 @@ def source_archives(db, run):
     chain = []
     for previous in runs:
         if previous.review_type != "force_pass":
-            task = db.scalar(select(ReviewTask).where(ReviewTask.review_run_id == previous.id))
-            chain.append({"run_id": previous.id, "path": task.source_file_path if task else None, "type": previous.review_type})
+            source = db.execute(
+                select(ReviewTask.source_file_path, ReviewUpload.preflight_json.is_not(None))
+                .outerjoin(ReviewUpload, ReviewUpload.review_task_id == ReviewTask.id)
+                .where(ReviewTask.review_run_id == previous.id)
+            ).first()
+            chain.append({
+                "run_id": previous.id,
+                "path": source[0] if source else None,
+                "type": previous.review_type,
+                "exclude_legacy_office": bool(source and source[1]),
+            })
         if previous.review_type == "full":
             break
     return list(reversed(chain))
@@ -71,6 +80,8 @@ def build_document_payload(chain):
                         raise ValueError("ARCHIVE_MEMBER_LIMIT")
                     name = canonical_path(_fix_filename(entry))
                     if entry.is_dir() or Path(name).name.startswith("~$") or Path(name).suffix.lower() not in SUPPORTED_EXTS:
+                        continue
+                    if item.get("exclude_legacy_office") and is_legacy_office_file(name):
                         continue
                     if name.casefold() in seen:
                         raise ValueError("AMBIGUOUS_FILE")

@@ -15,7 +15,7 @@ from pathlib import Path
 from sqlalchemy import Boolean, DateTime, Float, Integer, String, create_engine, func, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
-from db.models import Base
+from db.models import ACTIVE_UPLOAD_STATUSES, Base
 from db import handover_models
 from db.schema import require_current_schema
 from db.transactions import COORDINATOR_LOCK_KEY
@@ -42,7 +42,7 @@ def check_sqlite(connection, *, repair_missing_summary_source=False):
     if violations:
         raise TransferError(f"SQLite 存在孤立外键，表/行号：{[(row[0], row[1]) for row in violations]}")
     existing = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for table_name, states in (("review_tasks", ("queued", "running")), ("review_uploads", ("created", "uploading", "validating"))):
+    for table_name, states in (("review_tasks", ("queued", "running")), ("review_uploads", ACTIVE_UPLOAD_STATUSES)):
         if table_name in existing:
             placeholders = ",".join("?" for state in states)
             if connection.execute(f'SELECT 1 FROM "{table_name}" WHERE status IN ({placeholders}) LIMIT 1', states).fetchone():

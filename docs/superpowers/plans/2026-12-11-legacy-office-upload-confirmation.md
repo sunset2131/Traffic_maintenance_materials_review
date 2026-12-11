@@ -33,6 +33,7 @@
 - `backend/db/models.py`、`backend/migrations/versions/20261211_01_review_upload_confirmation.py` 扩展 `ReviewUpload` 及其状态约束。新迁移接在 `20261203_03` 后，增加可空 `preflight_json` 字段。降级时将待确认会话转回旧版可回收的 `validating`，保留归档路径给旧版启动恢复清理，再恢复原状态约束。
 - `backend/services/review_upload_service.py`、`backend/services/upload_expiry.py`、`backend/services/review_task_service.py`、`backend/services/system_identity.py` 更新待确认会话的状态转换、互斥检查、取消和超时清理，公共状态集合与模型同处。临时传输的重启恢复与已完成但待确认的会话使用各自的状态集合。
 - `backend/review_task_router.py` 将检查结果接入现有内容上传、确认和旧版提交入口。
+- `backend/services/asset_documents.py` 读取已确认轮次的上传标记，从归档 ZIP 建索引时同步排除该轮次跳过的文件。
 - `backend/tests/test_review_uploads.py` 增加端到端状态测试，复用既有 SQLite 测试会话和假审核管理器。
 
 **接口**

@@ -32,6 +32,7 @@ from services.review_task_service import (
 )
 from services.review_upload_service import (
     ReviewUploadError,
+    UploadPreflight,
     begin_upload,
     cancel_upload,
     create_upload,
@@ -39,6 +40,7 @@ from services.review_upload_service import (
     get_upload,
     queue_review_task,
     set_validating,
+    stage_upload_confirmation,
     update_progress,
     upload_to_dict,
     validate_zip_file,
@@ -106,7 +108,7 @@ async def create_review_upload(payload: dict, request: Request):
     )
 
 
-@router.put("/review-uploads/{upload_id}/content", status_code=202)
+@router.put("/review-uploads/{upload_id}/content", status_code=202, responses={200: {"description": "上传完成，等待确认跳过旧格式文件"}})
 async def receive_review_upload(upload_id: str, request: Request):
     try:
         upload = await run_in_threadpool(_begin_upload, upload_id)
@@ -121,11 +123,13 @@ async def receive_review_upload(upload_id: str, request: Request):
         received = await _stream_upload(request, upload, temp_path)
         await run_in_threadpool(_set_validating, upload_id, received)
         logger.info("上传接收完成，开始 ZIP 校验: upload_id=%s bytes=%s", upload_id, received)
-        await run_in_threadpool(validate_zip_file, temp_path, upload.file_size)
+        preflight = await run_in_threadpool(validate_zip_file, temp_path, upload.file_size)
         await run_in_threadpool(os.replace, temp_path, final_path)
         relative_path = final_path.relative_to(UPLOAD_DIR).as_posix()
-        task = await run_in_threadpool(_queue_upload, upload_id, relative_path, received)
-        logger.info("上传校验通过，审核已入队: upload_id=%s task_id=%s", upload_id, task.id)
+        if preflight.legacy_office_files:
+            pending_upload = await run_in_threadpool(_stage_upload_confirmation, upload_id, relative_path, received, preflight)
+        else:
+            task = await run_in_threadpool(_queue_upload, upload_id, relative_path, received)
     except UploadLimitExceeded:
         await run_in_threadpool(_fail_upload, upload_id, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过大小限制。")
         await run_in_threadpool(_unlink_if_exists, temp_path)
@@ -139,22 +143,35 @@ async def receive_review_upload(upload_id: str, request: Request):
         await run_in_threadpool(_unlink_if_exists, temp_path)
         raise HTTPException(status_code=499, detail={"code": "UPLOAD_CLIENT_DISCONNECTED", "message": "上传连接已断开，请重新上传。"})
     except ReviewUploadError as exc:
-        await run_in_threadpool(_fail_upload, upload_id, exc.code, exc.message)
-        await run_in_threadpool(_unlink_if_exists, temp_path)
-        await run_in_threadpool(_unlink_if_exists, final_path)
+        await run_in_threadpool(_fail_finalized_upload, upload_id, temp_path, final_path, exc.code, exc.message)
         _raise_upload_error(exc)
     except OSError as exc:
-        await run_in_threadpool(_fail_upload, upload_id, "UPLOAD_STORAGE_FAILED", "上传文件保存失败，请检查服务器磁盘空间。")
-        await run_in_threadpool(_unlink_if_exists, temp_path)
-        await run_in_threadpool(_unlink_if_exists, final_path)
+        await run_in_threadpool(_fail_finalized_upload, upload_id, temp_path, final_path, "UPLOAD_STORAGE_FAILED", "上传文件保存失败，请检查服务器磁盘空间。")
         raise HTTPException(status_code=500, detail={"code": "UPLOAD_STORAGE_FAILED", "message": "上传文件保存失败，请检查服务器磁盘空间。"}) from exc
     except Exception as exc:
         logger.exception("上传会话处理失败: upload_id=%s", upload_id)
-        await run_in_threadpool(_fail_upload, upload_id, "REVIEW_UPLOAD_FAILED", "上传处理失败，请重新上传。")
-        await run_in_threadpool(_unlink_if_exists, temp_path)
-        await run_in_threadpool(_unlink_if_exists, final_path)
+        await run_in_threadpool(_fail_finalized_upload, upload_id, temp_path, final_path, "REVIEW_UPLOAD_FAILED", "上传处理失败，请重新上传。")
         raise HTTPException(status_code=500, detail={"code": "REVIEW_UPLOAD_FAILED", "message": "上传处理失败，请重新上传。"}) from exc
 
+    if preflight.legacy_office_files:
+        return JSONResponse(
+            content={"upload": pending_upload},
+            headers={"Location": f"/api/review-uploads/{upload_id}", "Cache-Control": "no-store"},
+        )
+    return await _queued_upload_response(request, upload_id, task.id)
+
+
+@router.post("/review-uploads/{upload_id}/confirm", status_code=202)
+async def confirm_review_upload(upload_id: str, request: Request):
+    try:
+        task = await run_in_threadpool(_queue_upload, upload_id, confirmed=True)
+    except ReviewUploadError as exc:
+        _raise_upload_error(exc)
+    return await _queued_upload_response(request, upload_id, task.id)
+
+
+async def _queued_upload_response(request: Request, upload_id: str, task_id: int) -> JSONResponse:
+    logger.info("材料上传审核已入队: upload_id=%s task_id=%s", upload_id, task_id)
     manager_warning = None
     manager = _manager(request)
     if manager is None or not manager.accepting:
@@ -162,7 +179,7 @@ async def receive_review_upload(upload_id: str, request: Request):
             "code": "REVIEW_TASK_MANAGER_UNAVAILABLE",
             "message": "文件已上传并入队，审核服务暂未唤醒，请稍后查询任务状态。",
         }
-        logger.error("审核管理器不可用，保留已入队上传: upload_id=%s task_id=%s", upload_id, task.id)
+        logger.error("审核管理器不可用，保留已入队上传: upload_id=%s task_id=%s", upload_id, task_id)
     else:
         try:
             manager.wake()
@@ -171,14 +188,14 @@ async def receive_review_upload(upload_id: str, request: Request):
                 "code": "REVIEW_TASK_MANAGER_WAKE_FAILED",
                 "message": "文件已上传并入队，审核服务暂未唤醒，请稍后查询任务状态。",
             }
-            logger.exception("唤醒审核管理器失败: upload_id=%s task_id=%s", upload_id, task.id)
-    response_content = {"upload": await run_in_threadpool(_read_upload, upload_id), "task": await run_in_threadpool(_read_task, task.id)}
+            logger.exception("唤醒审核管理器失败: upload_id=%s task_id=%s", upload_id, task_id)
+    response_content = {"upload": await run_in_threadpool(_read_upload, upload_id), "task": await run_in_threadpool(_read_task, task_id)}
     if manager_warning is not None:
         response_content["warning"] = manager_warning
     return JSONResponse(
         status_code=202,
         content=response_content,
-        headers={"Location": f"/api/review-tasks/{task.id}", "Cache-Control": "no-store"},
+        headers={"Location": f"/api/review-tasks/{task_id}", "Cache-Control": "no-store"},
     )
 
 
@@ -341,6 +358,14 @@ async def _submit_task(
 
     try:
         size = await run_in_threadpool(_copy_upload, file.file, temp_path)
+        # Preserve the legacy job result for archives the ZIP reader cannot open.
+        preflight = await run_in_threadpool(validate_zip_file, temp_path, size, require_zip=False)
+        if preflight.legacy_office_files:
+            raise ReviewUploadError(
+                409, "REVIEW_UPLOAD_CONFIRMATION_REQUIRED",
+                "ZIP 含无法参与预审的旧格式文件，请通过上传会话提交并确认。",
+                preflight.to_dict(),
+            )
         await run_in_threadpool(os.replace, temp_path, final_path)
         task = await run_in_threadpool(
             _create_task,
@@ -357,6 +382,9 @@ async def _submit_task(
             source_review_domain,
             source_base_run_id,
         )
+    except ReviewUploadError as exc:
+        await run_in_threadpool(_unlink_if_exists, temp_path)
+        _raise_upload_error(exc)
     except ReviewTaskError as exc:
         await run_in_threadpool(_unlink_if_exists, temp_path)
         await run_in_threadpool(_unlink_if_exists, final_path)
@@ -434,9 +462,22 @@ def _fail_upload(upload_id: str, code: str, message: str):
         return fail_upload(db, upload_id, code, message)
 
 
-def _queue_upload(upload_id: str, relative_path: str, received: int):
+def _fail_finalized_upload(upload_id: str, temp_path: Path, final_path: Path, code: str, message: str) -> None:
     with SessionLocal() as db:
-        return queue_review_task(db, upload_id, relative_path, received)
+        upload = fail_upload(db, upload_id, code, message)
+        _unlink_if_exists(temp_path)
+        if upload is None or upload.status != "review_queued":
+            _unlink_if_exists(final_path)
+
+
+def _stage_upload_confirmation(upload_id: str, relative_path: str, received: int, preflight: UploadPreflight) -> dict:
+    with SessionLocal() as db:
+        return stage_upload_confirmation(db, upload_id, relative_path, received, preflight)
+
+
+def _queue_upload(upload_id: str, relative_path: str | None = None, received: int | None = None, *, confirmed: bool = False):
+    with SessionLocal() as db:
+        return queue_review_task(db, upload_id, relative_path, received, confirmed=confirmed)
 
 
 def _cancel_upload(upload_id: str):

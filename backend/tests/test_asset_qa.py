@@ -306,13 +306,18 @@ class AssetTests(unittest.TestCase):
             archive.writestr("包装/11.账号/账号.txt", "password=not-return")
         with zipfile.ZipFile(root / "second.zip", "w") as archive:
             archive.writestr("其他包装/1.部署/部署.txt", "Nginx 启动命令 new-command")
+            archive.writestr("其他包装/1.部署/旧版说明.DOC", b"not included in this review")
         with patch.object(asset_documents, "UPLOAD_DIR", root):
-            payload = asset_documents.build_document_payload([{"run_id": 1, "path": "first.zip"}, {"run_id": 2, "path": "second.zip"}])
+            payload = asset_documents.build_document_payload([
+                {"run_id": 1, "path": "first.zip"},
+                {"run_id": 2, "path": "second.zip", "exclude_legacy_office": True},
+            ])
         text = encode(payload["blocks"])
         self.assertIn("new-command", text)
         self.assertNotIn("old-command", text)
         self.assertIn("/var/log/nginx", text)
         self.assertNotIn("not-return", text)
+        self.assertEqual(payload["coverage"]["files"], 3)
         self.assertFalse(payload["coverage"]["errors"])
 
     def test_multiple_addresses_on_one_host_are_not_ambiguous(self):

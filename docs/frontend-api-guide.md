@@ -178,7 +178,7 @@ const systems = await apiJson<{ items: System[] }>("/systems");
 
 ### 大文件异步上传（推荐）
 
-新前端使用四步流程：POST 创建上传会话、PUT 上传原始 ZIP 二进制、等待 `202` 中的审核任务、轮询任务状态。上传接口不是 `multipart/form-data`，请求体就是文件内容；服务端按约 1 MiB 分块写盘，不会把整个 ZIP 读入内存。请求出错或响应丢失时先 GET 上传会话：若已存在 `review_task_id`，GET 审核任务并恢复轮询；确认失败后再重新创建会话，不重复写入已结束的会话。
+前端先 POST 创建上传会话，再 PUT 上传原始 ZIP 二进制。服务器通常返回 `202` 和已入队的审核任务。如果校验发现旧版 Office 文件，服务器返回 `200` 和待确认会话，等待用户选择继续或重新上传。PUT 请求体是原始 ZIP，服务端按约 1 MiB 分块写盘。响应丢失时先 GET 上传会话。有 `review_task_id` 时恢复任务轮询，处于 `awaiting_confirmation` 时恢复文件清单。
 
 `new_full` 提交名称、域、负责人；`existing_full` 提交系统 ID 与域，新增域不传基准，更新已有域必须传该域最新 `base_run_id`。`recheck` 传系统 ID、该域最新基准与域，只复审该域。全部域历史保留，不再切换或删除原域。任务 `material_domain_action` 表示 new_system/add_domain/update_domain，域切换的 changed 字段不用于新界面。任务、轮次新增 `domain_run_no`，全局 `run_no` 继续递增。
 
@@ -204,11 +204,13 @@ const { items } = await apiJson<{ items: (System & { latest_run_no: number })[] 
 ```ts
 type UploadSession = {
   id: string;
-  status: "created" | "uploading" | "validating" | "review_queued" | "failed" | "cancelled";
+  status: "created" | "uploading" | "validating" | "awaiting_confirmation" | "review_queued" | "failed" | "cancelled";
   file_size: number;
   received_bytes: number;
   progress: number;
   review_task_id: number | null;
+  legacy_office_files?: string[];
+  can_continue?: boolean;
   requested_system_name: string | null;
   requested_domain: "B" | "M" | "S" | null;
   requested_review_domain: "B" | "M" | "S" | "S-OS" | null;
@@ -260,14 +262,14 @@ async function uploadReviewZip(uploadId: string, file: File, signal?: AbortSigna
   }
   const result = await response.json() as {
     upload: UploadSession;
-    task: ReviewTask;
+    task?: ReviewTask;
     warning?: { code: string; message: string };
   };
   return result;
 }
 ```
 
-浏览器原生 `fetch` 不能可靠地报告请求体上传进度；需要进度条时使用已有 Axios/XHR，文件仍然作为原始二进制传递。进度回调的 100% 仅表示浏览器已发送文件，此时显示“正在校验并创建审核任务”，等待 PUT 的 `202` 后才显示“审核已排队”；服务端 `progress: 100` 也必须结合 `status` 判断是否入队。浏览器自行管理 `Content-Length`，页面不要手动设置。
+上传进度使用现有 Axios/XHR。进度到 100% 时显示「正在校验材料」，并等待服务端会话状态。收到 `202` 和 `task.id` 后显示「审核已排队」。浏览器自行管理 `Content-Length`。
 
 ```ts
 async function uploadWithAxios(uploadId: string, file: File, onProgress: (percent: number) => void, signal?: AbortSignal) {
@@ -283,9 +285,11 @@ async function uploadWithAxios(uploadId: string, file: File, onProgress: (percen
 }
 ```
 
-上传成功响应是 HTTP `202`，其中 `task.id` 立即可用于任务轮询。已入队后管理器不可用的 `warning.code` 为 `REVIEW_TASK_MANAGER_UNAVAILABLE`，唤醒失败为 `REVIEW_TASK_MANAGER_WAKE_FAILED`；文件和任务已经保存，继续轮询，不显示上传失败或要求重新上传。上传失败时优先展示 `detail.code` 和 `detail.message`。常见错误为 `400 REVIEW_UPLOAD_SIZE_MISMATCH`（实际字节数不足）或 `REVIEW_UPLOAD_ARCHIVE_INVALID`（ZIP 格式/元数据无效）、`409`（同一系统已有活动任务或复审基准过期）、`413`（超过声明大小或文件上限）和 `429`（上传槽或审核队列繁忙）。
+收到 `202` 后用 `task.id` 轮询。已入队后的 `REVIEW_TASK_MANAGER_UNAVAILABLE` 和 `REVIEW_TASK_MANAGER_WAKE_FAILED` 是任务唤醒警告，调用方可以继续轮询。上传失败时优先展示 `detail.message`。常见错误包括 `400 REVIEW_UPLOAD_SIZE_MISMATCH`、`400 REVIEW_UPLOAD_ARCHIVE_INVALID`、同一系统已有活动任务或基准过期的 `409`、超出大小限制的 `413`，以及上传槽或审核队列繁忙的 `429`。
 
-取消时先 DELETE，服务器返回 `200` 和 `status: cancelled` 后再 abort 控制器并显示取消成功。可取消 `created`、`uploading`、`validating`，以及 `failed` 且错误码为 `UPLOAD_CLIENT_DISCONNECTED` 的会话，重复取消幂等。其他失败状态和已入队会话返回 `409`；已入队时应 GET 上传会话/审核任务恢复轮询，不能误报取消成功：
+收到 `200` 和 `upload.status=awaiting_confirmation` 时，列出 `upload.legacy_office_files` 中 ZIP 内的相对路径。用户选择继续时调用 `POST /api/review-uploads/{upload_id}/confirm`，无需请求体。确认成功或重试已确认会话返回 `202` 和同一个任务。若 `upload.can_continue=false`，只提供「修改后重新上传」。若确认遇到 `429`，清单和 ZIP 仍可继续使用。旧版单请求上传遇到旧格式文件时返回 `409 REVIEW_UPLOAD_CONFIRMATION_REQUIRED`，清单在 `detail.context.legacy_office_files`。
+
+取消时先 DELETE，服务器返回 `200` 和 `status: cancelled` 后再 abort 控制器并显示取消成功。可取消 `created`、`uploading`、`validating`、`awaiting_confirmation`，以及 `failed` 且错误码为 `UPLOAD_CLIENT_DISCONNECTED` 的会话，重复取消幂等。其他失败状态和已入队会话返回 `409`。已入队时查询会话和任务并恢复轮询。
 
 ```ts
 async function cancelReviewUpload(uploadId: string, controller: AbortController) {
@@ -334,7 +338,7 @@ async function sendCurrentUpload() {
 
 取消按钮绑定 `cancelCurrentUpload`，提交路径等待 `sendCurrentUpload`；界面根据返回的会话/任务状态更新。上传请求在取消期间被中止或返回冲突时，应等待正在进行的 DELETE 结果，避免同时显示失败和已取消。
 
-`GET /api/review-uploads/{upload_id}` 可在页面刷新后查询已持久化进度，但不支持断点续传。`validating`、`review_queued`、`failed` 和 `cancelled` 会话不能继续写入；未完成旧会话先取消再新建上传。`init_db()` 自动创建 `review_uploads` 表和索引，不改变活动会话；回填脚本或单独调用 `init_db()` 不会中断上传。只有 `main` lifespan 服务启动阶段调用 `recover_interrupted_uploads`，将遗留的 `created/uploading/validating` 会话置为 `failed/UPLOAD_INTERRUPTED`，并删除对应部分临时文件及已改名但尚未入队的正式孤立 ZIP。上传会话的 `review_queued` 和任务关联保留，但现有审核重启逻辑将遗留的 `queued/running` 任务置为 `failed/REVIEW_TASK_INTERRUPTED`，需重新提交，不承诺恢复执行。
+`GET /api/review-uploads/{upload_id}` 可在页面刷新后恢复会话状态和待确认清单。已结束传输的会话通过确认或取消处理。服务启动时，遗留的 `created`、`uploading`、`validating` 会话记为 `failed/UPLOAD_INTERRUPTED`，并清理暂存文件。完整落盘的 `awaiting_confirmation` 会话可在期限内恢复。超时会话记为 `failed/UPLOAD_SESSION_EXPIRED`。`review_queued` 的任务关联保留，审核重启流程仍会将中断的 `queued` 或 `running` 任务标为 `failed/REVIEW_TASK_INTERRUPTED`。
 
 ### Legacy multipart：新系统完整审核
 
@@ -714,7 +718,7 @@ await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, {
 | 页面或组件 | 首次加载 | 用户操作 | 操作后刷新 |
 |---|---|---|---|
 | 系统登记簿 | `GET /api/systems` | 修改名称：`PUT /api/systems/{id}/alias` | 系统列表、当前系统名称 |
-| 投递纳管材料 | `GET /api/address-book/contacts?enabled=true`、`GET /api/material-templates`；从系统 `latest_runs_by_domain` 读取所选域基准 | `POST /api/review-uploads`（JSON 含任务类型及域；已有域更新/复审含该域最新 `base_run_id`，新增域不传基准）→ `PUT /api/review-uploads/{uploadId}/content`（原始 ZIP）；查询/取消：`GET/DELETE /api/review-uploads/{uploadId}` | 等待内容 PUT 的 `202` 后读取任务详情；终态后刷新系统列表、进度 |
+| 投递纳管材料 | `GET /api/address-book/contacts?enabled=true`、`GET /api/material-templates`，从系统 `latest_runs_by_domain` 读取所选域基准 | `POST /api/review-uploads` 创建会话，`PUT /api/review-uploads/{uploadId}/content` 上传 ZIP，`GET` 或 `DELETE` 查询或取消会话 | `200` 展示待确认清单，需要时 POST 同一会话的 `/confirm`。收到 `202` 后轮询任务 |
 | 审核任务 | `GET /api/review-tasks?active=true` | `GET /api/review-tasks/{taskId}` | 任务终态后跳转系统详情 |
 | 系统详情/审核报告 | `GET /api/systems/{id}/review-summary?review_domain=all`、`review-items?review_domain=all`、`runs?review_domain=all`；历史单轮使用 `GET /api/review-runs/{runId}` | 按域/状态筛选检查项，证据、报告 PDF/XLSX、按域人工确认通过 | 系统列表、整体汇总、审核历史、进度 |
 | 信息提取 | `GET /api/systems/{id}/extractions/metadata?review_domain=all`，再按需查询分页行和资产概述；历史单轮传 `run_id` | 按域筛选、资产摘要重试、提取 XLSX 下载 | 当前台账；摘要重试后轮询摘要状态 |
@@ -740,7 +744,7 @@ await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, {
 - 页面只使用 `/api` 相对路径，检查开发服务器代理和生产静态服务代理是否正常。
 - 新上传使用 JSON POST 创建会话，再 PUT 原始 ZIP（`Content-Type: application/zip`）；`FormData` 只用于 legacy multipart 兼容接口。
 - 复审 JSON 提供该系统最新 `base_run_id`；基准过期刷新后重建会话，legacy multipart 才由服务端取得基准。
-- 浏览器进度 100% 只表示已发送，等待 PUT 的 `202` 后持续读取任务；`warning` 不表示上传失败，`202` 不表示审核通过。
+- 浏览器进度 100% 表示已发送。收到 `200 awaiting_confirmation` 后等待用户选择。收到 `202` 后继续读取任务状态及审核结果。
 - DELETE 确认 `cancelled` 后再 abort；创建 POST 未完成时等待会话 ID 后 DELETE；取消 `409` 时 GET 上传会话和关联任务，已入队不能显示取消成功。
 - 检查默认 2 个内容流、200 MiB ZIP、20 个排队任务，以及 ZIP 元数据的 5000 条目/100 MiB 单条目/500 MiB 总量限制和加密拒绝；入队前不做全量 CRC 校验。
 - 重启后未完成会话为 `UPLOAD_INTERRUPTED`，遗留排队/运行审核任务为 `REVIEW_TASK_INTERRUPTED`；查询失败原因后重新提交，不显示自动恢复执行。

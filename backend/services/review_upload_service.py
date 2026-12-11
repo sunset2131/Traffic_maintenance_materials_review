@@ -5,6 +5,7 @@ import json
 import logging
 import uuid
 import zipfile
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -12,9 +13,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from config import REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR, setting, settings_scope
-from db.models import ReviewRun, ReviewTask, ReviewUpload, System
+from db.models import ACTIVE_UPLOAD_STATUSES, UPLOAD_TRANSFER_STATUSES, ReviewRun, ReviewTask, ReviewUpload, System
 from db.transactions import begin_write
-from pipeline.archive_handler import _fix_filename
+from pipeline.archive_handler import _fix_filename, _should_ignore, is_legacy_office_file
+from pipeline.doc_parser import SUPPORTED_EXTS
 from services.review_task_service import (
     ReviewTaskError,
     _ensure_no_system_activity,
@@ -22,7 +24,7 @@ from services.review_task_service import (
     _ensure_system_exists,
     _validate_task_identity,
 )
-from services.upload_expiry import expire_uploads
+from services.upload_expiry import expire_uploads, expired_upload_filter
 from services.domain_catalog import ReviewDomainError, business_domain, normalize_review_domain, stored_review_domain
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
 from services.system_service import normalize_system_name
@@ -30,7 +32,6 @@ from services.review_domain_state import run_domain_condition
 from services.material_domain_action import validate_action
 
 logger = logging.getLogger(__name__)
-ACTIVE_UPLOAD_STATUSES = {"created", "uploading", "validating"}
 ERROR_MESSAGE_LIMIT = 1000
 
 
@@ -45,6 +46,15 @@ class ReviewUploadError(Exception):
 
     def detail(self) -> dict:
         return {"code": self.code, "message": self.message, "context": self.context}
+
+
+@dataclass(frozen=True)
+class UploadPreflight:
+    legacy_office_files: list[str]
+    can_continue: bool
+
+    def to_dict(self) -> dict:
+        return {"legacy_office_files": self.legacy_office_files, "can_continue": self.can_continue}
 
 
 @settings_scope()
@@ -236,6 +246,7 @@ def fail_upload(db: Session, upload_id: str, code: str, message: str, *, force: 
     upload.status = "failed"
     upload.error_code = str(code or "REVIEW_UPLOAD_FAILED")[:64]
     upload.error_message = str(message or "上传失败")[:ERROR_MESSAGE_LIMIT]
+    upload.preflight_json = None
     upload.temp_file_path = None
     upload.finished_at = datetime.utcnow()
     db.commit()
@@ -255,12 +266,13 @@ def cancel_upload(db: Session, upload_id: str) -> ReviewUpload:
             db.commit()
             db.refresh(upload)
             return upload
-        if upload.status not in {"created", "uploading", "validating"} and not (upload.status == "failed" and upload.error_code == "UPLOAD_CLIENT_DISCONNECTED"):
+        if upload.status not in ACTIVE_UPLOAD_STATUSES and not (upload.status == "failed" and upload.error_code == "UPLOAD_CLIENT_DISCONNECTED"):
             db.rollback()
             raise ReviewUploadError(409, "REVIEW_UPLOAD_NOT_CANCELLABLE", "上传已结束或进入审核队列，不能取消。", {"status": upload.status, "review_task_id": upload.review_task_id})
         upload.status = "cancelled"
         upload.error_code = None
         upload.error_message = None
+        upload.preflight_json = None
         upload.finished_at = datetime.utcnow()
         temp_path = _absolute_upload_path(upload.temp_file_path)
         upload.temp_file_path = None
@@ -275,7 +287,7 @@ def cancel_upload(db: Session, upload_id: str) -> ReviewUpload:
 
 def recover_interrupted_uploads(session_factory) -> int:
     with session_factory() as db:
-        uploads = db.scalars(select(ReviewUpload).where(ReviewUpload.status.in_(ACTIVE_UPLOAD_STATUSES))).all()
+        uploads = db.scalars(select(ReviewUpload).where(ReviewUpload.status.in_(UPLOAD_TRANSFER_STATUSES))).all()
         paths = []
         for upload in uploads:
             paths.append(_absolute_upload_path(upload.temp_file_path))
@@ -292,7 +304,7 @@ def recover_interrupted_uploads(session_factory) -> int:
 
 
 @settings_scope()
-def validate_zip_file(path: Path, expected_size: int) -> None:
+def validate_zip_file(path: Path, expected_size: int, *, require_zip: bool = True) -> UploadPreflight:
     try:
         actual_size = path.stat().st_size
     except OSError as exc:
@@ -301,6 +313,8 @@ def validate_zip_file(path: Path, expected_size: int) -> None:
         raise ReviewUploadError(400, "REVIEW_UPLOAD_SIZE_MISMATCH", "实际接收大小与声明大小不一致。")
     if actual_size == 0:
         raise ReviewUploadError(400, "REVIEW_UPLOAD_EMPTY", "上传文件为空。")
+    legacy_office_files = {}
+    can_continue = False
     try:
         with zipfile.ZipFile(path) as archive:
             members = archive.infolist()
@@ -308,7 +322,8 @@ def validate_zip_file(path: Path, expected_size: int) -> None:
                 raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "压缩包文件数量超过限制。")
             total_size = 0
             for member in members:
-                for name in (member.filename, _fix_filename(member)):
+                filename = _fix_filename(member).replace("\\", "/")
+                for name in (member.filename, filename):
                     name = name.replace("\\", "/")
                     if name.startswith("/") or ":" in name or "\x00" in name or ".." in PurePosixPath(name).parts:
                         raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "压缩包包含越界路径。")
@@ -317,27 +332,78 @@ def validate_zip_file(path: Path, expected_size: int) -> None:
                 if member.file_size > 100 * 1024 * 1024:
                     raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "压缩包单个文件超过解压限制。")
                 total_size += member.file_size
+                if member.is_dir() or filename.endswith("/") or _should_ignore(filename):
+                    continue
+                if is_legacy_office_file(filename):
+                    legacy_office_files[filename] = None
+                elif member.file_size and PurePosixPath(filename).suffix.lower() in SUPPORTED_EXTS:
+                    can_continue = True
             if total_size > 500 * 1024 * 1024:
                 raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "压缩包解压总大小超过限制。")
     except zipfile.BadZipFile as exc:
+        if not require_zip:
+            return UploadPreflight([], False)
         raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "上传文件不是有效的 ZIP 压缩包。") from exc
+    return UploadPreflight(sorted(legacy_office_files, key=str.casefold), can_continue)
+
+
+def stage_upload_confirmation(
+    db: Session, upload_id: str, source_file_path: str, actual_size: int, preflight: UploadPreflight,
+) -> dict:
+    begin_write(db)
+    try:
+        upload = db.get(ReviewUpload, upload_id)
+        if upload is None:
+            raise ReviewUploadError(404, "REVIEW_UPLOAD_NOT_FOUND", "上传会话不存在。")
+        if upload.status != "validating":
+            raise ReviewUploadError(409, "REVIEW_UPLOAD_STATE_CONFLICT", "上传会话状态已发生变化。", {"status": upload.status})
+        upload.actual_file_size = actual_size
+        upload.temp_file_path = source_file_path
+        upload.preflight_json = json.dumps(preflight.to_dict(), ensure_ascii=False)
+        upload.status = "awaiting_confirmation"
+        upload.last_progress_at = datetime.utcnow()
+        result = upload_to_dict(upload)
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
 
 
 @settings_scope()
-def queue_review_task(db: Session, upload_id: str, source_file_path: str, actual_size: int) -> ReviewTask:
+def queue_review_task(
+    db: Session, upload_id: str, source_file_path: str | None = None, actual_size: int | None = None, *, confirmed: bool = False,
+) -> ReviewTask:
+    if confirmed:
+        expire_uploads(db)
     begin_write(db)
     try:
         upload = db.get(ReviewUpload, upload_id)
         if upload is None:
             db.rollback()
             raise ReviewUploadError(404, "REVIEW_UPLOAD_NOT_FOUND", "上传会话不存在。")
-        if upload.status == "review_queued" and upload.review_task_id:
+        if upload.status == "review_queued" and upload.review_task_id and (not confirmed or upload.preflight_json):
             task = db.get(ReviewTask, upload.review_task_id)
-            db.commit()
             if task is not None:
+                db.expunge(task)
+                db.commit()
                 return task
-        if upload.status != "validating":
-            db.rollback()
+        if confirmed:
+            if upload.error_code == "UPLOAD_SESSION_EXPIRED" or db.scalar(
+                select(ReviewUpload.id).where(ReviewUpload.id == upload_id, expired_upload_filter())
+            ):
+                raise ReviewUploadError(409, "UPLOAD_SESSION_EXPIRED", "上传确认已过期，请重新上传。")
+            if upload.status != "awaiting_confirmation":
+                raise ReviewUploadError(409, "REVIEW_UPLOAD_STATE_CONFLICT", "上传会话当前不能确认预审。", {"status": upload.status})
+            preflight = json.loads(upload.preflight_json or "{}")
+            if not preflight.get("can_continue"):
+                raise ReviewUploadError(409, "REVIEW_UPLOAD_NO_REVIEWABLE_FILES", "跳过旧格式后没有可预审的文件，请修改后重新上传。")
+            source_file_path = upload.temp_file_path
+            actual_size = upload.actual_file_size
+            path = _absolute_upload_path(source_file_path)
+            if path is None or not path.is_file():
+                raise ReviewUploadError(409, "REVIEW_UPLOAD_FILE_MISSING", "待确认的 ZIP 已不可用，请重新上传。")
+        elif upload.status != "validating":
             raise ReviewUploadError(409, "REVIEW_UPLOAD_STATE_CONFLICT", "上传会话不能重复入队。", {"status": upload.status})
 
         _validate_upload_identity(db, upload.task_type, upload.system_id, upload.base_run_id, exclude_upload_id=upload.id)
@@ -419,6 +485,7 @@ def upload_to_dict(upload: ReviewUpload) -> dict:
         "started_at": _iso(upload.started_at),
         "last_progress_at": _iso(upload.last_progress_at),
         "finished_at": _iso(upload.finished_at),
+        **(json.loads(upload.preflight_json) if upload.preflight_json else {}),
     }
 
 
