@@ -40,7 +40,7 @@ def upgrade_legacy_sqlite() -> None:
     _migrate_review_progress()
     _migrate_review_domains()
     _migrate_domain_replacement()
-    _migrate_upload_names()
+    _migrate_upload_fields()
     _migrate_milestone_requested_version()
     _migrate_workbook_extractions()
     _migrate_system_alias()
@@ -175,7 +175,7 @@ def _migrate_system_review_summaries() -> None:
         db.commit()
 
 
-def _migrate_upload_names() -> None:
+def _migrate_upload_fields() -> None:
     if engine.dialect.name != "sqlite":
         return
     with engine.begin() as connection:
@@ -184,6 +184,8 @@ def _migrate_upload_names() -> None:
             for name in ("requested_system_name", "requested_normalized_name"):
                 if name not in columns:
                     connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" VARCHAR(255)')
+            if table == "review_uploads" and "preflight_json" not in columns:
+                connection.exec_driver_sql("ALTER TABLE review_uploads ADD COLUMN preflight_json TEXT")
 
 
 def _migrate_milestone_requested_version() -> None:

@@ -25,6 +25,7 @@ from pipeline.archive_handler import extract_and_filter, material_workspace
 import review_task_router as router_module
 import services.review_upload_service as upload_service
 import services.request_runtime as request_runtime
+from services.upload_expiry import cleanup_terminal_upload_archives
 
 
 class ReviewUploadTest(unittest.TestCase):
@@ -109,6 +110,7 @@ class ReviewUploadTest(unittest.TestCase):
     def test_legacy_office_upload_waits_and_confirmation_is_idempotent(self):
         content = self._zip_bytes({
             "手册/维护.doc": b"old",
+            "手册/历史.DOC ": b"old",
             "设备/维护.XLS": b"old",
             "设备/~$维护.xls": b"lock",
             "示例.doc/说明.txt": b"explanation",
@@ -119,7 +121,7 @@ class ReviewUploadTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         upload = response.json()["upload"]
         self.assertEqual(upload["status"], "awaiting_confirmation")
-        self.assertEqual(set(upload["legacy_office_files"]), {"手册/维护.doc", "设备/维护.XLS"})
+        self.assertEqual(set(upload["legacy_office_files"]), {"手册/维护.doc", "手册/历史.DOC ", "设备/维护.XLS"})
         self.assertTrue(upload["can_continue"])
         self.assertIsNone(upload["review_task_id"])
         with self.Session() as db:
@@ -143,6 +145,7 @@ class ReviewUploadTest(unittest.TestCase):
         finally:
             material_workspace.reset(token)
         self.assertTrue((extracted / "示例.doc" / "说明.txt").is_file())
+        self.assertFalse(list(extracted.rglob("历史.DOC*")))
         self.assertFalse(any(path.suffix.lower() in {".doc", ".xls"} for path in extracted.rglob("*") if path.is_file()))
 
     def test_legacy_only_cannot_continue_and_cancellation_removes_the_zip(self):
@@ -178,6 +181,32 @@ class ReviewUploadTest(unittest.TestCase):
         self.assertEqual(expired.status_code, 409)
         self.assertEqual(expired.json()["detail"]["code"], "UPLOAD_SESSION_EXPIRED")
         self.assertFalse(final_path.exists())
+
+    def test_cleanup_retries_staged_zip_after_cancel_or_expiry(self):
+        content = self._zip_bytes({"a.doc": b"old", "readme.txt": b"readable"})
+        for action in ("cancel", "expire"):
+            with self.subTest(action=action):
+                upload_id = self._create_session(len(content))
+                url = f"/api/review-uploads/{upload_id}"
+                self.assertEqual(self.client.put(f"{url}/content", content=content).status_code, 200)
+                relative = f"review-tasks/{upload_id}.zip"
+                final_path = self.upload_dir / relative
+                if action == "expire":
+                    with self.Session() as db:
+                        db.get(ReviewUpload, upload_id).last_progress_at = datetime.utcnow() - timedelta(days=1)
+                        db.commit()
+                with patch.object(upload_service, "_unlink", return_value=False):
+                    if action == "cancel":
+                        self.assertEqual(self.client.delete(url).json()["upload"]["status"], "cancelled")
+                    else:
+                        self.assertEqual(self.client.get(url).json()["upload"]["error_code"], "UPLOAD_SESSION_EXPIRED")
+                self.assertTrue(final_path.is_file())
+                with self.Session() as db:
+                    self.assertEqual(db.get(ReviewUpload, upload_id).temp_file_path, relative)
+                with self.Session() as db:
+                    cleanup_terminal_upload_archives(db)
+                    self.assertIsNone(db.get(ReviewUpload, upload_id).temp_file_path)
+                self.assertFalse(final_path.exists())
 
     def test_legacy_multipart_submission_lists_unsupported_files_without_queueing(self):
         content = self._zip_bytes({"文档/手册.doc": b"old", "说明.txt": b"readable"})

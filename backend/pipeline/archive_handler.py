@@ -101,7 +101,9 @@ def sanitize_os_account_workbooks(extract_dir: str) -> None:
 
 
 def is_legacy_office_file(filename: str) -> bool:
-    return PurePosixPath(filename.replace("\\", "/")).suffix.lower() in {".doc", ".xls"}
+    # Windows strips trailing spaces and dots when it writes the extracted file.
+    basename = PurePosixPath(filename.replace("\\", "/")).name.rstrip(" .")
+    return PurePosixPath(basename).suffix.lower() in {".doc", ".xls"}
 
 
 def _should_ignore(filename: str) -> bool:

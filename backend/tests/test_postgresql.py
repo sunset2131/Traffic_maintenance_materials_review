@@ -374,12 +374,20 @@ class PostgreSQLTests(unittest.TestCase):
         with source.begin() as connection:
             connection.exec_driver_sql("ALTER TABLE workbook_extractions DROP COLUMN comparison_json")
             connection.exec_driver_sql("ALTER TABLE review_runs DROP COLUMN summary_cache_json")
+            connection.exec_driver_sql("ALTER TABLE review_uploads DROP COLUMN preflight_json")
+            connection.exec_driver_sql(
+                "INSERT INTO review_uploads (id, task_type, status, file_name, file_size, received_bytes, created_at) "
+                "VALUES ('legacy-upload', 'new_full', 'cancelled', 'legacy.zip', 128, 0, CURRENT_TIMESTAMP)"
+            )
         source.dispose()
         before = path.read_bytes()
         transfer(path, self.engine, apply=True, backup_path=Path(self.directory.name) / "legacy.db")
         self.assertEqual(before, path.read_bytes())
         with self.Session() as db:
             self.assertEqual("[]", db.scalar(select(WorkbookExtraction.comparison_json)))
+            upload = db.get(ReviewUpload, "legacy-upload")
+            self.assertEqual("cancelled", upload.status)
+            self.assertIsNone(upload.preflight_json)
 
     def test_write_lock_blocks_other_writer_not_reader(self):
         with self.Session() as first, self.Session() as second:

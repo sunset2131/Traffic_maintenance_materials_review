@@ -75,7 +75,7 @@ from services.milestone_summary_service import ensure_milestone_summary, retry_m
 from services.milestone_timeline_service import list_milestones
 from services.review_task_service import recover_interrupted_tasks
 from services.review_upload_service import recover_interrupted_uploads
-from services.upload_expiry import expire_uploads
+from services.upload_expiry import cleanup_terminal_upload_archives, expire_uploads
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
 from address_book_router import router as address_book_router
 from workbook_extraction_router import router as workbook_extraction_router
@@ -141,6 +141,8 @@ async def lifespan(app: FastAPI):
             managers.append(asset_manager)
             asset_manager.start()
         interrupted_uploads = recover_interrupted_uploads(SessionLocal)
+        with SessionLocal() as db:
+            cleanup_terminal_upload_archives(db)
         removed_uploads = cleanup_stale_review_uploads()
         interrupted_tasks = recover_interrupted_tasks(SessionLocal)
         milestone_summary_manager = MilestoneSummaryManager(SessionLocal)
@@ -187,6 +189,7 @@ async def lifespan(app: FastAPI):
 def _expire_upload_sessions():
     with SessionLocal() as db:
         removed = expire_uploads(db)
+        cleanup_terminal_upload_archives(db)
     if removed:
         logger.info("过期上传会话已释放: count=%s", removed)
     cleanup_stale_review_uploads()

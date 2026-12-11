@@ -24,7 +24,7 @@ from services.review_task_service import (
     _ensure_system_exists,
     _validate_task_identity,
 )
-from services.upload_expiry import expire_uploads, expired_upload_filter
+from services.upload_expiry import cleanup_terminal_upload_archives, expire_uploads, expired_upload_filter
 from services.domain_catalog import ReviewDomainError, business_domain, normalize_review_domain, stored_review_domain
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
 from services.system_service import normalize_system_name
@@ -243,15 +243,20 @@ def fail_upload(db: Session, upload_id: str, code: str, message: str, *, force: 
     if upload.status in {"cancelled", "failed"} or (upload.status == "review_queued" and not force):
         return upload
     temp_path = _absolute_upload_path(upload.temp_file_path)
+    staged = upload.status == "awaiting_confirmation"
     upload.status = "failed"
     upload.error_code = str(code or "REVIEW_UPLOAD_FAILED")[:64]
     upload.error_message = str(message or "上传失败")[:ERROR_MESSAGE_LIMIT]
     upload.preflight_json = None
-    upload.temp_file_path = None
+    if not staged:
+        upload.temp_file_path = None
     upload.finished_at = datetime.utcnow()
     db.commit()
+    if staged:
+        cleanup_terminal_upload_archives(db, [upload_id])
+    else:
+        _unlink(temp_path)
     db.refresh(upload)
-    _unlink(temp_path)
     return upload
 
 
@@ -264,24 +269,31 @@ def cancel_upload(db: Session, upload_id: str) -> ReviewUpload:
             raise ReviewUploadError(404, "REVIEW_UPLOAD_NOT_FOUND", "上传会话不存在。")
         if upload.status == "cancelled":
             db.commit()
+            if upload.temp_file_path:
+                cleanup_terminal_upload_archives(db, [upload_id])
             db.refresh(upload)
             return upload
         if upload.status not in ACTIVE_UPLOAD_STATUSES and not (upload.status == "failed" and upload.error_code == "UPLOAD_CLIENT_DISCONNECTED"):
             db.rollback()
             raise ReviewUploadError(409, "REVIEW_UPLOAD_NOT_CANCELLABLE", "上传已结束或进入审核队列，不能取消。", {"status": upload.status, "review_task_id": upload.review_task_id})
+        staged = upload.status == "awaiting_confirmation"
         upload.status = "cancelled"
         upload.error_code = None
         upload.error_message = None
         upload.preflight_json = None
         upload.finished_at = datetime.utcnow()
         temp_path = _absolute_upload_path(upload.temp_file_path)
-        upload.temp_file_path = None
+        if not staged:
+            upload.temp_file_path = None
         db.commit()
+        if staged:
+            cleanup_terminal_upload_archives(db, [upload_id])
+        else:
+            _unlink(temp_path)
         db.refresh(upload)
     except Exception:
         db.rollback()
         raise
-    _unlink(temp_path)
     return upload
 
 
@@ -551,13 +563,15 @@ def _absolute_upload_path(relative_path: str | None) -> Path | None:
     return path
 
 
-def _unlink(path: Path | None) -> None:
+def _unlink(path: Path | None) -> bool:
     if path is None:
-        return
+        return True
     try:
         path.unlink(missing_ok=True)
     except OSError:
         logger.warning("删除上传临时文件失败: %s", path)
+        return False
+    return True
 
 
 def _iso(value: datetime | None) -> str | None:

@@ -1,7 +1,7 @@
 """Deadlines shared by submission guards and upload housekeeping."""
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 
 from config import UPLOAD_CREATED_TTL, UPLOAD_IDLE_TIMEOUT, UPLOAD_VALIDATING_TTL, setting, settings_scope
 from db.models import ReviewUpload
@@ -30,19 +30,45 @@ def expire_uploads(db):
     begin_write(db)
     uploads = db.scalars(select(ReviewUpload).where(expired_upload_filter())).all()
     paths = []
+    pending_ids = []
     for upload in uploads:
-        paths.append(upload.temp_file_path)
-        paths.append(f"review-tasks/{upload.id}.zip")
+        if upload.status == "awaiting_confirmation":
+            pending_ids.append(upload.id)
+        else:
+            paths.extend((upload.temp_file_path, f"review-tasks/{upload.id}.zip"))
+            upload.temp_file_path = None
         upload.status = "failed"
         upload.error_code = "UPLOAD_SESSION_EXPIRED"
         upload.error_message = (
             "上传确认已过期，请重新上传。" if upload.preflight_json else "上传会话长时间未继续或校验超时，请重新上传。"
         )
         upload.preflight_json = None
-        upload.temp_file_path = None
         upload.finished_at = datetime.utcnow()
     db.commit()
     from services.review_upload_service import _absolute_upload_path, _unlink
     for path in paths:
         _unlink(_absolute_upload_path(path))
+    if pending_ids:
+        cleanup_terminal_upload_archives(db, pending_ids)
     return len(uploads)
+
+
+def cleanup_terminal_upload_archives(db, upload_ids=None) -> None:
+    """Retry deletion of staged ZIPs after their sessions end."""
+    from services.review_upload_service import _absolute_upload_path, _unlink
+
+    terminal = ReviewUpload.status.in_(("cancelled", "failed"))
+    archived = ReviewUpload.temp_file_path.like("review-tasks/%.zip")
+    query = select(ReviewUpload.id, ReviewUpload.temp_file_path).where(terminal, archived)
+    if upload_ids is not None:
+        query = query.where(ReviewUpload.id.in_(upload_ids))
+    paths = db.execute(query).all()
+    db.rollback()
+    deleted = [
+        upload_id for upload_id, path in paths
+        if path == f"review-tasks/{upload_id}.zip" and _unlink(_absolute_upload_path(path))
+    ]
+    if deleted:
+        begin_write(db)
+        db.execute(update(ReviewUpload).where(terminal, archived, ReviewUpload.id.in_(deleted)).values(temp_file_path=None))
+        db.commit()
