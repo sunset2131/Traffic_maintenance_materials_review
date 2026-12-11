@@ -281,7 +281,7 @@ async function uploadWithAxios(uploadId: string, file: File, onProgress: (percen
       onProgress(Math.min(100, Math.round((event.loaded * 100) / total)));
     },
   });
-  return response.data as { upload: UploadSession; task: ReviewTask; warning?: unknown };
+  return response.data as { upload: UploadSession; task?: ReviewTask; warning?: unknown };
 }
 ```
 

@@ -47,10 +47,15 @@
         @logout="emit('logout')"
       />
 
-      <div v-if="reviewSubmitting && !uploadOpen" class="mx-4 mt-3 flex items-center justify-between gap-3 rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 lg:mx-7" role="status">
+      <!-- 上传弹窗关闭时的后台状态条：进行中显示进度，待确认显示旧版文件确认提醒。 -->
+      <div v-if="!uploadOpen && (reviewSubmitting || uploadConfirmation)" class="mx-4 mt-3 flex items-center justify-between gap-3 rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 lg:mx-7" role="status">
         <div class="min-w-0">
-          <p class="truncate text-sm font-semibold text-blue-900">{{ uploadFileName }} · {{ uploadProgress }}%</p>
-          <p class="truncate text-xs text-blue-800/80">{{ uploadError || uploadStatus }}</p>
+          <p class="truncate text-sm font-semibold text-blue-900">
+            {{ uploadConfirmation && !reviewSubmitting ? `${uploadConfirmation.fileName} · 待确认` : `${uploadFileName} · ${uploadProgress}%` }}
+          </p>
+          <p class="truncate text-xs text-blue-800/80">
+            {{ uploadConfirmation && !reviewSubmitting ? '压缩包含旧版 Office 文件，请确认预审范围或重新上传。' : (uploadError || uploadStatus) }}
+          </p>
         </div>
         <button type="button" class="btn h-8 shrink-0 px-3 text-xs" @click="uploadOpen = true">查看上传</button>
       </div>
@@ -385,6 +390,8 @@
       :upload-status="uploadStatus"
       :upload-file-name="uploadFileName"
       :upload-file-size="uploadFileSize"
+      :confirmation="uploadConfirmation"
+      :notice="uploadNotice"
       :initial-domain="uploadDomain"
       :initial-system-name="uploadSystemName"
       :initial-domain-action="uploadInitialDomainAction"
@@ -392,6 +399,8 @@
       @submit-file="handleUpload"
       @cancel-upload="cancelUpload"
       @cancel-previous="recoverUploadSession(true)"
+      @confirm-upload="confirmUploadContinuation"
+      @discard-upload="discardUploadConfirmation()"
     />
 
     <SystemQuickDrawer
@@ -506,7 +515,7 @@ import { SETTINGS_GROUPS, settingsGroupKey } from './composables/useSettings'
 import {
   fetchAppFeatures,
   downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
-  createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload,
+  createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload, confirmReviewUpload,
   fetchReviewTask,
 } from './api'
 import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDomainLabel, reviewDomainOf, taskDomainText, toneClass } from './lib/format'
@@ -608,6 +617,7 @@ const uploadInitialSourceDomain = ref('')
 // 终端任务完成后强制子视图重新取数；聚合视图下仅靠 systemId/runId/域可能不变。
 const dataEpoch = ref(0)
 const uploadError = ref('')
+const uploadNotice = ref('')
 const reviewSubmitting = ref(false)
 const uploadPreparing = ref(false)
 const uploadRecoveryRequired = ref(false)
@@ -619,6 +629,9 @@ const uploadFileSize = ref(0)
 const uploadSystem = ref(null)
 // 一次上传会话的运行态；同一时刻只有一次上传，重试复用同一个对象。
 let uploadAttempt = null
+// 服务端暂存待确认的上传会话：ZIP 已落盘，等用户在「继续预审」与「修改后重新上传」之间选择。
+// 确认/取消成功前 sessionStorage 记录一直保留，刷新后靠 GET 同一会话恢复清单。
+const uploadConfirmation = ref(null)
 // 新增材料域（或新系统）提交前先自检：把待提交的内容暂存下来，确认后才真正开始上传。
 let pendingSwitchUpload = null
 const forcePassConfirming = ref(false)
@@ -1221,8 +1234,7 @@ async function saveContactsHandler(contacts) {
 // 新系统不传：材料与类别不匹配是最常见的失败原因，宁可让用户重新确认一次审核类别。
 // options.action / options.sourceDomain 用于恢复上次上传或重提失败任务时带回操作意图。
 function openUpload(mode, domain = '', name = '', options = {}) {
-  // 上传进行中再次点投递：只把弹窗弹回来展示进度，不重置状态。
-  if (reviewSubmitting.value) {
+  if (reviewSubmitting.value || uploadConfirmation.value) {
     uploadOpen.value = true
     return
   }
@@ -1251,6 +1263,7 @@ function startUpload(mode) {
     uploadInitialSourceDomain.value = ''
   }
   uploadError.value = ''
+  uploadNotice.value = ''
   uploadProgress.value = 0
   uploadedBytes.value = 0
   uploadStatus.value = ''
@@ -1406,6 +1419,7 @@ async function handleUpload(payload) {
 
 async function startUploadRequest({ file, mode, contacts, domain, system, systemName, domainAction = '', sourceDomain = '' }) {
   if (reviewSubmitting.value || uploadPreparing.value) return
+  uploadNotice.value = ''
   const targetSystem = mode === 'new' ? null : system || uploadSystem.value || selectedSystem.value
   const targetSystemId = targetSystem?.id || null
   const requestedDomain = String(domain || '')
@@ -1424,10 +1438,11 @@ async function startUploadRequest({ file, mode, contacts, domain, system, system
   try {
     if (readUploadSession()?.id) {
       await recoverUploadSession()
-      if (readUploadSession()?.id) {
-        uploadError.value = '上次上传尚未结束或状态未确认，请先处理上次上传，再提交材料。'
-        return
-      }
+    }
+    if (uploadConfirmation.value) return
+    if (readUploadSession()?.id) {
+      uploadError.value = '上次上传尚未结束或状态未确认，请先处理上次上传，再提交材料。'
+      return
     }
   } finally {
     uploadPreparing.value = false
@@ -1619,6 +1634,11 @@ async function runUpload(attempt, { file, mode, contacts, domain, systemName, sy
   const response = await putUploadContent(attempt, file)
   if (attempt.cancelling) await attempt.cancelling
   if (attempt.cancelled || attempt.queued) return
+  // 含旧版 Office 文件的 ZIP：服务端暂存会话并列出清单，等用户确认后再入队（会话记录保留供刷新恢复）。
+  if (!response.task?.id && response.upload?.status === 'awaiting_confirmation') {
+    enterUploadConfirmation(response.upload)
+    return
+  }
   if (!response.task?.id) throw new Error('服务端未返回审核任务。')
   uploadStatus.value = '上传完成，审核已排队。'
   await registerReviewTask(response.task)
@@ -1701,6 +1721,12 @@ async function reportUploadFailure(attempt, error) {
         })
         return
       }
+      // 上传响应丢失但服务端已暂存待确认：恢复清单等待用户确认，不按失败处理，也不自动取消。
+      if (upload.status === 'awaiting_confirmation') {
+        attempt.awaitingCancellation = false
+        enterUploadConfirmation(upload)
+        return
+      }
       if (upload.error_message) {
         // 业务原因优先于网络层文案。
         uploadError.value = `上传失败：${upload.error_message}`
@@ -1751,6 +1777,149 @@ function showUploadQueuedToast(warning) {
     icon: CircleCheck,
     action: { label: '查看任务', handler: () => { toast.value = null; handleNav('tasks') } },
   })
+}
+
+// ---- 待确认上传（旧版 Office 文件确认）----
+
+// 进入待确认状态：ZIP 已由服务端暂存，会话记录保留到 sessionStorage，刷新后靠 GET 恢复同一份清单。
+function enterUploadConfirmation(upload, saved = null) {
+  const id = upload?.id || saved?.id || ''
+  if (!id) return
+  if (uploadConfirmation.value?.id === id) {
+    uploadOpen.value = true
+    return
+  }
+  if (saved) {
+    uploadMode.value = saved.mode || 'new'
+    uploadSystem.value = systems.value.find((system) => system.id === saved.systemId) || null
+    uploadSystemName.value = upload.requested_system_name || saved.systemName || ''
+    uploadDomain.value = upload.requested_review_domain || saved.domain || ''
+    uploadInitialDomainAction.value = upload.material_domain_action || saved.domainAction || ''
+    uploadInitialSourceDomain.value = upload.source_review_domain || saved.sourceDomain || ''
+  }
+  uploadConfirmation.value = {
+    id,
+    fileName: upload?.file_name || saved?.fileName || uploadFileName.value || '材料',
+    fileSize: Number(upload?.file_size || saved?.fileSize || uploadFileSize.value) || 0,
+    legacyOfficeFiles: Array.isArray(upload?.legacy_office_files) ? upload.legacy_office_files.filter(Boolean) : [],
+    canContinue: upload?.can_continue === true,
+    restored: Boolean(saved),
+    confirming: false,
+    discarding: false,
+    error: '',
+  }
+  uploadError.value = ''
+  uploadNotice.value = ''
+  uploadStatus.value = ''
+  uploadOpen.value = true
+}
+
+// 会话记录与待确认面板同步：记录还在但面板没开时才提示「取消上次上传」。
+function syncRecoveryRequired() {
+  uploadRecoveryRequired.value = Boolean(readUploadSession()?.id) && !uploadConfirmation.value
+}
+
+// 释放待确认面板：清掉记录并给出后续提示（message 为空则不打扰）；确认入队、取消、过期都走这里。
+function releaseUploadConfirmation(confirmation, message, { notice = false } = {}) {
+  forgetUploadSession(confirmation.id)
+  if (uploadConfirmation.value?.id === confirmation.id) uploadConfirmation.value = null
+  uploadStatus.value = ''
+  if (message) {
+    if (notice) uploadNotice.value = message
+    else uploadError.value = message
+  }
+  syncRecoveryRequired()
+}
+
+const discardedUploadNotice = '已取消待确认上传，请重新选择压缩包。'
+
+// 确认/取消成功后发现任务已存在（幂等重试或响应丢失后接管）：注册任务并只提示一次。
+async function adoptQueuedUpload(confirmation, { task = null, taskId = '', warning = null } = {}) {
+  if (!task?.id && taskId) {
+    try {
+      ({ task } = await fetchReviewTask(taskId))
+    } catch (_error) {
+      await Promise.all([refreshActiveReviewTasks(), refreshRecentReviewTasks()])
+    }
+  }
+  if (task?.id) await registerReviewTask(task)
+  forgetUploadSession(confirmation.id)
+  if (uploadConfirmation.value?.id === confirmation.id) uploadConfirmation.value = null
+  uploadError.value = ''
+  uploadNotice.value = ''
+  uploadStatus.value = ''
+  syncRecoveryRequired()
+  uploadOpen.value = false
+  showUploadQueuedToast(warning)
+}
+
+// 「继续预审」：同一 ZIP 入队新任务并跳过旧格式文件；确认幂等，重试返回同一任务。
+async function confirmUploadContinuation() {
+  const confirmation = uploadConfirmation.value
+  if (!confirmation?.canContinue || confirmation.confirming || confirmation.discarding) return
+  confirmation.confirming = true
+  confirmation.error = ''
+  try {
+    const { upload, task, warning } = await confirmReviewUpload(confirmation.id)
+    const taskId = task?.id || upload?.review_task_id
+    if (!taskId) throw new Error('服务端未返回审核任务。')
+    await adoptQueuedUpload(confirmation, { task, taskId, warning })
+  } catch (error) {
+    await reconcileUploadConfirmation(confirmation, error, '确认继续预审失败，请重试。')
+  } finally {
+    if (uploadConfirmation.value === confirmation) confirmation.confirming = false
+  }
+}
+
+// 「修改后重新上传」：取消待确认会话并释放 ZIP；成功后表单值保留、清空文件选择，用户重新选包。
+// 防重入：确认或取消进行中时忽略再次触发。
+async function discardUploadConfirmation() {
+  const confirmation = uploadConfirmation.value
+  if (!confirmation || confirmation.confirming || confirmation.discarding) return
+  confirmation.discarding = true
+  confirmation.error = ''
+  try {
+    const { upload } = await cancelReviewUpload(confirmation.id)
+    if (upload?.status !== 'cancelled') throw new Error('服务端未确认取消。')
+    releaseUploadConfirmation(confirmation, discardedUploadNotice, { notice: true })
+  } catch (error) {
+    await reconcileUploadConfirmation(confirmation, error, '取消待确认上传失败，请重试。')
+  } finally {
+    if (uploadConfirmation.value === confirmation) confirmation.discarding = false
+  }
+}
+
+// 确认或取消的响应丢失时，以同一个上传会话的状态为准。
+async function reconcileUploadConfirmation(confirmation, error, fallbackMessage) {
+  let upload = null
+  try {
+    ({ upload } = await fetchReviewUpload(confirmation.id))
+  } catch (lookupError) {
+    if (readErrorInfo(lookupError).status === 404) {
+      releaseUploadConfirmation(confirmation, '待确认上传已过期或不存在，请重新选择压缩包。')
+      return
+    }
+    confirmation.error = `${readError(error, fallbackMessage)} 状态未确认，请稍后重试。`
+    return
+  }
+  if (upload?.status === 'awaiting_confirmation') {
+    // 队列满（429）等可重试错误：清单保留，按钮解除防重入后可再次确认。
+    confirmation.error = readError(error, fallbackMessage)
+    return
+  }
+  await settleUploadConfirmation(confirmation, upload)
+}
+
+async function settleUploadConfirmation(confirmation, upload) {
+  if (upload?.review_task_id) {
+    await adoptQueuedUpload(confirmation, { taskId: upload.review_task_id })
+    return
+  }
+  if (upload?.status === 'cancelled') {
+    releaseUploadConfirmation(confirmation, discardedUploadNotice, { notice: true })
+    return
+  }
+  releaseUploadConfirmation(confirmation, upload?.error_message ? `待确认上传已失效：${upload.error_message}` : '待确认上传已失效，请重新选择压缩包。')
 }
 
 async function cancelUpload() {
@@ -1880,18 +2049,33 @@ async function recoverUploadSession(cancelActive = false) {
     await uploadRecoveryPromise
   } finally {
     uploadRecoveryPromise = null
-    uploadRecoveryRequired.value = Boolean(readUploadSession()?.id)
+    syncRecoveryRequired()
   }
 }
 
 async function restoreUploadSession(saved, cancelActive) {
+  const confirmation = uploadConfirmation.value
+  if (confirmation?.confirming || confirmation?.discarding) return
   let upload = null
   try {
     ({ upload } = await fetchReviewUpload(saved.id))
   } catch (error) {
-    // 会话已不存在：清掉记录。其它错误（网络、服务未就绪）保留记录，下次进页面再试。
-    if (readErrorInfo(error).status === 404) forgetUploadSession(saved.id)
-    else showUploadRecoveryError(error)
+    if (confirmation && (uploadConfirmation.value !== confirmation || confirmation.confirming || confirmation.discarding)) return
+    if (readErrorInfo(error).status === 404) {
+      if (confirmation?.id === saved.id) {
+        releaseUploadConfirmation(confirmation, '待确认上传已过期或不存在，请重新选择压缩包。')
+      } else forgetUploadSession(saved.id)
+    } else showUploadRecoveryError(error)
+    return
+  }
+
+  if (confirmation && (uploadConfirmation.value !== confirmation || confirmation.confirming || confirmation.discarding)) return
+  if (upload.status === 'awaiting_confirmation') {
+    enterUploadConfirmation(upload, saved)
+    return
+  }
+  if (confirmation?.id === saved.id) {
+    await settleUploadConfirmation(confirmation, upload)
     return
   }
 

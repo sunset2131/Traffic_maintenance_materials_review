@@ -44,7 +44,7 @@
 - `POST /api/review-uploads/{id}/confirm` 返回 `202` 和现有任务响应。同一个 ZIP 在确认前已归档到对应会话的最终文件名。确认用持久记录内的文件路径及大小，入队成功后清除会话的待清理路径。
 - `DELETE` 取消待确认会话并清理 ZIP。旧版单请求入口在发现同样的旧格式文件时以 `409` 返回 `REVIEW_UPLOAD_CONFIRMATION_REQUIRED`、路径清单和改用上传会话的提示。
 
-- [ ] 增加 `test_legacy_office_upload_waits_and_confirmation_is_idempotent`，用两个不同目录的旧格式文件、一个临时文件和一个现代格式文件生成 ZIP。另覆盖无可预审文件、取消、过期、旧版入口和解压过滤。
+- [x] 增加 `test_legacy_office_upload_waits_and_confirmation_is_idempotent`，用两个不同目录的旧格式文件、一个临时文件和一个现代格式文件生成 ZIP。另覆盖无可预审文件、取消、过期、旧版入口和解压过滤。
 
 ```python
 upload_id = self._create_session(len(content))
@@ -61,10 +61,10 @@ self.assertEqual(confirmed.status_code, 202)
 self.assertEqual(self.client.post(f"{resource}/confirm").json()["task"]["id"], confirmed.json()["task"]["id"])
 ```
 
-- [ ] 运行 `localinstall\runtime\python\python.exe -B -m unittest discover -s backend/tests -p "test_review_uploads.py"`，确认新增状态、确认接口和跳过测试在现有代码上失败。
-- [ ] 实现上述服务端接口。校验通过后，普通 ZIP 和待确认 ZIP 都沿用现有的原子重命名。待确认持久化后停止唤醒审核队列。确认事务重新检查会话期限、清单、队列和业务基准。排队容量不足时保留待确认会话，取消与入队均提交后再执行后续操作。
-- [ ] 再运行上传回归，核对 Alembic 只有一个迁移头，确认现有上传和新增测试均通过。
-- [ ] 用 `git diff --check` 检查改动并提交服务端相关文件。
+- [x] 运行 `localinstall\runtime\python\python.exe -B -m unittest discover -s backend/tests -p "test_review_uploads.py"`，确认新增状态、确认接口和跳过测试在现有代码上失败。
+- [x] 实现上述服务端接口。校验通过后，普通 ZIP 和待确认 ZIP 都沿用现有的原子重命名。待确认持久化后停止唤醒审核队列。确认事务重新检查会话期限、清单、队列和业务基准。排队容量不足时保留待确认会话，取消与入队均提交后再执行后续操作。
+- [x] 再运行上传回归，核对 Alembic 只有一个迁移头，确认现有上传和新增测试均通过。
+- [x] 用 `git diff --check` 检查改动并提交服务端相关文件。
 
 ### 任务 2 · 上传弹窗与恢复
 
@@ -75,7 +75,7 @@ self.assertEqual(self.client.post(f"{resource}/confirm").json()["task"]["id"], c
 - `frontend/src/components/system/UploadModal.vue` 在原上传会话区域显示文件相对路径和两个动作，复用 AppModal 的现有样式和焦点管理。
 - `docs/frontend-api-guide.md` 补充 `200` 待确认、`202` 已入队及兼容入口返回行为。
 
-- [ ] 在前端工作流检查中记录预期。上传完成后给出清单和「继续预审」「修改后重新上传」。`can_continue=false` 时只给出重新上传。确认期间按钮防重复点击，确认失败仍能显示清单及原因。修改后重新上传时清空 ZIP 选择，保持系统名、材料域和负责人。刷新页面后能重新打开同一次待确认上传。
-- [ ] 实现响应分支和确认交互。待确认分支在通用上传失败处理前处理，避免把仍可继续的会话自动取消。无旧格式的普通流程复用现有任务注册代码。
-- [ ] 在 `frontend` 运行 `npm run build`，并验证普通包、混合包、仅旧格式、刷新和修改后重新上传五条流程。
-- [ ] 检查工作区只包含本功能改动并提交前端与文档。
+- [x] 上传完成后给出清单和「继续预审」「修改后重新上传」。`can_continue=false` 时禁用继续预审。确认期间按钮防重复点击，确认失败仍能显示清单及原因。修改后重新上传时清空 ZIP 选择，保留当前页面的业务表单。刷新页面后恢复同一次待确认上传及审核范围。
+- [x] 实现响应分支和确认交互。待确认分支在通用上传失败处理前处理，避免把仍可继续的会话自动取消。无旧格式的普通流程复用现有任务注册代码。
+- [x] 在 `frontend` 运行 `npm run build`，并验证普通包、混合包、仅旧格式、刷新和修改后重新上传五条流程。
+- [x] 检查提交范围，仅提交本功能的前端与文档改动。

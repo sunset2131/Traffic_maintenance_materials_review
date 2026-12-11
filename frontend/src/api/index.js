@@ -92,7 +92,7 @@ export function fetchSettingsHistory(params, signal) {
   return api.get('/settings/history', { params, signal }).then((response) => response.data)
 }
 
-// 材料投递走上传会话：先创建会话，再以原始 ZIP 二进制上传内容，校验通过后服务端自动创建审核任务。
+// 材料投递走上传会话：先创建会话，再上传 ZIP。校验后服务端返回已入队任务或待确认清单。
 // 内容请求不是 multipart，也不要把整个文件读进 JSON；进度只能取 Axios/XHR 的上传回调。
 export function createReviewUpload(payload) {
   return api.post('/review-uploads', payload).then((response) => response.data)
@@ -117,6 +117,11 @@ export function fetchReviewUpload(uploadId) {
 
 export function cancelReviewUpload(uploadId) {
   return api.delete(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000 }).then((response) => response.data)
+}
+
+// 待确认上传的「继续预审」：POST 无请求体；202 返回与普通入队相同的任务响应，幂等重试返回同一任务。
+export function confirmReviewUpload(uploadId) {
+  return api.post(`/review-uploads/${encodeURIComponent(uploadId)}/confirm`, undefined, { timeout: 15000 }).then((response) => response.data)
 }
 
 // 提取、监控这一族接口的范围参数：带 run_id 表示看该历史轮次，此时不再传单域，
