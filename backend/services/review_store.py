@@ -679,15 +679,16 @@ def get_system_review_summary(db: Session, system_id: int, review_domain: str | 
     failed = sum(int(run.failed or 0) for run in selected)
     weighted_scores = [(float(run.average_score), max(int(run.total or 0), 1)) for run in selected if run.average_score is not None]
     coverage = [(float(run.coverage_rate), max(int(run.total or 0), 1)) for run in selected if run.coverage_rate is not None]
+    domains = [run_to_dict(run) for run in selected]
     return {
         "system_id": system_id,
         "review_domain": category or "all",
         "review_domains": [stored_review_domain(run.review_domain, run.domain) for run in selected],
-        "domains": [run_to_dict(run) for run in sorted(selected, key=lambda item: stored_review_domain(item.review_domain, item.domain))],
+        "domains": domains,
         "total": total,
         "passed": passed,
         "failed": failed,
-        "warning_count": sum(run_to_dict(run)["warning_count"] for run in selected),
+        "warning_count": sum(domain["warning_count"] for domain in domains),
         "review_types": sorted({run.review_type for run in selected}),
         "average_score": round(sum(score * weight for score, weight in weighted_scores) / sum(weight for _, weight in weighted_scores), 2) if weighted_scores else None,
         "coverage_rate": round(sum(value * weight for value, weight in coverage) / sum(weight for _, weight in coverage), 4) if coverage else None,

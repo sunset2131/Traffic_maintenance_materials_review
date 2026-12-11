@@ -331,6 +331,10 @@ class MilestoneSummaryTest(unittest.TestCase):
             self.assertIn("report", compact)
             self.assertNotIn("items", compact)
             self.assertIn("items", client.get(f"/api/review-runs/{first}").json())
+            with self.Session.begin() as db:
+                db.get(ReviewRun, first).created_at = datetime(2026, 1, 1, microsecond=500_000)
+            results = client.get("/api/milestones", params={"view": "feed", "limit": 2}).json()["items"]
+            self.assertEqual([item["review_run_id"] for item in results], [first, second])
 
     def test_feed_updates_replace_finished_task_with_run(self):
         from services.authentication import Session

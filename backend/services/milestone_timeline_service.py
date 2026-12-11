@@ -153,7 +153,10 @@ def _materialize(db, queries, run_ids, task_ids, *, facts=False, replacement_tas
                 event.setdefault(field, [])
         else:
             event["has_details"] = event["review_run_id"] is not None
-    return sorted(events, key=lambda event: (event["event_at"] or "", event["event_id"]), reverse=True)
+    earliest = datetime.min.replace(tzinfo=UTC)
+    return sorted(events, key=lambda event: (
+        datetime.fromisoformat(event["event_at"]) if event["event_at"] else earliest, event["event_id"],
+    ), reverse=True)
 
 
 def _events_for_keys(db, queries, keys, *, facts=False):
