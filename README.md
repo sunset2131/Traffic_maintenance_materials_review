@@ -160,7 +160,7 @@ localinstall\runtime\python\python.exe -c "import pymupdf,pythoncom,win32com.cli
 
 ## 配置说明
 
-在工作台打开「系统设置」或访问 `/settings`。内网使用者可维护审核 AI、资产问答 AI、邮件、通知、Office 工具、审核限制及部署参数。运行时字段用于保存后新开始的工作，数据库地址、端口等字段由页面写入 `.env`，并标出重启或重新构建要求。接口、密钥配置和服务器升级步骤见[运行设置接口与部署](docs/runtime-settings.md)。
+在工作台打开「系统设置」或访问 `/settings`。内网使用者可维护审核 AI、资产问答 AI、邮件、通知、通用文档解析服务、审核限制及部署参数。运行时字段用于保存后新开始的工作，数据库地址、端口等字段由页面写入 `.env`，并标出重启或重新构建要求。接口、密钥配置和服务器升级步骤见[运行设置接口与部署](docs/runtime-settings.md)。
 
 后端启动时读取项目根目录 `.env`，但不会覆盖系统环境变量。前端 Vite 从项目根目录读取端口和代理配置。完整变量与默认值见 [.env.example](./.env.example)。
 
@@ -174,7 +174,7 @@ localinstall\runtime\python\python.exe -c "import pymupdf,pythoncom,win32com.cli
 | 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL`、`AI_THINKING_TYPE`、`AI_REASONING_EFFORT` | 配置审核模型和思考模式 |
 | 审核限制 | `AI_TIMEOUT`、`AI_TOTAL_TIMEOUT`、`AI_MAX_RETRIES`、`REVIEW_*` | 配置 AI 超时、重试、上传大小、任务队列和检查项并发 |
 | 请求并发 | `API_UPLOAD_CONCURRENCY`、`API_HEAVY_CONCURRENCY` | 控制上传接收和重请求并发；超限返回 429 |
-| 材料解析 | `MATERIAL_CLASSIFICATION_*`、`MATERIAL_PRIVACY_REDACTION_ENABLED`、`OFFICE_*`、`ANTIWORD_*`、`ZIP_FILENAME_ENCODING` | 控制证据分类、脱敏、Office 转换和 ZIP 编码 |
+| 材料解析 | `MATERIAL_CLASSIFICATION_*`、`MATERIAL_PRIVACY_REDACTION_ENABLED`、`DOCUMENT_SERVICE_URL`、`DOCUMENT_SERVICE_TOKEN`、`OFFICE_*`、`ANTIWORD_*`、`ZIP_FILENAME_ENCODING` | 控制证据分类、脱敏、可选独立文档解析服务（成对配置，见[运行设置接口与部署](docs/runtime-settings.md)）、本机 Office 转换和 ZIP 编码 |
 | 通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 控制审核结果邮件 |
 | 资产问答 | `ASSET_QA_ENABLED`、`ASSET_QA_AI_*` | 可选启用 PostgreSQL 台账问答，详见资产检索文档 |
 

@@ -17,6 +17,7 @@ import re
 from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH, setting, settings_scope
 from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
+from services.document_text_service import TextServiceError
 from services.handover_security import scrub_secret
 
 from .ai_client import create_chat_completion
@@ -228,6 +229,8 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
             break
         try:
             candidates = docs if level == 3 else material_index.retrieve({**check_item, "required_fields": missing}, synonyms or {}, level=level, directory=directory, limit=setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
+        except TextServiceError:
+            raise
         except Exception:
             logger.warning("材料索引检索失败，回退原检查项目录全文。", exc_info=True)
             continue

@@ -6,9 +6,29 @@ export const SETTINGS_GROUPS = {
   asset_qa: '资产问答 AI',
   mail: '邮件通道',
   notifications: '通知策略',
-  document_tools: '文档工具',
+  document_tools: '通用文档解析服务',
   review: '审核与任务',
   deployment: '部署参数',
+}
+
+// 通用文档解析服务的地址与凭证必须成对校验；探针只接受这两个字段的草稿。
+export const DOCUMENT_SERVICE_PROBE = 'document_service'
+export const DOCUMENT_SERVICE_FIELDS = Object.freeze(['DOCUMENT_SERVICE_URL', 'DOCUMENT_SERVICE_TOKEN'])
+const DOCUMENT_SERVICE_FIELD_SET = new Set(DOCUMENT_SERVICE_FIELDS)
+const LOCKED_STATUSES = new Set(['locked', 'process_override'])
+const PROCESS_SOURCES = new Set(['process', 'process_env', 'deployment_env'])
+
+export function isDocumentServiceField(field) {
+  return DOCUMENT_SERVICE_FIELD_SET.has(typeof field === 'string' ? field : field?.key)
+}
+
+// 部署环境提供的地址或 Token 由部署维护，不能从页面改写。
+// 兼容后端后续显式给出的 locked 标志和既有的 process 来源。
+export function documentServiceFieldLocked(field) {
+  if (!isDocumentServiceField(field)) return false
+  if (field.locked === true) return true
+  if (field.locked === false) return false
+  return LOCKED_STATUSES.has(field.status) || PROCESS_SOURCES.has(field.source)
 }
 
 const LIVE = 'live'
@@ -209,6 +229,9 @@ export function settingsGroupKey(key) {
 }
 
 export function settingsSection(field) {
+  // 文档服务的部署锁定字段仍归入即时配置区，并以只读方式展示；
+  // 不能沿用通用流程把它们当作可写入 .env 的备用值。
+  if (documentServiceFieldLocked(field)) return LIVE
   if (field.apply_action !== LIVE) return FILE
   return settingsSourceLabel(field.source) === '部署环境' ? STANDBY : LIVE
 }
@@ -237,12 +260,12 @@ export function settingsFieldValue(field) {
 }
 
 function fieldChange(field, draft) {
-  if (!draft) return null
+  if (!draft || documentServiceFieldLocked(field)) return null
   if (draft.action === 'restore_file') return draft
 
   const { value } = draft
   const current = settingsFieldValue(field)
-  if (field.secret && !value.trim()) return null
+  if (field.secret && !String(value ?? '').trim()) return null
   if (value === current) return null
 
   const type = settingsFieldType(field)
@@ -301,6 +324,8 @@ export function useSettings(groupKey) {
   const reloadStatus = computed(() => settings.value?.reload)
   const testOutcome = ref(null)
   const testError = ref(null)
+  const documentServiceEdits = computed(() => edits.value.filter(({ field }) => isDocumentServiceField(field)))
+  const documentServiceDirty = computed(() => documentServiceEdits.value.length > 0)
   const history = ref(null)
   const historyLoading = ref(false)
   const historyError = ref('')
@@ -313,7 +338,13 @@ export function useSettings(groupKey) {
     if (saveError.value?.fields) delete saveError.value.fields[key]
     if (testError.value?.fields) delete testError.value.fields[key]
     saveNotice.value = null
-    if (testOutcome.value?.mode === 'draft') testOutcome.value = null
+    // 服务地址、Token 或其恢复动作一旦变化，旧的服务连接结果不再可信。
+    if (isDocumentServiceField(key)) {
+      testOutcome.value = null
+      if (testError.value?.probe === DOCUMENT_SERVICE_PROBE) testError.value = null
+    } else if (testOutcome.value?.mode === 'draft') {
+      testOutcome.value = null
+    }
   }
 
   function discard() {
@@ -361,16 +392,22 @@ export function useSettings(groupKey) {
     }, (error) => { loadError.value = settingsError(error, '无法读取设置，请重试。').message })
   }
 
-  function changesFor(section) {
-    const selected = edits.value.filter(({ field }) => !section || settingsSection(field) === section)
+  function changesFor(section, keys) {
+    const allowed = Array.isArray(keys) ? new Set(keys) : null
+    const selected = edits.value.filter(({ field }) => (
+      (!section || settingsSection(field) === section) && (!allowed || allowed.has(field.key))
+    ))
     const fields = Object.fromEntries(selected.filter(({ change }) => change.error).map(({ field, change }) => [field.key, change.error]))
     if (Object.keys(fields).length) return { error: { message: '请修正标记的设置项。', fields } }
     return { changes: Object.fromEntries(selected.map(({ field, change }) => [field.key, change])) }
   }
 
-  async function save(section) {
+  // keys 用于局部保存（如文档服务地址与 Token）：只提交并清理这些字段的草稿，
+  // 同一分组里其他字段的草稿继续保留，仍可由整组保存提交。
+  async function save(section, keys) {
     if (![LIVE, FILE, STANDBY].includes(section) || busy.value || !group.value || saveError.value?.conflict) return
-    const { changes, error } = changesFor(section)
+    const scope = Array.isArray(keys) ? new Set(keys) : null
+    const { changes, error } = changesFor(section, scope ? [...scope] : undefined)
     if (error) {
       saveError.value = error
       return
@@ -383,8 +420,12 @@ export function useSettings(groupKey) {
       saveNotice.value = null
       const data = await saveSettingsGroup(key, { group_version: version, effective_version, file_version, changes }, signal)
       if (signal.aborted) return
-      for (const field of group.value.fields) {
-        if (settingsSection(field) === section) delete drafts.value[field.key]
+      if (scope) {
+        for (const fieldKey of Object.keys(changes)) delete drafts.value[fieldKey]
+      } else {
+        for (const field of group.value.fields) {
+          if (settingsSection(field) === section) delete drafts.value[field.key]
+        }
       }
       settings.value = data
       testOutcome.value = null
@@ -407,24 +448,36 @@ export function useSettings(groupKey) {
     }, (error) => { reloadError.value = settingsError(error, '重载失败，请检查 .env 后重试。') })
   }
 
-  async function test(mode, recipient) {
+  async function test(mode, recipient, options = {}) {
     if (busy.value || !group.value) return
+    const probe = options.probe || ''
+    const keys = Array.isArray(options.fields)
+      ? options.fields
+      : probe === DOCUMENT_SERVICE_PROBE ? DOCUMENT_SERVICE_FIELDS : null
     testOutcome.value = null
     testError.value = null
-    const { changes, error } = mode === 'draft' ? changesFor(LIVE) : { changes: {} }
+    const { changes, error } = mode === 'draft' ? changesFor(LIVE, keys) : { changes: {} }
     if (error) {
-      testError.value = error
+      testError.value = { ...error, probe }
       return
     }
     if (mode === 'draft' && !Object.keys(changes).length) return
 
     const payload = { mode, changes }
+    if (probe) payload.probe = probe
+    // 文档服务的草稿探针和保存使用同一组版本字段，由后端在同一快照上校验。
+    if (mode === 'draft' && probe === DOCUMENT_SERVICE_PROBE) {
+      const { version, effective_version, file_version } = group.value
+      Object.assign(payload, { group_version: version, effective_version, file_version })
+    }
     if (recipient) payload.recipient = recipient
     const key = group.value.key
     return perform('test', async (signal) => {
       const data = await testSettingsGroup(key, payload, signal)
-      if (!signal.aborted) testOutcome.value = { ...data, mode, sentMail: Boolean(recipient) }
-    }, (error) => { testError.value = settingsError(error, '测试请求失败，请检查服务状态后重试。') })
+      if (!signal.aborted) testOutcome.value = { ...data, mode, sentMail: Boolean(recipient), probe }
+    }, (error) => {
+      testError.value = { ...settingsError(error, '测试请求失败，请检查服务状态后重试。'), probe }
+    })
   }
 
   async function loadHistory({ group: filter, offset = 0 } = {}) {
@@ -453,8 +506,8 @@ export function useSettings(groupKey) {
   })
 
   return {
-    settings, group, drafts, edits, dirty, testableDirty, busy, loadError, saveError, saveNotice,
-    reloadError, reloadStatus, testOutcome, testError, history, historyLoading, historyError,
-    setDraft, discard, load, save, reload, test, loadHistory,
+    settings, group, drafts, edits, dirty, testableDirty, documentServiceEdits, documentServiceDirty,
+    busy, loadError, saveError, saveNotice, reloadError, reloadStatus, testOutcome, testError,
+    history, historyLoading, historyError, setDraft, discard, load, save, reload, test, loadHistory,
   }
 }

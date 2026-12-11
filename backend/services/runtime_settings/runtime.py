@@ -13,6 +13,16 @@ from . import store
 from .boundary import configure_bootstrap_targets, validate_target
 from .catalog import FIELDS, GROUPS, SettingsError, configured_value, resolve_values
 from .deployment import validate_deployment
+from .document_service_settings import (
+    DOCUMENT_SERVICE_FIELDS,
+    SNAPSHOT_KEYS,
+    TOKEN_FIELD,
+    URL_FIELD,
+    file_token_reused,
+    resolve_document_settings,
+    validate_token,
+)
+from .document_service_target import normalize_base_url
 from .env_file import read_env_file, save_env, update_text
 
 
@@ -22,6 +32,9 @@ TARGETS = {
     "SMTP_HOST": ("SMTP_PASSWORD",),
     "HANDOVER_PROFILE_AI_BASE_URL": ("HANDOVER_PROFILE_AI_API_KEY",),
 }
+DOCUMENT_GROUP = "document_tools"
+# Authenticate URL and token records under a separate name from raw credentials.
+DOCUMENT_CREDENTIAL = "DOCUMENT_SERVICE_TOKEN:binding"
 
 
 def _settings_encryption_key(process_env, file_values):
@@ -58,26 +71,44 @@ class SettingsRuntime:
         encoded = value if isinstance(value, bytes) else json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
         return hmac.new(self.token_key, encoded, hashlib.sha256).hexdigest()
 
-    def _values(self, environment, rows):
+    def _values(self, environment, rows, *, draft_credential=None):
         overrides = {}
         for row in rows.values():
             overrides.update(row["values_json"])
+            if TOKEN_FIELD in row["values_json"]:
+                overrides[TOKEN_FIELD] = None
             for key, ciphertext in row["secrets_json"].items():
                 if not configured_value(self.process_env, key)[1]:
-                    overrides[key] = store.decrypt_value(key, ciphertext, self.encryption_key)
-        return resolve_values(self.process_env, environment.values, overrides)
+                    if key == TOKEN_FIELD:
+                        overrides[key] = self._document_credential(ciphertext)
+                    else:
+                        overrides[key] = store.decrypt_value(key, ciphertext, self.encryption_key)
+        if draft_credential is not None:
+            overrides[TOKEN_FIELD] = draft_credential
+        document = resolve_document_settings(self.process_env, environment.values, overrides)
+        values, sources = resolve_values(self.process_env, environment.values, overrides, document_service=document)
+        return values, sources, document
+
+    def _document_credential(self, ciphertext):
+        try:
+            if isinstance(ciphertext, str):
+                return json.loads(store.decrypt_value(DOCUMENT_CREDENTIAL, ciphertext, self.encryption_key))
+        except (ValueError, RecursionError):
+            pass
+        return None
 
     def _publish(self, environment, rows):
-        values, sources = self._values(environment, rows)
-        self._install(environment, rows, values, sources)
+        self._install(environment, rows, *self._values(environment, rows))
 
-    def _install(self, environment, rows, values, sources):
+    def _install(self, environment, rows, values, sources, document):
         self.environment = environment
         self.rows = rows
         self.effective = values
         self.sources = sources
+        self.document = document
         self.active = MappingProxyType({
-            key: value for key, value in values.items() if FIELDS[key].apply_action == "live"
+            key: value for key, value in values.items()
+            if key in SNAPSHOT_KEYS or FIELDS[key].apply_action == "live"
         })
 
     def refresh(self, *, force=False, client="", wait_for_stability=False):
@@ -90,7 +121,8 @@ class SettingsRuntime:
                     return
                 if not force and environment.content == self.attempted_content:
                     return
-                values, sources = self._values(environment, self.rows)
+                values, sources, document = self._values(environment, self.rows)
+                self._validate_document_reload(environment, document)
                 edited = {key for key, field in FIELDS.items() if field.apply_action == "live"
                           and values[key] != self.effective[key]}
                 for target, credentials in TARGETS.items():
@@ -105,7 +137,7 @@ class SettingsRuntime:
                 self._validate_live(values, edited, {}, from_file=True)
                 if edited:
                     self._record_reload(edited, client)
-                self._install(environment, self.rows, values, sources)
+                self._install(environment, self.rows, values, sources, document)
                 self.attempted_content = environment.content
                 self.observed_content = environment.content
                 self.reload_state = {"status": "ok", "message": ""}
@@ -117,6 +149,16 @@ class SettingsRuntime:
                 self.reload_state = {"status": "error", "message": str(error), "fields": error.fields}
                 if force:
                     raise
+
+    def _validate_document_reload(self, environment, document):
+        previous = self.environment.values
+        current = environment.values
+        if file_token_reused(previous, current):
+            raise SettingsError("更换文件中的文档解析服务基址时须同时更新 Token。", fields={
+                TOKEN_FIELD: "请在文件中配置新基址对应的 Token。",
+            })
+        if document.errors and any(previous.get(key) != current.get(key) for key in DOCUMENT_SERVICE_FIELDS):
+            raise SettingsError("文档解析服务配置校验失败。", fields=document.errors)
 
     def _record_reload(self, edited, client):
         with self.session_factory.begin() as db:
@@ -136,9 +178,12 @@ class SettingsRuntime:
             groups.add("mail")
         if group == "mail":
             groups.add("notifications")
-        return self._token({
+        version = {
             key: [values[key], sources[key]] for key, field in FIELDS.items() if field.group in groups
-        })
+        }
+        if group == DOCUMENT_GROUP:
+            version.update({key: values[key] for key in SNAPSHOT_KEYS})
+        return self._token(version)
 
     def view(self):
         with self.lock:
@@ -194,7 +239,8 @@ class SettingsRuntime:
                 data["file_secret_configured"] = bool(raw)
             elif found:
                 try:
-                    data["file_value"] = _display_value(key, field.parse(raw))
+                    value = normalize_base_url(raw) if key == URL_FIELD and raw else field.parse(raw)
+                    data["file_value"] = _display_value(key, value)
                 except ValueError:
                     data["file_value_error"] = True
         return data
@@ -213,13 +259,22 @@ class SettingsRuntime:
             if field.status == "deprecated":
                 errors[key] = "该设置已废弃。"
                 continue
+            if key in DOCUMENT_SERVICE_FIELDS and configured_value(self.process_env, key)[1]:
+                errors[key] = "此字段由进程环境锁定，请在部署中修改。"
+                continue
             if not isinstance(change, dict):
                 errors[key] = "设置操作无效。"
                 continue
             action = change.get("action")
             try:
                 if action == "set" and set(change) == {"action", "value"}:
-                    result[key] = field.parse(change["value"])
+                    value = change["value"]
+                    if key == URL_FIELD:
+                        result[key] = normalize_base_url(value)
+                    elif key == TOKEN_FIELD:
+                        result[key] = validate_token(value)
+                    else:
+                        result[key] = field.parse(value)
                 elif action == "restore_file" and field.apply_action == "live" and set(change) == {"action"}:
                     result[key] = None
                 else:
@@ -230,18 +285,52 @@ class SettingsRuntime:
             raise SettingsError("请检查设置字段。", fields=errors)
         return result
 
-    def _set_values(self, row, edits, *, encrypted=True):
+    def _set_values(self, row, edits, *, encrypted=True, document_url=""):
         plain, secured = dict(row["values_json"]), dict(row["secrets_json"])
         for key, value in edits.items():
             if value is None:
                 plain.pop(key, None)
                 secured.pop(key, None)
             elif FIELDS[key].secret and encrypted:
-                secured[key] = store.encrypt_value(key, value, self.encryption_key)
+                if key == TOKEN_FIELD:
+                    plain.pop(key, None)
+                    value = json.dumps({"url": document_url, "token": value})
+                name = DOCUMENT_CREDENTIAL if key == TOKEN_FIELD else key
+                secured[key] = store.encrypt_value(name, value, self.encryption_key)
             else:
                 secured.pop(key, None)
-                plain[key] = value
+                if key == TOKEN_FIELD:
+                    plain.pop(key, None)
+                else:
+                    plain[key] = value
         return {**row, "values_json": plain, "secrets_json": secured, "version": row["version"] + 1}
+
+    def _prepare_document_edits(self, edits, document):
+        token = edits.get(TOKEN_FIELD)
+        if token is not None and token == document.token and document.errors:
+            raise SettingsError("修复文档解析服务配对时须提供新 Token。", fields={
+                TOKEN_FIELD: "请使用与当前值不同的 Token。",
+            })
+        if URL_FIELD not in edits:
+            return edits, document.url
+        url = edits[URL_FIELD]
+        if url is None:
+            if token is not None:
+                raise SettingsError("恢复服务基址时会同时恢复部署 Token。", fields={
+                    TOKEN_FIELD: "请一起恢复文件配置，或使用当前基址轮换 Token。",
+                })
+            return {**edits, TOKEN_FIELD: None}, ""
+        if url != document.url and (token is None or token == document.token):
+            raise SettingsError("更换服务基址时须同时提供新 Token。", fields={
+                TOKEN_FIELD: "请输入与新基址配对的不同 Token。",
+            })
+        if url == document.url and TOKEN_FIELD in edits:
+            edits = {key: value for key, value in edits.items() if key != URL_FIELD}
+        return edits, url
+
+    def _validate_document_edits(self, document, edits):
+        if document.errors and not DOCUMENT_SERVICE_FIELDS.isdisjoint(edits):
+            raise SettingsError("文档解析服务配置校验失败。", fields=document.errors)
 
     def _validate_live(self, values, edited, provided, *, from_file=False):
         for field, credential_fields in TARGETS.items():
@@ -325,23 +414,25 @@ class SettingsRuntime:
         with self.session_factory.begin() as db:
             store.lock_group(db, group)
             rows = store.load_groups(db)
-            previous, sources = self._values(self.environment, rows)
+            previous, sources, document = self._values(self.environment, rows)
             self._guard(group, payload, rows, previous, sources)
-            row = self._set_values(rows[group], edits)
+            edits, document_url = self._prepare_document_edits(edits, document)
+            row = self._set_values(rows[group], edits, document_url=document_url)
             rows[group] = row
-            values, sources = self._values(self.environment, rows)
+            values, sources, document = self._values(self.environment, rows)
+            self._validate_document_edits(document, edits)
             edited = {key for key in edits if values[key] != previous[key]}
             self._validate_live(values, edited, edits)
             if "NOTIFICATION_ENABLED" in edited:
                 _discard_pending_notifications(db)
             store.update_group(db, group, row["version"], row["values_json"], row["secrets_json"])
             store.add_event(db, group, edits, "web", client, "runtime")
-        self._install(self.environment, rows, values, sources)
+        self._install(self.environment, rows, values, sources, document)
 
     def _save_file(self, group, payload, edits, client):
         self._guard(group, payload, self.rows, self.effective, self.sources)
         candidate = update_text(self.environment, edits)
-        values, sources = self._values(candidate, self.rows)
+        values, sources, document = self._values(candidate, self.rows)
         file_values = {**values, **edits}
         validate_deployment(file_values, self.effective, edits, self.path.parent, self.bootstrap)
         edited = {key for key in edits if file_values[key] != self.effective[key] and FIELDS[key].apply_action == "live"}
@@ -349,7 +440,7 @@ class SettingsRuntime:
         save_env(self.path, self.environment, candidate)
         self.attempted_content = candidate.content
         self.observed_content = candidate.content
-        self._install(candidate, self.rows, values, sources)
+        self._install(candidate, self.rows, values, sources, document)
         try:
             with self.session_factory.begin() as db:
                 store.add_event(db, group, edits, "web", client, "file")
@@ -358,21 +449,59 @@ class SettingsRuntime:
 
     def probe_values(self, group, mode, raw_edits):
         with self.lock:
-            if group not in GROUPS or mode not in {"saved", "draft"}:
+            if group not in GROUPS or mode not in ("saved", "draft"):
                 raise SettingsError("设置测试参数无效。")
             if mode == "saved" or not raw_edits:
                 return dict(self.effective)
             edits = self._instructions(group, raw_edits)
             if any(FIELDS[key].apply_action != "live" for key in edits):
                 candidate = update_text(self.environment, edits)
-                values, _ = self._values(candidate, self.rows)
+                values, _, _ = self._values(candidate, self.rows)
                 validate_deployment(values, self.effective, edits, self.path.parent, self.bootstrap)
                 return values
-            current = self.rows.get(group, {"version": 0, "values_json": {}, "secrets_json": {}})
-            row = self._set_values(current, edits, encrypted=False)
-            values, _ = self._values(self.environment, {**self.rows, group: row})
-            self._validate_live(values, {key for key in edits if values[key] != self.effective[key]}, edits)
-            return values
+            return self._draft_runtime_values(group, edits, self.rows, self.effective, self.document)
+
+    def document_probe_values(self, payload):
+        with self.lock:
+            mode = payload.get("mode")
+            if mode == "saved":
+                return dict(self.active)
+            if mode != "draft":
+                raise SettingsError("请选择测试已保存配置或草稿。")
+            edits = self._instructions(DOCUMENT_GROUP, payload.get("changes"))
+            other_fields = edits.keys() - DOCUMENT_SERVICE_FIELDS
+            if other_fields:
+                raise SettingsError("文档解析服务草稿只能包含基址和 Token。", fields={
+                    key: "该字段不属于文档解析服务测试。" for key in other_fields
+                })
+            try:
+                current = read_env_file(self.path)
+            except SettingsError as error:
+                if error.status == 503:
+                    raise
+                current = None
+            if (
+                current is None
+                or current.content != self.environment.content
+                or payload.get("file_version") != self._token(self.environment.content)
+            ):
+                raise SettingsError("文件配置已更新，请重新加载后再测试。", status=409)
+            with self.session_factory() as db:
+                rows = store.load_groups(db)
+            previous, sources, document = self._values(self.environment, rows)
+            self._guard(DOCUMENT_GROUP, payload, rows, previous, sources)
+            return self._draft_runtime_values(DOCUMENT_GROUP, edits, rows, previous, document)
+
+    def _draft_runtime_values(self, group, edits, rows, previous, document):
+        edits, document_url = self._prepare_document_edits(edits, document)
+        current = rows.get(group, {"version": 0, "values_json": {}, "secrets_json": {}})
+        row = self._set_values(current, edits, encrypted=False)
+        token = edits.get(TOKEN_FIELD)
+        draft_credential = {"url": document_url, "token": token} if token is not None else None
+        values, _, document = self._values(self.environment, {**rows, group: row}, draft_credential=draft_credential)
+        self._validate_document_edits(document, edits)
+        self._validate_live(values, {key for key in edits if values[key] != previous[key]}, edits)
+        return values
 
     def history(self, group, limit, offset):
         with self.session_factory() as db:

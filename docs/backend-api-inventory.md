@@ -468,7 +468,15 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 ## 运行设置接口
 
-设置页使用 `GET /api/settings`、`PATCH /api/settings/groups/{group}`、`POST /api/settings/reload-env`、`POST /api/settings/groups/{group}/test` 和 `GET /api/settings/history`。字段版本、内网访问规则、配置恢复及部署说明见[运行设置接口与部署](runtime-settings.md)。
+设置页使用 `GET /api/settings`、`PATCH /api/settings/groups/{group}`、`POST /api/settings/reload-env`、`POST /api/settings/groups/{group}/test` 和 `GET /api/settings/history`。字段版本、内网访问规则、配置恢复及部署说明见[运行设置接口与部署](runtime-settings.md)。`document_tools` 分组现名为「通用文档解析服务」，其服务地址与 Token 字段、配对校验和服务探针契约见下文。
+
+### 通用文档解析服务字段与测试
+
+`document_tools` 分组在原有本机工具字段之外提供 `DOCUMENT_SERVICE_URL`（服务接口地址）和 `DOCUMENT_SERVICE_TOKEN`（访问 Token，秘密字段）。`GET /api/settings` 中 Token 仅以 `secret_configured`、`next_secret_configured`、`file_secret_configured` 表示配置状态，地址返回经过校验的基址；Token 明文不出现在任何设置响应、历史记录或日志中，历史仅记录字段名。
+
+- 保存（`PATCH /api/settings/groups/document_tools`）：地址与 Token 按规范化基址成对校验。同一基址可只提交新 Token（同址轮换）；更换基址必须同时提交与当前值不同、且与新基址配对的 Token；对基址使用 `restore_file` 会同时移除两个字段的网页覆盖，使用配套的部署配置，仅恢复 Token 时也校验其绑定基址等于当前基址。进程环境提供的字段只读，网页提交改写返回 `422` 及具体字段。仅由进程提供基址时，管理员可为该地址设置或轮换网页 Token。`.env` 文件层凭证仅在其绑定基址等于生效基址时可用。错配、格式无效为 `422`，版本过期为 `409`。保存只校验配置，连通验证由测试触发。
+- 测试（`POST /api/settings/groups/document_tools/test`）：文档服务探针需携带 `"probe":"document_service"`。`{"mode":"saved"}` 读取当前有效配置，`changes` 可为空；`{"mode":"draft"}` 需携带同样的 `group_version`、`effective_version`、`file_version` 和只含这两个字段操作的 `changes`，探针在同一快照上校验版本并模拟保存，拒绝过期草稿。流程为先查 `GET /health/ready`，再用合成 DOCX 验证 Token 与解析契约，结果以 `200` 返回 `{"status":...,"message":...,"code":...?,"request_id":...?}`；`status` 取 `ok`、`not_configured`、`invalid_config`、`unreachable`、`timeout`、`auth_failed`、`unavailable`、`busy`、`protocol_error`。上游 `401` 为 `auth_failed`，平台管理员会话失效仍是平台自身的 `401`。省略 `probe` 时执行原有的本机工具检查。草稿字段错误 `422`、版本冲突 `409`、探针限流 `429`。探针仅在内存使用候选值，不保存修改，也不发送真实材料。
+- 服务与限额：审核 TXT 已接入该服务，审核、索引和证据预览的生产切换由后续任务实施。平台客户端上传限单文件 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束；独立服务实例的部署限额为单文件 40 MiB、300 页。错误分类、请求 ID 与重试规则见[通用文档解析服务接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)。
 
 ## 负责人接口
 

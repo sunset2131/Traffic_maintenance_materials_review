@@ -319,8 +319,23 @@
                     :draft="drafts[field.key]"
                     :error="fieldError(field.key)"
                     :busy="Boolean(busy)"
-                    @change="setDraft(field.key, $event)"
+                    :force-locked="serviceFieldLocked(field)"
+                    @change="handleFieldChange(field.key, $event)"
                   />
+                </div>
+
+                <div v-if="block.key.endsWith('-service') && servicePairingWarning" class="settings-note flex-wrap" role="status">
+                  <Info :size="14" class="mt-0.5 shrink-0 text-amber-500" />
+                  <span class="min-w-0 flex-1">{{ servicePairingWarning }}</span>
+                  <button
+                    v-if="canRestoreServicePair"
+                    type="button"
+                    class="w-full text-left text-[12px] font-semibold text-[#2563eb] underline underline-offset-2 disabled:opacity-45 sm:w-auto sm:shrink-0"
+                    :disabled="Boolean(busy)"
+                    @click="restoreServicePair"
+                  >
+                    地址与 Token 一起恢复文件配置
+                  </button>
                 </div>
 
                 <!-- 高级参数子面板（轻量化展开，无厚重嵌套框） -->
@@ -354,11 +369,104 @@
                       :draft="drafts[field.key]"
                       :error="fieldError(field.key)"
                       :busy="Boolean(busy)"
-                      @change="setDraft(field.key, $event)"
+                      :force-locked="serviceFieldLocked(field)"
+                      @change="handleFieldChange(field.key, $event)"
                     />
                   </div>
                 </details>
               </div>
+            </div>
+          </section>
+
+          <!-- 通用文档解析服务连接测试 -->
+          <section
+            v-if="groupKey === 'document_tools' && serviceFields.length"
+            class="settings-card"
+            aria-labelledby="settings-document-service-test-title"
+          >
+            <header class="settings-card__head !mb-3.5 !pb-3">
+              <div class="flex min-w-0 items-start gap-3">
+                <div class="settings-card__icon">
+                  <ServerCog :size="16" />
+                </div>
+                <div class="min-w-0">
+                  <h2 id="settings-document-service-test-title" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[#0f172a]">
+                    文档服务连接测试
+                  </h2>
+                  <p class="mt-0.5 text-[12px] leading-relaxed text-[#64748b]">
+                    先检查就绪状态，再用合成的 DOCX 验证 Token 和解析契约；不会保存修改，也不会发送真实材料。
+                  </p>
+                </div>
+              </div>
+              <span class="app-pill" :class="serviceConfigured ? 'app-pill--ok' : 'app-pill--muted'">
+                当前配置：{{ serviceStateLabel }}
+              </span>
+            </header>
+
+            <div class="mt-3 flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                class="settings-soft-btn"
+                :disabled="Boolean(busy) || (serviceTestMode === 'draft' && !documentServiceDirty)"
+                @click="testDocumentService"
+              >
+                <FlaskConical :size="14" class="text-[#2563eb]" />
+                <span>{{ busy === 'test' ? '测试中…' : '测试连接' }}</span>
+              </button>
+
+              <div class="relative inline-flex items-center">
+                <label for="settings-service-test-mode" class="sr-only">文档服务测试配置来源</label>
+                <SettingsSelect
+                  id="settings-service-test-mode"
+                  v-model="serviceTestMode"
+                  size="sm"
+                  :options="serviceTestModeOptions"
+                  :disabled="Boolean(busy)"
+                />
+              </div>
+
+              <button
+                v-if="documentServiceDirty"
+                type="button"
+                class="settings-primary-btn"
+                :disabled="Boolean(busy) || Boolean(saveError?.conflict)"
+                @click="save('live', DOCUMENT_SERVICE_FIELDS)"
+              >
+                保存服务设置
+              </button>
+
+              <span v-if="!documentServiceDirty" class="text-[12px] text-[#64748b]">
+                修改服务地址或 Token 后可测试当前草稿。
+              </span>
+            </div>
+
+            <div v-if="testError?.probe === DOCUMENT_SERVICE_PROBE" ref="serviceTestAlert" class="settings-alert mt-3" role="alert" tabindex="-1">
+              <div class="flex items-start gap-2">
+                <AlertCircle :size="15" class="mt-0.5 shrink-0 text-rose-500" />
+                <span>{{ testError.message }}</span>
+              </div>
+            </div>
+
+            <div
+              v-if="testOutcome?.probe === DOCUMENT_SERVICE_PROBE"
+              class="mt-3 break-words rounded-xl border px-3.5 py-2.5 text-xs"
+              :class="testOutcomeClass"
+              role="status"
+            >
+              <div class="flex items-center gap-1.5 font-semibold">
+                <CheckCircle2 v-if="isSuccessStatus(testOutcome.status)" :size="14" class="shrink-0 text-emerald-600" />
+                <AlertCircle v-else :size="14" class="shrink-0 text-rose-500" />
+                <span>
+                  通用文档解析服务 ·
+                  {{ testOutcome.mode === 'draft' ? '当前草稿' : '已保存设置' }} ·
+                  {{ resultStatus(testOutcome.status) }}
+                </span>
+              </div>
+              <p v-if="testOutcome.message" class="mt-1 leading-relaxed opacity-90">{{ testOutcome.message }}</p>
+              <p v-if="testOutcome.code || testOutcome.request_id" class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] opacity-90">
+                <span v-if="testOutcome.code">错误码 <code class="font-mono">{{ testOutcome.code }}</code></span>
+                <span v-if="testOutcome.request_id">请求 ID <code class="font-mono [overflow-wrap:anywhere]">{{ testOutcome.request_id }}</code></span>
+              </p>
             </div>
           </section>
 
@@ -375,10 +483,12 @@
                 </div>
                 <div class="min-w-0">
                   <h2 id="settings-test-title" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[#0f172a]">
-                    连接测试
+                    {{ groupKey === 'document_tools' ? '本机文档工具检查' : '连接测试' }}
                   </h2>
                   <p class="mt-0.5 text-[12px] leading-relaxed text-[#64748b]">
-                    使用当前有效配置或运行时草稿发送最小化连通校验，仅验证连接、鉴权与参数可用性。
+                    {{ groupKey === 'document_tools'
+                      ? '检查服务器上的 LibreOffice、Antiword 与本机 Office 自动化是否可用；不访问通用文档解析服务。'
+                      : '使用当前有效配置或运行时草稿发送最小化连通校验，仅验证连接、鉴权与参数可用性。' }}
                   </p>
                 </div>
               </div>
@@ -388,8 +498,8 @@
               <button
                 type="button"
                 class="settings-soft-btn"
-                :disabled="Boolean(busy)"
-                @click="test(testMode)"
+                :disabled="Boolean(busy) || (testMode === 'draft' && !localTestDirty)"
+                @click="testLocal"
               >
                 <Sparkles v-if="groupKey === 'review_ai' || groupKey === 'asset_qa'" :size="14" class="text-[#2563eb]" />
                 <FlaskConical v-else :size="14" class="text-[#2563eb]" />
@@ -415,7 +525,13 @@
               </span>
             </div>
 
-            <div v-if="testError" ref="testAlert" class="settings-alert mt-3" role="alert" tabindex="-1">
+            <div
+              v-if="testError && testError.probe !== DOCUMENT_SERVICE_PROBE"
+              ref="testAlert"
+              class="settings-alert mt-3"
+              role="alert"
+              tabindex="-1"
+            >
               <div class="flex items-start gap-2">
                 <AlertCircle :size="15" class="mt-0.5 shrink-0 text-rose-500" />
                 <span>{{ testError.message }}</span>
@@ -423,7 +539,7 @@
             </div>
 
             <div
-              v-if="testOutcome"
+              v-if="testOutcome && testOutcome.probe !== DOCUMENT_SERVICE_PROBE"
               class="mt-3 break-words rounded-xl border px-3.5 py-2.5 text-xs"
               :class="testOutcomeClass"
               role="status"
@@ -646,13 +762,18 @@ import {
 import SettingsField from './SettingsField.vue'
 import SettingsSelect from './SettingsSelect.vue'
 import CoverageMapCard from './CoverageMapCard.vue'
-import { SETTINGS_GROUPS, SETTINGS_HISTORY_LIMIT, settingsPending, settingsSection, settingsSourceLabel, useSettings } from '../../composables/useSettings'
+import {
+  DOCUMENT_SERVICE_FIELDS, DOCUMENT_SERVICE_PROBE, SETTINGS_GROUPS, SETTINGS_HISTORY_LIMIT,
+  documentServiceFieldLocked, isDocumentServiceField, settingsFieldValue, settingsPending, settingsSection,
+  settingsSourceLabel, useSettings,
+} from '../../composables/useSettings'
 
 const props = defineProps({ groupKey: { type: String, required: true } })
 const emit = defineEmits(['select-group', 'dirty', 'pending', 'features-change'])
 const {
-  settings, group, drafts, edits, dirty, testableDirty, busy, loadError, saveError, saveNotice, reloadError, reloadStatus,
-  testOutcome, testError, history, historyLoading, historyError, setDraft, discard, load, save, reload, test, loadHistory,
+  settings, group, drafts, edits, dirty, testableDirty, documentServiceDirty, busy, loadError, saveError, saveNotice,
+  reloadError, reloadStatus, testOutcome, testError, history, historyLoading, historyError, setDraft, discard, load, save,
+  reload, test, loadHistory,
 } = useSettings(toRef(props, 'groupKey'))
 
 const GROUP_ICONS = {
@@ -670,7 +791,7 @@ const GROUP_SHORT_DESC = {
   asset_qa: '台账检索与问答模型',
   mail: 'SMTP 与认证配置',
   notifications: '审后邮件提醒开关',
-  document_tools: 'Office 与编码工具',
+  document_tools: '解析服务与本机工具',
   review: '并发、限流与脱敏',
   deployment: '端口、目录与数据库',
 }
@@ -680,7 +801,7 @@ const GROUP_FULL_DESC = {
   asset_qa: '用于资产检索与智能问答的独立模型与并发预算配置。',
   mail: '配置发信 SMTP 服务器、端口加密方式与登录凭据。',
   notifications: '控制审核完成或人工确认通过后的邮件通知投递策略。',
-  document_tools: '配置旧版 .doc 转换器、Office 自动化与 ZIP 文件名编码。',
+  document_tools: '配置通用文档解析服务的地址与访问 Token，并保留本机 Office 转换与 ZIP 编码工具检查。',
   review: '控制单任务并发、上传体积上限、敏感信息脱敏与超时保护。',
   deployment: '管理服务监听地址、数据存储目录与 PostgreSQL 连接参数。',
 }
@@ -689,7 +810,7 @@ const TEST_LABELS = {
   review_ai: '测试 AI 连接',
   asset_qa: '测试问答 AI 连接',
   mail: '测试 SMTP 连接',
-  document_tools: '检查文档工具',
+  document_tools: '检查本机文档工具',
 }
 const ACTION_LABELS = {
   set: '更新设置', restore_file: '恢复文件配置', save: '保存设置', reload: '重载 .env', reload_env: '重载 .env',
@@ -706,6 +827,7 @@ const RESULT_LABELS = {
   error: '失败', failed: '失败', timeout: '超时', unavailable: '服务不可用',
   auth_failed: '认证失败', unreachable: '无法连接', model_unavailable: '模型不可用', pending: '等待处理',
   invalid_recipient: '收件地址无效', invalid_target: '连接目标无效', not_configured: '配置不完整',
+  invalid_config: '配置无效', busy: '服务繁忙', protocol_error: '响应不符合约定',
   rate_limited: '请求频率过高', unsupported: '测试不可用',
 }
 const dateFormatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai' })
@@ -714,21 +836,83 @@ const search = ref('')
 const keyword = computed(() => search.value.trim().toLowerCase())
 const expanded = ref({})
 const testMode = ref('saved')
+const serviceTestMode = ref('saved')
 const recipient = ref('')
 const recipientInput = ref(null)
 const mailTestForm = ref(null)
 const saveAlert = ref(null)
 const testAlert = ref(null)
+const serviceTestAlert = ref(null)
 const reloadAlert = ref(null)
 const historyDialog = ref(null)
 const historyGroup = ref('')
 const historyOffset = ref(0)
 
 const pendingOperation = computed(() => Boolean(busy.value && busy.value !== 'load'))
+// 本机工具检查只接受本机字段；文档服务的地址和 Token 由独立探针校验。
+const localTestDirty = computed(() => {
+  if (props.groupKey !== 'document_tools') return testableDirty.value
+  return edits.value.some(({ field }) => (
+    settingsSection(field) === 'live' && !isDocumentServiceField(field)
+  ))
+})
+const localTestFields = computed(() => (group.value?.fields ?? [])
+  .filter((field) => !isDocumentServiceField(field))
+  .map((field) => field.key))
 const testModeOptions = computed(() => [
   { value: 'saved', label: '已保存设置' },
-  { value: 'draft', label: '当前运行时草稿', disabled: !testableDirty.value },
+  { value: 'draft', label: '当前运行时草稿', disabled: !localTestDirty.value },
 ])
+const serviceTestModeOptions = computed(() => [
+  { value: 'saved', label: '已保存设置' },
+  { value: 'draft', label: '当前草稿', disabled: !documentServiceDirty.value },
+])
+const serviceFields = computed(() => (group.value?.fields ?? []).filter(isDocumentServiceField))
+const serviceUrlField = computed(() => serviceFields.value.find((field) => field.key === 'DOCUMENT_SERVICE_URL'))
+const serviceTokenField = computed(() => serviceFields.value.find((field) => field.key === 'DOCUMENT_SERVICE_TOKEN'))
+const serviceConfigured = computed(() => Boolean(
+  serviceUrlField.value?.value && serviceTokenField.value?.secret_configured
+))
+const serviceStateLabel = computed(() => {
+  if (!serviceUrlField.value && !serviceTokenField.value) return '未配置'
+  if (serviceConfigured.value) return '已配置'
+  if (!serviceUrlField.value?.value) return '缺少服务地址'
+  return '缺少访问 Token'
+})
+const serviceRestorableFields = computed(() => serviceFields.value.filter((field) => (
+  settingsSection(field) === 'live'
+  && !serviceFieldLocked(field)
+  && field.status !== 'deprecated'
+  && settingsSourceLabel(field.source) === '页面设置'
+)))
+const canRestoreServicePair = computed(() => serviceRestorableFields.value.length === 2)
+const servicePairingWarning = computed(() => {
+  const urlField = serviceUrlField.value
+  const tokenField = serviceTokenField.value
+  if (!urlField || !tokenField) return ''
+  const urlDraft = drafts.value[urlField.key]
+  const tokenDraft = drafts.value[tokenField.key]
+  const currentUrl = String(settingsFieldValue(urlField) ?? '')
+  const nextUrl = urlDraft?.action === 'set' ? String(urlDraft.value ?? '').trim() : currentUrl
+  const urlChanged = Boolean(urlDraft?.action === 'set') && String(urlDraft.value ?? '').trim() !== currentUrl
+  if (urlChanged && !tokenDraft) {
+    return '更换服务地址时请重新填写访问 Token，或恢复匹配的文件配置。'
+  }
+  if (urlChanged && tokenDraft?.action === 'restore_file') {
+    return '更换服务地址时请填写新的访问 Token，不能沿用文件中的不同凭证。'
+  }
+  if (urlDraft?.action === 'restore_file' && tokenDraft?.action === 'set') {
+    return '恢复服务地址会同时恢复部署 Token，不能同时填写新 Token。'
+  }
+  if (urlDraft?.action === 'restore_file' && tokenDraft?.action !== 'restore_file'
+    && settingsSourceLabel(tokenField.source) === '页面设置') {
+    return '恢复服务地址时请同时恢复访问 Token，避免凭证与地址错配。'
+  }
+  if (tokenDraft?.action === 'set' && !nextUrl) {
+    return '请先填写服务接口地址。'
+  }
+  return ''
+})
 const historyGroupOptions = computed(() => [
   { value: '', label: '全部分组' },
   ...Object.keys(SETTINGS_GROUPS).map((key) => ({ value: key, label: groupLabel(key) })),
@@ -766,13 +950,18 @@ const matches = computed(() => {
 const sections = computed(() => Object.keys(SECTION_TITLES).flatMap((key) => {
   const fields = (group.value?.fields ?? []).filter((field) => settingsSection(field) === key)
   if (!fields.length) return []
-  const office = props.groupKey === 'document_tools' ? fields.filter((field) => field.key.startsWith('OFFICE_AUTOMATION_')) : []
+  const service = props.groupKey === 'document_tools' ? fields.filter(isDocumentServiceField) : []
+  const office = props.groupKey === 'document_tools'
+    ? fields.filter((field) => !isDocumentServiceField(field) && field.key.startsWith('OFFICE_AUTOMATION_'))
+    : []
+  const local = fields.filter((field) => !service.includes(field) && !office.includes(field))
   const blocks = [
-    { key, title: '', fields: fields.filter((field) => !office.includes(field)) },
+    { key: `${key}-service`, title: '通用文档解析服务', fields: service },
+    { key, title: service.length ? '本机文档工具' : '', fields: local },
     { key: `${key}-office`, title: 'Microsoft Office 自动化', fields: office },
   ].filter((block) => block.fields.length).map((block) => {
-    const commonFields = block.fields.filter((field) => !field.advanced)
-    const advancedFields = block.fields.filter((field) => field.advanced)
+    const commonFields = block.fields.filter((field) => !field.advanced || isDocumentServiceField(field))
+    const advancedFields = block.fields.filter((field) => field.advanced && !isDocumentServiceField(field))
     const promoteAdvanced = commonFields.length === 0 && advancedFields.length > 0
     return {
       ...block,
@@ -786,23 +975,34 @@ const sections = computed(() => Object.keys(SECTION_TITLES).flatMap((key) => {
 const testOutcomeClass = computed(() => {
   const status = testOutcome.value?.status
   if (isSuccessStatus(status)) return 'border-[#a7f3d0] bg-[#ecfdf5] text-[#047857]'
-  if (['pending', 'not_configured', 'unsupported'].includes(status)) return 'border-[#fde68a] bg-[#fffbeb] text-[#b45309]'
+  if (['pending', 'not_configured', 'invalid_config', 'busy', 'unsupported'].includes(status)) {
+    return 'border-[#fde68a] bg-[#fffbeb] text-[#b45309]'
+  }
   return 'border-[#fecaca] bg-[#fef2f2] text-[#dc2626]'
 })
 
 watch(dirty, (value) => emit('dirty', value), { flush: 'sync' })
-watch(testableDirty, (value) => {
+watch(localTestDirty, (value) => {
   if (!value) testMode.value = 'saved'
+}, { flush: 'sync' })
+watch(documentServiceDirty, (value) => {
+  if (!value) serviceTestMode.value = 'saved'
 }, { flush: 'sync' })
 watch(pendingOperation, (value) => emit('pending', value), { flush: 'sync' })
 watch(() => props.groupKey, () => {
   expanded.value = {}
   testMode.value = 'saved'
+  serviceTestMode.value = 'saved'
   recipient.value = ''
 })
 watch(saveError, (error) => focusError(error, saveAlert))
 watch(testError, (error) => {
-  if (!error?.fields.recipient) focusError(error, testAlert)
+  if (!error) return
+  if (error.probe === DOCUMENT_SERVICE_PROBE) {
+    focusError(error, serviceTestAlert)
+  } else if (!error.fields.recipient) {
+    focusError(error, testAlert)
+  }
 })
 watch(recipient, () => {
   if (testError.value?.fields.recipient) testError.value = null
@@ -927,6 +1127,40 @@ async function openMatch({ group: matchGroup, field }) {
     if (matchGroup.key !== props.groupKey) return
   }
   if (await focusField(field.key)) search.value = ''
+}
+
+function serviceFieldLocked(field) {
+  if (!isDocumentServiceField(field)) return undefined
+  // 部署锁定的 Token 也锁住地址：没有可配对的凭证时不能改目标。
+  if (field.key === 'DOCUMENT_SERVICE_URL' && documentServiceFieldLocked(serviceTokenField.value)) return true
+  return documentServiceFieldLocked(field)
+}
+
+function handleFieldChange(key, change) {
+  // 更换解析服务地址并恢复文件配置时，地址与 Token 必须成对恢复。
+  if (props.groupKey === 'document_tools' && key === 'DOCUMENT_SERVICE_URL' && change?.action === 'restore_file') {
+    const token = serviceTokenField.value
+    if (token && serviceRestorableFields.value.some((field) => field.key === token.key)) {
+      setDraft(token.key, { action: 'restore_file' })
+    }
+  }
+  setDraft(key, change)
+}
+
+function restoreServicePair() {
+  for (const field of serviceRestorableFields.value) setDraft(field.key, { action: 'restore_file' })
+}
+
+function testLocal() {
+  const options = props.groupKey === 'document_tools' ? { fields: localTestFields.value } : {}
+  return test(testMode.value, '', options)
+}
+
+function testDocumentService() {
+  return test(serviceTestMode.value, '', {
+    probe: DOCUMENT_SERVICE_PROBE,
+    fields: DOCUMENT_SERVICE_FIELDS,
+  })
 }
 
 function sendTestMail() {

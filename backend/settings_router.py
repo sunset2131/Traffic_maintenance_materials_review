@@ -106,6 +106,13 @@ def _run_probe(group, payload, client, runtime):
             raise SettingsError("测试正在进行，请稍后重试。", status=429)
         _probe_clients[client] = now + 2
     try:
+        if "probe" in payload:
+            if group != "document_tools" or payload["probe"] != "document_service":
+                raise SettingsError("设置测试类型无效。")
+            values = runtime.document_probe_values(payload)
+            from services.document_service_client import probe_document_service
+
+            return probe_document_service(values)
         values = runtime.probe_values(group, payload.get("mode", "saved"), payload.get("changes"))
         recipient = payload.get("recipient")
         if recipient is not None and (not isinstance(recipient, str) or len(recipient) > 320):

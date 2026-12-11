@@ -36,6 +36,8 @@ from .ai_decision import make_decision
 from .report_builder import build_report, analyze_coverage
 from .material_index import MaterialIndex, build_material_index
 from .workbook_review import current_review_rule, inferred_domain, review_workbooks, workbook_kinds
+from services import document_text_service
+from services.document_text_service import TextServiceError
 from services.material_workbooks import TEMPLATE_VERSION
 from services.domain_catalog import business_domain
 from utils.time_utils import select_check_item_time
@@ -69,9 +71,14 @@ def load_rules() -> list[dict]:
     return data.get("check_items", [])
 
 
-def _fallback_documents(directory):
-    if os.environ.get("REVIEW_TASK_ID"):
-        return parse_material_directory(directory)[0]
+def _fallback_documents(directory, parse_errors):
+    if os.environ.get("REVIEW_TASK_ID") or document_text_service.enabled():
+        docs, blocks = parse_material_directory(directory)
+        for block in blocks:
+            if block.get("parse_error"):
+                path = block["path"]
+                parse_errors[path] = block.get("parse_error_hint") or parse_errors.get(path, "")
+        return docs
     return parse_directory(directory)
 
 
@@ -255,6 +262,8 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
     initial_directories = [item["dir"]["path"] for item in items if item["dir"].get("path")] if target_item_names is not None else None
     try:
         material_index = build_material_index(extract_dir, classify_ai=setting("MATERIAL_CLASSIFICATION_ENABLED", MATERIAL_CLASSIFICATION_ENABLED), initial_directories=initial_directories)
+    except TextServiceError:
+        raise
     except Exception:
         logger.exception("material index build failed; using legacy parsing")
         material_index = None
@@ -364,6 +373,7 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
     extracted: dict = {}
     prescreen_result: dict = {}
     coverage_docs: list[dict] = []
+    fallback_errors: dict[str, str] = {}
 
     if not check_dir.get("path"):
         return {
@@ -383,12 +393,14 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
 
     try:
         try:
-            docs = material_index.documents_under(check_dir["path"]) if material_index else _fallback_documents(check_dir["path"])
+            docs = material_index.documents_under(check_dir["path"]) if material_index else _fallback_documents(check_dir["path"], fallback_errors)
+        except TextServiceError:
+            raise
         except Exception:
             if material_index is None:
                 raise
             logger.warning("材料索引读取失败，使用原目录解析。", exc_info=True)
-            docs = _fallback_documents(check_dir["path"])
+            docs = _fallback_documents(check_dir["path"], fallback_errors)
         coverage_docs = _collect_coverage_docs(check_dir["path"])
         extracted = extract_fields(rule, docs, synonyms=synonyms, material_index=material_index, directory=check_dir["path"])
         topology_required = TOPOLOGY_SHEET in rule.get("program_verified_fields", [])
@@ -429,10 +441,13 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
             decision["suggestions"] = [advice, *(decision.get("suggestions") or [])]
         logger.info("review_item_finished task_id=%s item_name=%s review_status=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"), decision.get("review_status"))
         decision["item_name"] = rule.get("name", check_dir["name"])
-        parse_errors = material_index.parse_errors_under(check_dir["path"]) if material_index else []
+        parse_errors = fallback_errors
+        if material_index and not parse_errors:
+            parse_errors = material_index.parse_errors_under(check_dir["path"])
         if parse_errors:
-            decision["parse_errors"] = parse_errors
-            decision["reason"] = "部分材料解析失败，结果可能不完整：" + "、".join(parse_errors) + "。" + str(decision.get("reason") or "")
+            decision["parse_errors"] = list(parse_errors)
+            details = "、".join(f"{path}（{hint}）" if hint else path for path, hint in parse_errors.items())
+            decision["reason"] = "部分材料解析失败，结果可能不完整：" + details + "。" + str(decision.get("reason") or "")
             if decision.get("pass") is True:
                 decision["review_status"] = "warning"
                 decision["score_level"] = "warning"

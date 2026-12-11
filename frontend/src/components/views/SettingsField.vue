@@ -99,7 +99,7 @@
           :aria-invalid="Boolean(error)"
           :disabled="disabled || restoring"
           :value="editableValue"
-          :placeholder="field.secret_configured ? '已配置，留空表示不修改' : '未配置，输入新密钥或密码'"
+          :placeholder="locked ? '由部署环境维护，不能在此修改' : (field.secret_configured ? '已配置，留空表示不修改' : '未配置，输入新密钥或密码')"
           @input="onSecretInput($event.target.value)"
         >
         <button
@@ -188,14 +188,16 @@
     <p class="settings-field__hint flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
       <KeyRound v-if="field.secret" :size="11" class="shrink-0 text-slate-400" />
       <template v-if="field.secret">
-        <span>{{ field.secret_configured ? '服务端已保存密钥，页面不会回显。' : '尚未保存密钥。' }}</span>
+        <span v-if="locked">由部署环境维护，页面不会回显。</span>
+        <span v-else>{{ field.secret_configured ? '服务端已保存密钥，页面不会回显。' : '尚未保存密钥。' }}</span>
         <code class="font-mono text-[11px] text-slate-400">{{ field.key }}</code>
       </template>
       <template v-else>
         <code class="font-mono text-[11px] text-slate-400">{{ field.key }}</code>
         <span v-if="rangeHint" class="num">· {{ rangeHint }}</span>
       </template>
-      <span v-if="processSource">· 现用值由部署环境控制，保存将更新 .env 备用值</span>
+      <span v-if="locked && !field.secret">· 由部署环境锁定，不能在此修改</span>
+      <span v-else-if="processSource">· 现用值由部署环境控制，保存将更新 .env 备用值</span>
       <template v-if="restoring">
         <span class="font-medium text-blue-600">· 保存时将恢复文件配置</span>
         <button :id="`${inputId}-undo`" type="button" class="settings-inline-link" :disabled="busy" @click="undo">撤销恢复</button>
@@ -235,7 +237,10 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Eye, EyeOff, KeyRound } from 'lucide-vue-next'
 import SettingsSelect from './SettingsSelect.vue'
-import { settingsFieldSelectConfig, settingsFieldType, settingsFieldValue, settingsPending, settingsSourceLabel } from '../../composables/useSettings'
+import {
+  documentServiceFieldLocked, isDocumentServiceField, settingsFieldSelectConfig, settingsFieldType,
+  settingsFieldValue, settingsPending, settingsSourceLabel,
+} from '../../composables/useSettings'
 
 const CUSTOM_OPTION_VALUE = '__custom__'
 
@@ -244,6 +249,7 @@ const props = defineProps({
   draft: { type: Object, default: undefined },
   error: { type: String, default: '' },
   busy: { type: Boolean, default: false },
+  forceLocked: { type: Boolean, default: undefined },
 })
 const emit = defineEmits(['change'])
 
@@ -268,8 +274,9 @@ const PENDING_LABELS = {
 const live = computed(() => props.field.apply_action === 'live')
 const inputId = computed(() => `setting-${props.field.key}`)
 const errorId = computed(() => `${inputId.value}-error`)
+const locked = computed(() => props.forceLocked ?? documentServiceFieldLocked(props.field))
 const type = computed(() => settingsFieldType(props.field))
-const source = computed(() => settingsSourceLabel(props.field.source))
+const source = computed(() => locked.value ? '部署锁定' : settingsSourceLabel(props.field.source))
 const selectConfig = computed(() => {
   if (props.field.secret || type.value === 'checkbox' || type.value === 'list') return null
   return settingsFieldSelectConfig(props.field)
@@ -281,12 +288,15 @@ const fullWidth = computed(() =>
   || type.value === 'list'
   || props.field.key.endsWith('_BASE_URL')
   || props.field.key === 'DATABASE_URL'
-  || props.field.key === 'VITE_API_PROXY_TARGET',
+  || props.field.key === 'VITE_API_PROXY_TARGET'
+  || isDocumentServiceField(props.field),
 )
 const editableValue = computed(() => props.draft?.action === 'set' ? props.draft.value : settingsFieldValue(props.field))
 const processSource = computed(() => source.value === '部署环境')
-const disabled = computed(() => props.busy || props.field.status === 'deprecated')
-const canRestore = computed(() => live.value && source.value === '页面设置' && props.field.status !== 'deprecated')
+const disabled = computed(() => props.busy || locked.value || props.field.status === 'deprecated')
+const canRestore = computed(() => (
+  live.value && !locked.value && source.value === '页面设置' && props.field.status !== 'deprecated'
+))
 const restoring = computed(() => props.draft?.action === 'restore_file')
 const secretStatus = computed(() => props.field.secret_configured ? '已配置' : '未配置')
 const pending = computed(() => settingsPending(props.field))
@@ -299,6 +309,7 @@ const isDirty = computed(() => {
 })
 
 const sourceTagClass = computed(() => {
+  if (locked.value) return 'source-tag--locked'
   if (source.value === '页面设置') return 'source-tag--override'
   if (source.value === '部署环境') return 'source-tag--process'
   return 'source-tag--default'
@@ -507,6 +518,12 @@ async function undo() {
   border: 1px solid #93c5fd;
   color: #1d4ed8;
   font-weight: 600;
+}
+
+.source-tag--locked {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #b45309;
 }
 
 .source-tag--warn {

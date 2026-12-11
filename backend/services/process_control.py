@@ -154,6 +154,13 @@ class OwnedProcess:
         self._directory = tempfile.TemporaryDirectory(prefix="review-process-")
         gate = Path(self._directory.name) / "start"
         environment = dict(os.environ, **(env or {}))
+        if values:
+            from services.runtime_settings.document_service_settings import DOCUMENT_SERVICE_FIELDS, SNAPSHOT_KEYS
+
+            if not DOCUMENT_SERVICE_FIELDS.isdisjoint(values) or not SNAPSHOT_KEYS.isdisjoint(values):
+                environment = {
+                    key: value for key, value in environment.items() if key.upper() not in DOCUMENT_SERVICE_FIELDS
+                }
         environment["REVIEW_START_GATE"] = str(gate)
         environment["PYTHONUNBUFFERED"] = "1"
         environment["PYTHONPATH"] = str(BACKEND_DIR)

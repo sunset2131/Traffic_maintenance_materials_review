@@ -96,6 +96,14 @@ class Endpoint:
     ip: str
 
 
+def resolve_connection_address(host, port, *, networks=None):
+    for address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        ip = _ip(address[4][0])
+        if not (ip.is_unspecified or ip.is_multicast) and (networks is None or _allowed_ip(ip, networks)):
+            return Endpoint(host, port, str(ip))
+    raise ValueError("No permitted connection address")
+
+
 def _endpoint(field, address, port):
     if field == "SMTP_HOST":
         if not address or any(char in address for char in "/\\?#@\r\n"):
@@ -173,11 +181,7 @@ def validate_target(field, address, *, port=None):
     if not bootstrap and field.endswith("_BASE_URL") and scheme != "https":
         raise SettingsError("新增 AI 服务地址须使用 HTTPS。", fields={field: "请填写 HTTPS 地址。"})
     try:
-        addresses = socket.getaddrinfo(host, number, type=socket.SOCK_STREAM)
-        for address in addresses:
-            ip = _ip(address[4][0])
-            if not (ip.is_unspecified or ip.is_multicast):
-                return Endpoint(host, number, str(ip))
+        return resolve_connection_address(host, number)
     except (OSError, ValueError):
         pass
     raise SettingsError("目标地址无法解析。", fields={field: "请检查目标地址或 DNS。"})

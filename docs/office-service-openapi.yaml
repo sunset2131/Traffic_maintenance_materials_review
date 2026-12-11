@@ -1,10 +1,13 @@
 openapi: 3.1.0
 info:
-  title: 通用文档处理服务
+  title: 通用文档处理服务早期设计草稿
   version: 1.0.0
   description: >-
-    v1 契约草案。接受单个 Word 或 Excel 文件并同步返回解析结果或 PDF。
-    调用方负责保留原文件和需要归档的结果。
+    早期设计存档。纳管接入使用独立文档处理服务版本中的 api/office-service.openapi.yaml。
+    接入执行方案记录验收的服务提交、镜像及配置。
+externalDocs:
+  description: 独立文档处理服务的 OpenAPI 契约
+  url: https://github.com/sunset2131/document-processing-service/blob/main/api/office-service.openapi.yaml
 paths:
   /health/live:
     get:

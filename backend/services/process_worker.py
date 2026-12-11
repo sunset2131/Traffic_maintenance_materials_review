@@ -57,10 +57,13 @@ def _run(operation, *arguments):
         with TaskProgress(SessionLocal, int(arguments[0])):
             run_review_task(SessionLocal, int(arguments[0]))
         engine.dispose()
-    elif operation == "parse":
+    elif operation in {"parse", "parse-review"}:
         from pipeline.doc_parser import parse_file_bundle
-        source, relative, output = arguments
-        result = parse_file_bundle(source, relative)
+        source, relative, output, *timing = arguments
+        result = parse_file_bundle(
+            source, relative, use_document_service=operation == "parse-review",
+            document_deadline=float(timing[0]) if timing else None,
+        )
         Path(output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     elif operation == "asset-documents":
         from services.asset_documents import build_document_payload

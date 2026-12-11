@@ -183,7 +183,11 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
             b"HTTP/1.1 200 server-controlled status\r\nContent-Length: "
             + str(len(body)).encode("ascii") + b"\r\n\r\n" + body
         )
-        with patch.object(httpcore.SyncBackend, "connect_tcp", return_value=stream) as connect:
+        with (
+            patch.object(httpcore.SyncBackend, "connect_tcp", return_value=stream) as connect,
+            patch.object(probes, "time") as clock,
+        ):
+            clock.monotonic.return_value = 0
             with self.assertNoLogs("httpcore", level="DEBUG"):
                 result = probes.probe("review_ai", self.review_values)
         self.assertEqual(result["status"], "ok")

@@ -1,6 +1,6 @@
 # 运行设置接口与部署
 
-平台管理员登录后，从侧栏的「系统设置」打开 `/settings`。设置页面包含审核 AI、资产问答 AI、邮件通道、通知策略、文档工具、审核与任务、部署参数七个分组。首次初始化或重置管理员请参阅[登录认证运维](login-authentication.md)。
+平台管理员登录后，从侧栏的「系统设置」打开 `/settings`。设置页面包含审核 AI、资产问答 AI、邮件通道、通知策略、通用文档解析服务、审核与任务、部署参数七个分组。首次初始化或重置管理员请参阅[登录认证运维](login-authentication.md)。
 
 ## 配置放在哪里
 
@@ -18,7 +18,7 @@
 
 `SETTINGS_ENCRYPTION_KEY` 必须先由部署提供，才可在网页保存新的加密凭证。网页设置中的 API Key 和 SMTP 密码写入 PostgreSQL 时会加密；密钥丢失或更换会导致已有密文无法解密。不要把密钥放进代码仓库、截图或普通聊天。
 
-**只在网页日常维护**：审核 AI（服务地址、模型、API Key、思考/推理参数及超时）、资产问答 AI、邮件通道、通知策略、文档工具与审核/任务参数。部署可从环境变量或 `.env` 提供初始/备用值；正常情况下不要再手工改 `.env` 来覆盖网页值。
+**只在网页日常维护**：审核 AI（服务地址、模型、API Key、思考/推理参数及超时）、资产问答 AI、邮件通道、通知策略、通用文档解析服务与审核/任务参数。部署可从环境变量或 `.env` 提供初始/备用值；正常情况下不要再手工改 `.env` 来覆盖网页值。通用文档解析服务的部署凭证与基址成对绑定，进程环境层锁定，文件层按配对校验。
 
 **必须由服务器侧提供**：安全根密钥、只读集成 API 授权参数，以及设置页访问/可信代理等安全边界配置。这些键不属于网页可编辑字段。其他部署项虽可从网页改，但变更影响服务器运行，应由管理员操作。
 
@@ -36,11 +36,26 @@
 | 资产问答 AI | 页面入口、AI 地址/模型/API Key、推理参数、并发及排队限制 | 一般运行项即时供新问答使用；模块启用开关按提示重启。 |
 | 邮件通道 | SMTP 地址、端口、账号、密码、发件人、TLS 和超时 | 保存到 PostgreSQL；测试成功后供新通知使用。 |
 | 通知策略 | 是否自动发送审核结果邮件 | 保存到 PostgreSQL；新审核任务生效。 |
-| 文档工具 | LibreOffice、Antiword、Microsoft Office 及 ZIP 文件名编码 | 保存后供后续解析/预览使用；路径仍受服务器工具目录策略限制。 |
+| 通用文档解析服务 | 服务接口地址、访问 Token、LibreOffice、Antiword、Microsoft Office 及 ZIP 文件名编码 | 地址与 Token 成对保存后供后续解析使用；本机工具路径受服务器工具目录策略限制。见下文「通用文档解析服务配置」。 |
 | 审核与任务 | 上传限制、任务队列、检查项并发、材料分类、脱敏等 | 普通运行项供后续任务使用；标记需重启的项按页面提示处理。 |
 | 部署参数 | 数据库、端口、目录、池大小、代理等 | 写入 `.env`；按页面提示重启或重新构建。 |
 
 `.env.example` 是部署模板，不是要求每个变量都由人工重复填写的清单。网页可管理的字段保留在模板中，是为了部署默认值、离线恢复或进程环境覆盖；优先使用网页维护日常值。建议服务器保留一份受限权限的实际 `.env` 备份。
+
+### 通用文档解析服务配置
+
+「通用文档解析服务」分组提供 `DOCUMENT_SERVICE_URL`（服务接口地址）和 `DOCUMENT_SERVICE_TOKEN`（访问 Token，秘密字段），供平台通过 HTTP 调用独立文档解析服务。目前审核材料的 TXT 解析已接入该服务；审核、索引和证据预览的生产切换由后续任务实施。正式切换前，本机 LibreOffice/Antiword/Office 参数继续保留，分组内仍提供独立的「本机文档工具检查」入口。
+
+- **地址**：须为内网 HTTPS 基址，或由部署在同层授权的 HTTP 基址（如 Compose 服务名 `http://document-service:8000` 与本机联调地址）。允许部署路径前缀和末尾斜杠，例如 `https://docs.internal/document/` 对应请求路径 `/document/v1/office/parse`。平台校验协议、主机和显式端口，拒绝 URL 凭证、查询、片段和有歧义的路径；请求使用已校验的连接目标，禁用环境代理和重定向。
+- **成对校验**：Token 只在其绑定的基址上可用。同一基址可只轮换 Token（Token 留空沿用当前值）；更换基址必须同时提供与当前值不同、且与新基址配对的 Token，仅换地址不换 Token 会被拒绝。
+- **成对恢复**：对基址「恢复文件配置」会同时移除两个字段的网页覆盖，改用配套的部署配置；仅恢复 Token 时也校验其绑定基址等于当前基址。热重载换址时若绑定凭证未同时更新，保留上一次有效快照。
+- **部署与文件层**：进程环境提供的地址与 Token 同层成对绑定，页面标记为部署配置且只读，网页提交改写锁定字段返回 `422`；仅锁定地址时可在该地址保存网页 Token。`.env` 提供的地址与 Token 按文件层成对绑定，网页可覆盖但仅在其绑定基址等于生效基址时可用；修改部署凭证应在部署配置中进行。
+- **配对存储**：网页 Token 加密保存（依赖 `SETTINGS_ENCRYPTION_KEY`），并记录它绑定的规范化基址；页面只显示凭证配置状态和来源。数据库、设置响应、历史和日志都不含 Token 明文。
+- **测试连接**：先查服务 `GET /health/ready`，再用合成 DOCX 验证 Token 与解析契约；测试来源可选「已保存设置」（默认）或「当前草稿」。草稿测试带同样的三个版本字段并只提交服务地址与 Token，后端在同一快照上校验版本并模拟保存，拒绝过期草稿；测试不保存修改，也不发送真实材料。结果状态为 `ok`、`not_configured`、`invalid_config`、`unreachable`、`timeout`、`auth_failed`、`unavailable`、`busy`、`protocol_error`；上游 `401` 为 `auth_failed`，平台管理员会话失效仍是平台自身的 `401`。省略探针类型时执行原有的本机工具检查。
+- **错误分类**：材料问题（超限、格式不支持、损坏、加密、无可提取文字、PDF 无文字层、结果超限、TXT 编码不支持——提示另存为 UTF-8）、单文件处理超时（保留来源与请求 ID）、配置或服务故障（无法连通、传输超时、鉴权错误、繁忙、依赖不可用、引擎异常、内部错误）及响应不符合约定。审核 TXT 在配置或服务故障时结束受影响任务；其余业务接入沿用同一分类。
+- **限额与部署**：平台客户端单文件上传 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束。独立服务实例部署限额为单文件 40 MiB、300 页；服务通过 `DOCUMENT_CLIENT_TOKENS` 按应用配置独立凭证，平台 Token 应使用自己的令牌，与其他应用分开。仅对可重试的繁忙（`429 CALLER_BUSY`、`503 SERVICE_BUSY` 且 `retryable: true`）在剩余预算内随机退避 0.5–1.5 秒重试一次；部署轮换 Token 前先排空使用旧快照的任务，或在过渡期保留旧凭证。
+
+联调与验收使用独立服务提交 `aa57d2e90b5ca59e0e9fdddeff802fe9744a1154`，本地 Linux 镜像 `document-processing-service:offline-review-aa57d2e90b5c`；镜像 `org.opencontainers.image.revision` 与该提交一致。该配置已通过真实平台设置 API 到镜像的端到端验收（结果记录见接入执行方案任务二）。接口契约、错误码与切换边界见[接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)。
 
 ## 服务器升级
 
@@ -71,7 +86,7 @@
 | `GET /api/settings` | 返回七个分组、字段、来源、有效版本、文件版本、生效模式和重载状态。凭证仅标记是否已配置。 |
 | `PATCH /api/settings/groups/{group}` | 按组保存。请求携带 `group_version`、`effective_version`、`file_version` 和 `changes`。每个字段使用 `{"action":"set","value":...}`，或 `{"action":"restore_file"}`。运行时值与部署值分开保存。 |
 | `POST /api/settings/reload-env` | 传 `{}` 重载配置。无效文件使用上次成功值，并返回可展示的原因。 |
-| `POST /api/settings/groups/{group}/test` | 指定 `mode` 为 `saved` 或 `draft`，草稿测试可带 `changes`。`recipient` 仅用于显式测试邮件。 |
+| `POST /api/settings/groups/{group}/test` | 指定 `mode` 为 `saved` 或 `draft`，草稿测试可带 `changes`。`recipient` 仅用于显式测试邮件。`document_tools` 组加 `probe:"document_service"` 时为文档服务探针，见上文「通用文档解析服务配置」。 |
 | `GET /api/settings/history` | 支持 `group`、`offset`、`limit` 查询，返回 `items` 和 `total`。历史不包含凭证明文。 |
 
 主要分组键为 `review_ai`、`asset_qa`、`mail`、`notifications`、`document_tools`、`review` 和 `deployment`。配置错误为 `422`，版本冲突为 `409`，来源不允许为 `403`。涉及凭证的测试只发送固定测试内容，不发送任何审核材料。

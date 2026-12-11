@@ -52,6 +52,8 @@
 
 ## HTTP v1 契约
 
+本节记录早期接口设计。纳管接入依据固定服务提交中的 `api/office-service.openapi.yaml`，版本及材料回归见 [接入执行方案](../plans/2026-12-11-document-service-integration.md)。
+
 | 路由 | 请求 | 响应 |
 | --- | --- | --- |
 | `GET /health/live` | 无 | 进程存活时返回 `200`。 |

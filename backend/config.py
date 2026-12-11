@@ -8,6 +8,18 @@ from contextvars import ContextVar
 from pathlib import Path
 from types import MappingProxyType
 
+from services.runtime_settings.catalog import SettingsError
+from services.runtime_settings.document_service_settings import (
+    CONFIG_INVALID,
+    DEPLOYMENT_URL,
+    DOCUMENT_SERVICE_FIELDS,
+    SNAPSHOT_KEYS,
+    TOKEN_FIELD,
+    URL_FIELD,
+    resolve_document_settings,
+)
+from services.runtime_settings.env_file import read_env_file
+
 # --- 项目根路径 ---
 BASE_DIR = Path(__file__).resolve().parent.parent  # AI-1/
 BACKEND_DIR = Path(__file__).resolve().parent       # AI-1/backend/
@@ -24,6 +36,14 @@ def configure_settings_provider(provider):
 def settings_values():
     active = _settings_context.get()
     return dict(active if active is not None else (_settings_provider() if _settings_provider else {}))
+
+
+def document_service_settings():
+    """Read one active snapshot or the validated startup deployment pair."""
+    active = settings_values()
+    if not DOCUMENT_SERVICE_FIELDS.isdisjoint(active) or not SNAPSHOT_KEYS.isdisjoint(active):
+        return active
+    return _deployment_document_settings
 
 
 def setting(name, fallback=None):
@@ -56,7 +76,8 @@ def _load_root_env() -> None:
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip().strip('"').strip("'")
-        if key:
+        # Resolve document settings from their original source layers below.
+        if key and key.upper() not in DOCUMENT_SERVICE_FIELDS:
             os.environ.setdefault(key, value)
 
 
@@ -102,6 +123,12 @@ def _database_from_env() -> str:
 
 _load_root_env()
 
+try:
+    _document_values = resolve_document_settings(STARTUP_ENV, read_env_file(BASE_DIR / ".env").values).snapshot()
+except SettingsError:
+    _document_values = {URL_FIELD: "", TOKEN_FIELD: "", CONFIG_INVALID: True, DEPLOYMENT_URL: ""}
+_deployment_document_settings = MappingProxyType(_document_values)
+
 # --- 上传 & 输出 ---
 BACKEND_HOST = os.environ.get("BACKEND_HOST", "127.0.0.1")
 BACKEND_PORT = int(os.environ.get("BACKEND_PORT", "8000"))
@@ -120,6 +147,8 @@ REVIEW_MAX_QUEUED_TASKS = _int_from_env("REVIEW_MAX_QUEUED_TASKS", 20)
 BACKEND_RELOAD = _bool_from_env("BACKEND_RELOAD", False)
 REVIEW_TASK_TIMEOUT = max(60, _int_from_env("REVIEW_TASK_TIMEOUT", 3600))
 REVIEW_FILE_TIMEOUT = max(10, _int_from_env("REVIEW_FILE_TIMEOUT", 300))
+DOCUMENT_SERVICE_URL = _deployment_document_settings[URL_FIELD]
+DOCUMENT_SERVICE_TOKEN = _deployment_document_settings[TOKEN_FIELD]
 API_UPLOAD_CONCURRENCY = max(1, _int_from_env("API_UPLOAD_CONCURRENCY", 2))
 API_HEAVY_CONCURRENCY = max(1, _int_from_env("API_HEAVY_CONCURRENCY", 2))
 UPLOAD_CREATED_TTL = max(30, _int_from_env("UPLOAD_CREATED_TTL", 900))

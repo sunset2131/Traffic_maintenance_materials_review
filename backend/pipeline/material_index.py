@@ -97,15 +97,18 @@ class MaterialIndex:
                 result.append({**doc, "path": path[len(prefix) + 1:]})
         return result
 
-    def parse_errors_under(self, directory: str) -> list[str]:
+    def parse_errors_under(self, directory: str) -> dict[str, str]:
         with self._lazy_lock:
             files = self.files
         prefix = os.path.relpath(directory, self.root_dir).replace("\\", "/").strip("/")
-        return [
-            path for path, entry in files.items()
-            if any(block.get("parse_error") for block in entry["blocks"])
-            and (prefix == "." or path.startswith(prefix + "/"))
-        ]
+        errors = {}
+        for path, entry in files.items():
+            if prefix != "." and not path.startswith(prefix + "/"):
+                continue
+            for block in entry["blocks"]:
+                if block.get("parse_error"):
+                    errors[path] = block.get("parse_error_hint") or errors.get(path, "")
+        return errors
 
     @settings_scope()
     def classify_with_ai(self) -> None:

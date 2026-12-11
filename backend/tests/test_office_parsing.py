@@ -135,7 +135,8 @@ class OfficeParsingTests(unittest.TestCase):
     def test_parser_worker_receives_captured_values_and_timeout(self):
         source = self.root / "material.txt"
         source.write_text("material", encoding="utf-8")
-        values = {"REVIEW_FILE_TIMEOUT": 22, "ZIP_FILENAME_ENCODING": "gbk"}
+        values = {"REVIEW_FILE_TIMEOUT": 22, "ZIP_FILENAME_ENCODING": "gbk",
+                  "DOCUMENT_SERVICE_URL": "", "DOCUMENT_SERVICE_TOKEN": ""}
 
         def wait(timeout):
             self.assertEqual(timeout, 22)
@@ -149,7 +150,8 @@ class OfficeParsingTests(unittest.TestCase):
         ):
             owned.return_value.__enter__.return_value.wait.side_effect = wait
             self.assertEqual(doc_parser.parse_material_directory(str(self.root), [source]), ([], []))
-        self.assertEqual(owned.call_args.kwargs["settings"], values)
+        captured = owned.call_args.kwargs["settings"]
+        self.assertEqual({key: captured[key] for key in values}, values)
 
     def test_legacy_zip_filename_uses_captured_encoding(self):
         filename = "材料.txt"

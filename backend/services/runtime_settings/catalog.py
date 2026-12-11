@@ -57,7 +57,7 @@ GROUPS = {
     "asset_qa": "资产问答 AI",
     "mail": "邮件通道",
     "notifications": "通知策略",
-    "document_tools": "文档工具",
+    "document_tools": "通用文档解析服务",
     "review": "审核与任务",
     "deployment": "部署参数",
 }
@@ -117,6 +117,8 @@ _define("mail", (
     ("SMTP_TIMEOUT", "连接超时（秒）", 30, 1),
 ))
 _define("notifications", (("NOTIFICATION_ENABLED", "发送审核结果通知", False),))
+FIELDS["DOCUMENT_SERVICE_URL"] = Field("服务接口地址", "", "document_tools")
+FIELDS["DOCUMENT_SERVICE_TOKEN"] = Field("访问 Token", "", "document_tools", secret=True)
 _define("document_tools", (
     ("LIBREOFFICE_PATH", "LibreOffice 路径", ""),
     ("ANTIWORD_PATH", "Antiword 路径", ""),
@@ -206,9 +208,13 @@ def configured_value(layer, key):
     return None, False
 
 
-def resolve_values(process_env, file_values, overrides):
+def resolve_values(process_env, file_values, overrides, *, document_service=None):
+    from .document_service_settings import DOCUMENT_SERVICE_FIELDS, resolve_document_settings
+
     values, sources, errors = {}, {}, {}
     for key, field in FIELDS.items():
+        if key in DOCUMENT_SERVICE_FIELDS:
+            continue
         layers = [("process", process_env)]
         if field.apply_action == "live":
             layers.append(("web", overrides))
@@ -232,4 +238,8 @@ def resolve_values(process_env, file_values, overrides):
         raise SettingsError("配置校验失败。", fields=errors)
     if not values["SMTP_FROM"] and values["SMTP_USERNAME"]:
         values["SMTP_FROM"] = values["SMTP_USERNAME"]
+    if document_service is None:
+        document_service = resolve_document_settings(process_env, file_values, overrides)
+    values.update(document_service.snapshot())
+    sources.update(document_service.sources())
     return values, sources
