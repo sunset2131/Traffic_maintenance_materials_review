@@ -1109,6 +1109,12 @@ function detailError(event) {
 
 const detailControllers = new Set()
 
+function cancelDetailRequests() {
+  for (const controller of detailControllers) controller.abort()
+  detailControllers.clear()
+  for (const id of Object.keys(detailState)) delete detailState[id]
+}
+
 async function loadEventDetail(event) {
   const id = event?.event_id
   if (!id || !canExpandDetails(event) || detailLoading(event)) return
@@ -1349,6 +1355,7 @@ async function reload({ cursorReset = false } = {}) {
   pollTimer = null
   pollController?.abort()
   pollController = null
+  cancelDetailRequests()
   pollCount = 0
   pollOffset = 0
   loading.value = true
@@ -1663,8 +1670,7 @@ onBeforeUnmount(() => {
   loadSeq += 1
   pageController?.abort()
   pollController?.abort()
-  for (const controller of detailControllers) controller.abort()
-  detailControllers.clear()
+  cancelDetailRequests()
   clearTimeout(pollTimer)
   clearTimeout(keywordTimer)
   pollTimer = null
