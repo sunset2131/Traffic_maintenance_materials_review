@@ -47,17 +47,36 @@
         @logout="emit('logout')"
       />
 
-      <!-- 上传弹窗关闭时的后台状态条：进行中显示进度，待确认显示旧版文件确认提醒。 -->
-      <div v-if="!uploadOpen && (reviewSubmitting || uploadConfirmation)" class="mx-4 mt-3 flex items-center justify-between gap-3 rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 lg:mx-7" role="status">
-        <div class="min-w-0">
-          <p class="truncate text-sm font-semibold text-blue-900">
-            {{ uploadConfirmation && !reviewSubmitting ? `${uploadConfirmation.fileName} · 待确认` : `${uploadFileName} · ${uploadProgress}%` }}
-          </p>
-          <p class="truncate text-xs text-blue-800/80">
-            {{ uploadConfirmation && !reviewSubmitting ? '压缩包含旧版 Office 文件，请确认预审范围或重新上传。' : (uploadError || uploadStatus) }}
-          </p>
+      <!-- 上传弹窗关闭后的状态条：进行中显示进度，待确认沿用弹窗内的琥珀色调与图标。 -->
+      <div
+        v-if="!uploadOpen && (reviewSubmitting || uploadConfirmation)"
+        class="mx-4 mt-3 flex flex-col gap-2.5 rounded-[var(--radius-ctl)] border px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between lg:mx-7"
+        :class="uploadAwaitingConfirmation ? 'border-amber-200/80 bg-amber-50/70' : 'border-blue-200 bg-blue-50/70'"
+        role="status"
+      >
+        <div class="flex min-w-0 items-start gap-2.5">
+          <span
+            class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+            :class="uploadAwaitingConfirmation ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-700'"
+          >
+            <FileWarning v-if="uploadAwaitingConfirmation" :size="13" />
+            <LoaderCircle v-else :size="13" class="animate-spin" />
+          </span>
+          <div class="min-w-0">
+            <p class="truncate text-sm font-semibold" :class="uploadAwaitingConfirmation ? 'text-amber-900' : 'text-blue-900'">
+              {{ uploadAwaitingConfirmation ? `${uploadConfirmation.fileName} · ${uploadConfirmation.canContinue ? '待确认' : '需重新上传'}` : `${uploadFileName} · ${uploadProgress}%` }}
+            </p>
+            <p v-if="uploadAwaitingConfirmation" class="text-xs leading-5 text-amber-800/80">
+              含 {{ uploadConfirmation.legacyOfficeFiles.length }} 个旧版 Office 文件。{{ uploadConfirmation.canContinue ? '确认后才创建审核任务。' : '跳过后没有可预审的材料。' }}
+            </p>
+            <p v-else class="truncate text-xs text-blue-800/80">
+              {{ uploadError || uploadStatus }}
+            </p>
+          </div>
         </div>
-        <button type="button" class="btn h-8 shrink-0 px-3 text-xs" @click="uploadOpen = true">查看上传</button>
+        <button type="button" class="btn h-8 w-full shrink-0 px-3 text-xs sm:w-auto" @click="uploadOpen = true">
+          {{ uploadAwaitingConfirmation && uploadConfirmation.canContinue ? '去确认' : '查看上传' }}
+        </button>
       </div>
 
       <main class="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
@@ -481,7 +500,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
-  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Database, Calculator, Settings,
+  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Database, Calculator, Settings, FileWarning, LoaderCircle,
 } from 'lucide-vue-next'
 import SideNav from './components/layout/SideNav.vue'
 import TopBar from './components/layout/TopBar.vue'
@@ -632,6 +651,8 @@ let uploadAttempt = null
 // 服务端暂存待确认的上传会话：ZIP 已落盘，等用户在「继续预审」与「修改后重新上传」之间选择。
 // 确认/取消成功前 sessionStorage 记录一直保留，刷新后靠 GET 同一会话恢复清单。
 const uploadConfirmation = ref(null)
+// 弹窗关闭后状态条的待确认分支：与弹窗内的决定卡共用琥珀色和旧格式图标。
+const uploadAwaitingConfirmation = computed(() => Boolean(uploadConfirmation.value) && !reviewSubmitting.value)
 // 新增材料域（或新系统）提交前先自检：把待提交的内容暂存下来，确认后才真正开始上传。
 let pendingSwitchUpload = null
 const forcePassConfirming = ref(false)

@@ -7,6 +7,85 @@
     @update:model-value="closeModal"
   >
     <div class="flex flex-col gap-3.5">
+      <!-- 待确认置顶：先给出要决定的事、已收到的 ZIP 与跳过旧格式的后果，再列完整相对路径。 -->
+      <section
+        ref="confirmationRef"
+        v-if="confirmation"
+        class="overflow-hidden rounded-[var(--radius-card)] border border-amber-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+        aria-labelledby="upload-confirmation-heading"
+        :aria-busy="confirmationBusy"
+      >
+        <header class="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 border-b border-amber-200/60 bg-amber-50/60 px-4 py-3">
+          <div class="flex min-w-0 items-start gap-2.5">
+            <span class="chip h-9 w-9 bg-amber-100/80 text-amber-700 ring-1 ring-amber-200/60">
+              <FileWarning :size="17" />
+            </span>
+            <div class="min-w-0">
+              <h3 id="upload-confirmation-heading" class="text-sm leading-5 font-semibold text-amber-900">{{ confirmationHeading }}</h3>
+              <p class="mt-0.5 text-xs leading-5 text-amber-800/80">{{ confirmationLead }}</p>
+            </div>
+          </div>
+          <!-- 处理中/待确认共用一枚状态徽章，确认与取消的短暂反馈不额外占一行。 -->
+          <span
+            class="badge shrink-0 border transition-colors"
+            :class="confirmationBusy ? 'border-blue-200 bg-blue-50 text-blue-700' : 'border-amber-200 bg-white text-amber-700'"
+            aria-live="polite"
+          >
+            <LoaderCircle v-if="confirmationBusy" :size="11" class="animate-spin" />
+            {{ confirmation.confirming ? '正在创建审核任务…' : confirmation.discarding ? '正在释放压缩包…' : confirmation.canContinue ? '待确认' : '需重新上传' }}
+          </span>
+        </header>
+
+        <div class="space-y-3 px-4 py-3.5">
+          <!-- 已收到的 ZIP：文件名按完整内容换行，长中文名不截断。 -->
+          <div class="flex items-start gap-2.5 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
+            <FileArchive :size="15" class="mt-0.5 shrink-0 text-slate-400" />
+            <div class="min-w-0 flex-1">
+              <p class="text-[11px] font-medium text-slate-500">已收到的压缩包</p>
+              <p class="mt-0.5 text-xs leading-5 font-semibold break-all text-slate-800">{{ confirmation.fileName }}</p>
+              <p class="mt-0.5 text-[11px] leading-4 text-slate-500">{{ formatBytes(confirmation.fileSize) }} · 已暂存</p>
+            </div>
+          </div>
+
+          <!-- 路径清单：目录用浅色、文件名用深色，完整相对路径整行换行，同名不同目录可逐项对照。 -->
+          <div v-if="legacyPathRows.length" class="overflow-hidden rounded-[var(--radius-ctl)] border border-amber-200/70">
+            <div class="flex items-center justify-between gap-2 border-b border-amber-200/60 bg-amber-50/50 px-3 py-1.5">
+              <span class="text-[11px] font-semibold text-amber-900/80">相对路径（目录 / 文件名）</span>
+              <span class="num text-[11px] font-semibold text-amber-700">共 {{ legacyPathRows.length }} 个</span>
+            </div>
+            <ul class="max-h-52 divide-y divide-slate-100 overflow-y-auto bg-white" tabindex="0" aria-label="旧版 Office 文件相对路径">
+              <li v-for="row in legacyPathRows" :key="row.key" class="flex items-start gap-2 px-3 py-2">
+                <FileText :size="12" class="mt-1 shrink-0 text-amber-500" />
+                <p class="min-w-0 flex-1 font-mono text-xs leading-5 break-all" :title="row.dir + row.name">
+                  <span v-if="row.dir" class="text-slate-500">{{ row.dir }}</span><span class="font-semibold text-slate-800">{{ row.name }}</span>
+                </p>
+              </li>
+            </ul>
+          </div>
+
+          <p
+            v-if="confirmation.error"
+            ref="confirmationErrorRef"
+            role="alert"
+            class="flex items-start gap-2 rounded-[var(--radius-ctl)] border border-rose-200 bg-rose-50/80 px-3 py-2.5 text-xs leading-5 font-medium text-rose-700"
+          >
+            <TriangleAlert :size="13" class="mt-0.5 shrink-0" />
+            <span class="min-w-0 break-words">{{ confirmation.error }}</span>
+          </p>
+
+          <div class="space-y-1 text-[11px] leading-5 text-slate-500">
+            <p class="flex items-start gap-1.5">
+              <Info :size="12" class="mt-1 shrink-0 text-slate-400" />
+              <span>修改后重新上传会释放当前压缩包，保留系统与审核类别设置，可直接重新选包。</span>
+            </p>
+            <p v-if="mode === 'new' && confirmation.restored && confirmation.canContinue" class="flex items-start gap-1.5">
+              <span class="mt-2 h-1 w-1 shrink-0 rounded-full bg-slate-300" aria-hidden="true" />
+              <span>继续预审沿用本次上传时填写的负责人。</span>
+            </p>
+          </div>
+        </div>
+      </section>
+
       <!-- 系统身份：只在新投递时决定；同名时归入已有系统即成为它的新一轮。 -->
       <section v-if="mode === 'new'" class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -179,8 +258,14 @@
         </p>
       </section>
 
-      <!-- 材料文件 -->
-      <section class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <!-- 中性提示：待确认会话取消/释放后的下一步引导，紧贴重新选包的位置。 -->
+      <p v-if="notice" class="flex items-start gap-2 rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/80 px-3.5 py-2.5 text-sm leading-5 font-medium text-blue-800" role="status">
+        <Info :size="15" class="mt-0.5 shrink-0" />
+        <span class="min-w-0">{{ notice }}</span>
+      </p>
+
+      <!-- 材料文件：待确认时由上方决定卡接管，避免看起来还能继续挑选文件。 -->
+      <section v-if="!confirmation" class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <h3 class="label">材料压缩包</h3>
           <span class="text-xs text-[color:var(--color-muted)]">仅支持 .zip，单包不超过 200 MiB</span>
@@ -198,9 +283,9 @@
           <span class="chip h-12 w-12 border border-blue-500/20 bg-blue-500/10 text-blue-600 shadow-xs">
             <UploadCloud :size="24" />
           </span>
-          <!-- 待确认时展示的是服务端已接收的会话文件，选择被暂停，避免误以为还能重新拖入。 -->
-          <p class="mt-3 max-w-full truncate text-sm font-semibold text-slate-800" :title="confirmation?.fileName || file?.name">{{ confirmation?.fileName || file?.name || '拖入 ZIP，或点击选择文件' }}</p>
-          <p class="mt-1 text-xs text-[color:var(--color-muted)]">{{ confirmation ? `${formatBytes(confirmation.fileSize)} · 已上传，等待确认预审范围` : file ? formatBytes(file.size) : '内含 Word/Excel/PDF 架构、接口与运维材料' }}</p>
+          <!-- 长中文名整段换行，窄屏不撑破拖拽区。 -->
+          <p class="mt-3 max-w-full text-sm font-semibold break-all text-slate-800" :title="file?.name">{{ file?.name || '拖入 ZIP，或点击选择文件' }}</p>
+          <p class="mt-1 text-xs text-[color:var(--color-muted)]">{{ file ? formatBytes(file.size) : '内含 Word/Excel/PDF 架构、接口与运维材料' }}</p>
           <div class="mt-3.5 flex flex-wrap justify-center gap-2">
             <button type="button" class="btn h-8.5 px-3.5" :disabled="formLocked" @click="input?.click()">
               {{ file ? '更换文件' : '选择文件' }}
@@ -210,47 +295,7 @@
         </div>
       </section>
 
-      <!-- 待确认：列出 ZIP 内旧格式文件的完整相对路径，同名不同目录可逐项定位。 -->
-      <section v-if="confirmation" class="rounded-[var(--radius-card)] border border-amber-200/80 bg-amber-50/70 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 class="label flex items-center gap-1.5">
-            <FileWarning :size="14" class="shrink-0 text-amber-600" />
-            检测到旧版 Office 文件
-          </h3>
-          <span class="text-xs text-[color:var(--color-muted)]">旧格式文件无法自动预审</span>
-        </div>
-        <p class="mt-2 text-xs leading-5 text-slate-600">
-          <template v-if="confirmation.canContinue">
-            压缩包中有 {{ confirmation.legacyOfficeFiles.length }} 个 .doc/.xls 旧格式文件。继续预审将跳过这些文件，用其余材料创建审核任务；原压缩包保留归档。
-          </template>
-          <template v-else>
-            跳过旧版文件后没有可预审的内容，请修改压缩包后重新上传。
-          </template>
-        </p>
-        <div v-if="confirmation.legacyOfficeFiles.length" class="mt-2.5 max-h-40 overflow-y-auto rounded-[var(--radius-ctl)] border border-amber-200/70 bg-white/80 px-3 py-2">
-          <ul class="space-y-1">
-            <li v-for="item in confirmation.legacyOfficeFiles" :key="item" class="flex items-start gap-1.5 text-xs text-slate-700">
-              <FileWarning :size="12" class="mt-0.5 shrink-0 text-amber-600" />
-              <span class="min-w-0 break-all font-mono" :title="item">{{ item }}</span>
-            </li>
-          </ul>
-        </div>
-        <p v-if="confirmation.error" class="mt-2.5 flex items-start gap-1.5 text-xs leading-5 font-medium text-rose-700">
-          <TriangleAlert :size="13" class="mt-0.5 shrink-0" />
-          <span>{{ confirmation.error }}</span>
-        </p>
-      </section>
-
-      <!-- 中性提示：待确认会话取消/释放后的下一步引导。 -->
-      <p v-if="notice" class="flex items-start gap-2 rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/80 px-3.5 py-2.5 text-sm leading-5 font-medium text-blue-800">
-        <Info :size="15" class="mt-0.5 shrink-0" />
-        <span>{{ notice }}</span>
-      </p>
-
-      <p v-if="mode === 'new' && confirmation?.restored" class="px-1 text-xs text-[color:var(--color-muted)]">
-        继续预审将沿用本次上传时填写的负责人。
-      </p>
-      <p v-else-if="mode === 'new' && !selectedCandidate" class="px-1 text-xs text-[color:var(--color-muted)]">
+      <p v-if="!confirmation && mode === 'new' && !selectedCandidate" class="px-1 text-xs text-[color:var(--color-muted)]">
         负责人将接收审核结论及整改通知，可从列表选择或存入常用联系人。
       </p>
 
@@ -284,28 +329,48 @@
     </div>
 
     <template #footer>
-      <button v-if="recoveryRequired && !loading && !confirmation" type="button" class="btn" :disabled="preparing" @click="emit('cancel-previous')">取消上次上传</button>
-      <button v-if="loading" type="button" class="btn" @click="emit('cancel-upload')">取消上传</button>
-      <button type="button" class="btn" @click="closeModal">{{ loading ? '后台上传' : confirmation ? '稍后处理' : '取消' }}</button>
-      <!-- 待确认时用确认/重新上传动作替换提交按钮；can_continue=false 只保留重新上传。 -->
-      <template v-if="confirmation">
-        <button type="button" class="btn" :disabled="confirmation.confirming || confirmation.discarding" @click="emit('discard-upload')">
-          {{ confirmation.discarding ? '正在取消…' : '修改后重新上传' }}
-        </button>
-        <button v-if="confirmation.canContinue" type="button" class="btn btn-primary" :disabled="confirmation.confirming || confirmation.discarding" @click="emit('confirm-upload')">
+      <!-- 窄屏：次要操作两列并排、主操作整行居下；待确认不可继续时重新上传就是主操作。 -->
+      <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:justify-end sm:gap-2.5">
+        <div class="grid gap-2 sm:flex sm:items-center sm:gap-2.5" :class="footerStacked ? 'grid-cols-1' : 'grid-cols-1 min-[360px]:grid-cols-2'">
+          <button v-if="recoveryRequired && !loading && !confirmation" type="button" class="btn w-full sm:w-auto" :disabled="preparing" @click="emit('cancel-previous')">取消上次上传</button>
+          <button v-if="loading" type="button" class="btn w-full sm:w-auto" @click="emit('cancel-upload')">取消上传</button>
+          <button type="button" class="btn w-full sm:w-auto" @click="closeModal">{{ loading ? '后台上传' : confirmation ? '稍后处理' : '取消' }}</button>
+          <!-- 待确认：可继续时它是次操作；不可继续时它是唯一出路，换成主操作样式。 -->
+          <button
+            v-if="confirmation"
+            type="button"
+            class="btn w-full sm:w-auto"
+            :class="confirmation.canContinue ? '' : 'btn-primary'"
+            :disabled="confirmationBusy"
+            @click="emit('discard-upload')"
+          >
+            <LoaderCircle v-if="confirmation.discarding" :size="13" class="animate-spin" />
+            {{ confirmation.discarding ? '正在取消…' : '修改后重新上传' }}
+          </button>
+        </div>
+
+        <button
+          v-if="confirmation && confirmation.canContinue"
+          type="button"
+          class="btn btn-primary w-full sm:w-auto"
+          :disabled="confirmationBusy"
+          @click="emit('confirm-upload')"
+        >
+          <LoaderCircle v-if="confirmation.confirming" :size="13" class="animate-spin" />
           {{ confirmation.confirming ? '正在确认…' : '继续预审' }}
         </button>
-      </template>
-      <button v-else type="button" class="btn btn-primary" :disabled="!file || loading || preparing || checkingName || !switchReady" @click="submit">
-        {{ preparing ? '正在准备上传…' : loading ? '上传中…' : submitLabel }}
-      </button>
+        <button v-else-if="!confirmation" type="button" class="btn btn-primary w-full sm:w-auto" :disabled="!file || loading || preparing || checkingName || !switchReady" @click="submit">
+          <LoaderCircle v-if="preparing || loading" :size="13" class="animate-spin" />
+          {{ preparing ? '正在准备上传…' : loading ? '上传中…' : submitLabel }}
+        </button>
+      </div>
     </template>
   </AppModal>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Check, CircleCheck, FileWarning, Info, LoaderCircle, TriangleAlert, UploadCloud } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Check, CircleCheck, FileArchive, FileText, FileWarning, Info, LoaderCircle, TriangleAlert, UploadCloud } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
 import ContactsView from '../views/ContactsView.vue'
 import { DOMAIN_OPTIONS, domainLabel, formatBytes as formatSize, readError, domainCategoryLabel, reviewDomainOf } from '../../lib/format'
@@ -338,6 +403,8 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'submit-file', 'cancel-upload', 'cancel-previous', 'confirm-upload', 'discard-upload'])
 
 const input = ref(null)
+const confirmationRef = ref(null)
+const confirmationErrorRef = ref(null)
 const file = ref(null)
 const localError = ref('')
 const dragActive = ref(false)
@@ -360,6 +427,36 @@ let nameVersion = 0
 const targetSystem = computed(() => props.mode === 'new' ? selectedCandidate.value : props.system)
 const formLocked = computed(() => props.loading || props.preparing || Boolean(props.confirmation))
 
+// 待确认会话的确认/取消进行中：按钮防重入，头部徽章同步给出短暂反馈。
+const confirmationBusy = computed(() => Boolean(props.confirmation?.confirming || props.confirmation?.discarding))
+// 不可继续时只剩一个动作：窄屏就不再并排两列，免得把主操作压成半宽。
+const footerStacked = computed(() => Boolean(props.confirmation) && !props.confirmation.canContinue)
+
+// ZIP 内相对路径拆成目录与文件名：目录保持完整、文件名加重，长路径换行不截断。
+function splitRelativePath(value) {
+  const path = String(value || '')
+  const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  if (index < 0) return { dir: '', name: path }
+  return { dir: path.slice(0, index + 1), name: path.slice(index + 1) }
+}
+
+const legacyPathRows = computed(() => (props.confirmation?.legacyOfficeFiles || [])
+  .map((path, index) => ({ key: `${index}:${path}`, ...splitRelativePath(path) })))
+
+const confirmationHeading = computed(() => {
+  if (!props.confirmation) return ''
+  if (!props.confirmation.canContinue) return '需要修改压缩包'
+  const count = legacyPathRows.value.length
+  return count ? `发现 ${count} 个旧版 Office 文件` : '确认预审范围'
+})
+
+const confirmationLead = computed(() => {
+  if (!props.confirmation) return ''
+  return props.confirmation.canContinue
+    ? '继续预审会跳过下列文件，用其余材料创建审核任务。原压缩包保留归档。'
+    : '跳过下列旧版文件后，压缩包内没有可预审的材料。'
+})
+
 const title = computed(() => ({
   new: '投递新系统材料',
   full: '重新完整审核',
@@ -367,8 +464,9 @@ const title = computed(() => ({
 }[props.mode] || '投递材料'))
 
 const subtitle = computed(() => {
-  if (props.mode === 'new') return '填写系统名称并选择审核类别；同名时可归入已有系统成为新一轮，或修改名称后新建。'
   const name = props.system?.display_name || props.system?.system_name || '当前系统'
+  if (props.confirmation) return props.mode === 'new' ? '' : name
+  if (props.mode === 'new') return '填写系统名称并选择审核类别；同名时可归入已有系统成为新一轮，或修改名称后新建。'
   if (props.mode === 'recheck') return `${name}：只复审所选材料域上一轮未通过项，已通过项沿用该域上一轮结果。`
   return `${name}：重跑所选材料域的一次完整审核，结果另存为该域的新轮次。`
 })
@@ -491,14 +589,30 @@ watch(
   },
 )
 
-watch(() => props.confirmation, (value, previous) => {
-  if (value?.restored && value.id !== previous?.id) resetForm()
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+}
+
+watch(() => props.confirmation, async (value, previous) => {
+  const entered = value?.id && value.id !== previous?.id
+  if (entered && value.restored) resetForm()
   if (!value && previous) {
     file.value = null
     if (input.value) input.value.value = ''
     syncMaterialAction()
     if (props.mode === 'new' && systemName.value.trim()) checkName()
   }
+  if (entered) {
+    await nextTick()
+    confirmationRef.value?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  }
+})
+
+// 确认/取消失败时把原因带回视野：按钮只会短暂变成处理中，错误提示留在决定卡里。
+watch(() => props.confirmation?.error, async (error, previous) => {
+  if (!error || error === previous) return
+  await nextTick()
+  confirmationErrorRef.value?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
 })
 
 function resetForm() {
