@@ -412,9 +412,10 @@ def _stage_force_pass_review(
     return run
 
 
-def system_to_dict(system: System) -> dict:
+def system_to_dict(system: System, *, domain_state: dict | None = None) -> dict:
     display_name = system.system_alias or system.system_name
-    domain_state = _system_domain_state(system)
+    if domain_state is None:
+        domain_state = _system_domain_state(system)
     return {
         "id": system.id,
         "system_key": system.system_key,
@@ -546,7 +547,7 @@ def list_systems(db: Session, *, domain: str | None = None, review_domain: str |
             continue
         if type_filter and not any(category_fields(item)["system_type"] == type_filter for item in available_domains):
             continue
-        row = system_to_dict(system)
+        row = system_to_dict(system, domain_state=state)
         domain_statuses = {
             dom: run_statuses[rid]
             for dom, rid in state["latest_runs_by_domain"].items()
@@ -606,18 +607,15 @@ def get_system_runs(db: Session, system_id: int, review_domain: str | None = Non
     }
 
 
-def get_review_run_detail(db: Session, run_id: int) -> dict | None:
+def get_review_run_detail(db: Session, run_id: int, *, include_items: bool = True) -> dict | None:
     run = db.scalar(select(ReviewRun).options(defer(ReviewRun.raw_report_json)).where(ReviewRun.id == run_id))
     if run is None:
         return None
 
     previous = db.scalar(select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.system_id == run.system_id, run_domain_condition(stored_review_domain(run.review_domain, run.domain)), ReviewRun.run_no < run.run_no).order_by(ReviewRun.run_no.desc(), ReviewRun.id.desc()).limit(1))
 
-    items = db.execute(
-        select(ReviewItem)
-        .where(ReviewItem.run_id == run_id)
-        .order_by(ReviewItem.id.asc())
-    ).scalars().all()
+    items_query = select(ReviewItem if include_items else ReviewItem.id).where(ReviewItem.run_id == run_id).order_by(ReviewItem.id.asc())
+    items = db.scalars(items_query).all()
 
     report = _report_for_display(_loads_json(run.merged_report_json) or {})
     report.update(category_fields(stored_review_domain(run.review_domain, run.domain)))
@@ -626,7 +624,7 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
         report_items = []
     for report_item, stored_item in zip(report_items, items):
         if isinstance(report_item, dict):
-            report_item["review_item_id"] = stored_item.id
+            report_item["review_item_id"] = stored_item.id if include_items else stored_item
 
     return {
         "run": {
@@ -638,13 +636,13 @@ def get_review_run_detail(db: Session, run_id: int) -> dict | None:
             "review_domain_changed": bool(previous and stored_review_domain(previous.review_domain, previous.domain) != stored_review_domain(run.review_domain, run.domain)),
         },
         "report": report,
-        "items": [
+        **({"items": [
             redact_material_payload(
                 item_to_dict(item),
                 redact_sensitive_values=setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED),
             )
             for item in items
-        ],
+        ]} if include_items else {}),
     }
 
 

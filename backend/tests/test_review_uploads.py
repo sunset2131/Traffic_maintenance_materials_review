@@ -200,6 +200,9 @@ class ReviewUploadTest(unittest.TestCase):
                         self.assertEqual(self.client.delete(url).json()["upload"]["status"], "cancelled")
                     else:
                         self.assertEqual(self.client.get(url).json()["upload"]["error_code"], "UPLOAD_SESSION_EXPIRED")
+                        with self.Session() as db:
+                            self.assertEqual(db.get(ReviewUpload, upload_id).status, "awaiting_confirmation")
+                        self.assertEqual(self.client.delete(url).status_code, 409)
                 self.assertTrue(final_path.is_file())
                 with self.Session() as db:
                     self.assertEqual(db.get(ReviewUpload, upload_id).temp_file_path, relative)

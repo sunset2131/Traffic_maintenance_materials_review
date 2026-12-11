@@ -18,10 +18,17 @@ from starlette.concurrency import run_in_threadpool
 from config import API_HEAVY_CONCURRENCY, API_UPLOAD_CONCURRENCY, REVIEW_MAX_UPLOAD_BYTES, UPLOAD_IDLE_TIMEOUT, setting, settings_scope
 
 logger = logging.getLogger(__name__)
+_timings = contextvars.ContextVar("request_timings", default=None)
 _heavy_pool = ThreadPoolExecutor(max_workers=API_HEAVY_CONCURRENCY, thread_name_prefix="api-heavy")
 _heavy_slots = threading.BoundedSemaphore(API_HEAVY_CONCURRENCY)
 _heavy_waiters = threading.BoundedSemaphore(API_HEAVY_CONCURRENCY * 4)
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+
+
+def record_sql_elapsed(seconds):
+    timings = _timings.get()
+    if timings is not None:
+        timings["sql"].append(seconds)
 
 
 def _is_streamed_review_upload(path: str, method: str) -> bool:
@@ -49,7 +56,12 @@ async def _acquire_heavy_slot(wait_timeout):
 
 
 async def run_heavy(function, *arguments, wait_timeout=0):
-    if not await _acquire_heavy_slot(wait_timeout):
+    started = time.monotonic()
+    acquired = await _acquire_heavy_slot(wait_timeout)
+    timings = _timings.get()
+    if timings is not None:
+        timings["wait"].append(time.monotonic() - started)
+    if not acquired:
         raise HTTPException(429, detail={"code": "HEAVY_REQUEST_BUSY", "message": "文件处理繁忙，请稍后重试。"}, headers={"Retry-After": "5"})
     context = contextvars.copy_context()
 
@@ -141,8 +153,12 @@ class RequestRuntimeMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        with settings_scope():
-            return await self._handle_request(scope, receive, send)
+        trace = _timings.set({"sql": [], "wait": []})
+        try:
+            with settings_scope():
+                return await self._handle_request(scope, receive, send)
+        finally:
+            _timings.reset(trace)
 
     @staticmethod
     def _session_owner(scope):
@@ -164,6 +180,8 @@ class RequestRuntimeMiddleware:
         acquired = False
         responded = False
         received = 0
+        sent = 0
+        headers_at = None
         status = 500
         exceeded = False
         timed_out = False
@@ -203,7 +221,7 @@ class RequestRuntimeMiddleware:
             return message
 
         async def tracked_send(message):
-            nonlocal responded, status
+            nonlocal responded, status, sent, headers_at
             if message["type"] == "http.response.start":
                 if exceeded or timed_out:
                     replacement = limit_response if exceeded else timeout_response
@@ -211,10 +229,13 @@ class RequestRuntimeMiddleware:
                     message["headers"] = list(replacement.raw_headers)
                 responded = True
                 status = message["status"]
+                headers_at = time.monotonic()
                 message.setdefault("headers", []).append((b"x-request-id", request_id.encode()))
             elif message["type"] == "http.response.body" and (exceeded or timed_out):
                 message["body"] = (limit_response if exceeded else timeout_response).body
                 message["more_body"] = False
+            if message["type"] == "http.response.body":
+                sent += len(message.get("body", b""))
             await send(message)
 
         try:
@@ -239,4 +260,12 @@ class RequestRuntimeMiddleware:
                 self.uploads.release()
             elapsed = round((time.monotonic() - started) * 1000)
             if upload or status >= 400 or elapsed >= 1000 or "review-tasks" not in path:
-                logger.info("request_finished request_id=%s method=%s path=%s status=%s received_bytes=%s elapsed_ms=%s", request_id, scope["method"], path, status, received, elapsed)
+                timings = _timings.get()
+                route = getattr(scope.get("route"), "path", path)
+                logger.info(
+                    "request_finished request_id=%s method=%s path=%s status=%s received_bytes=%s response_bytes=%s "
+                    "elapsed_ms=%s headers_ms=%s heavy_wait_ms=%s sql_count=%s sql_ms=%s",
+                    request_id, scope["method"], route, status, received, sent, elapsed,
+                    round((headers_at - started) * 1000) if headers_at else None,
+                    round(sum(timings["wait"]) * 1000), len(timings["sql"]), round(sum(timings["sql"]) * 1000),
+                )

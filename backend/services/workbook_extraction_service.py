@@ -461,6 +461,8 @@ def list_run_extractions(
     review_domain: str | None = None,
     header_view: str = "original",
     header_sheet_name: str | None = None,
+    sheet_filter=None,
+    keep_sheet_positions: bool = False,
 ) -> dict | None:
     system = db.get(System, system_id)
     if system is None:
@@ -470,7 +472,8 @@ def list_run_extractions(
     if run_id is None and category_filter == "all":
         return _list_merged_domain_extractions(db, system, summary_only=summary_only, metadata_only=metadata_only,
                                                workbook_type=workbook_type, header_sources=header_sources,
-                                               header_sheet_name=header_sheet_name)
+                                               header_sheet_name=header_sheet_name, sheet_filter=sheet_filter,
+                                               keep_sheet_positions=keep_sheet_positions)
     if category_filter == "all":
         category_filter = None
     run_query = select(ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json)).where(ReviewRun.system_id == system_id)
@@ -486,13 +489,33 @@ def list_run_extractions(
     if run is None or run.system_id != system_id:
         return {"not_found": True}
     result = _read_run_extractions(db, system, run, summary_only=summary_only, metadata_only=metadata_only,
-                                   workbook_type=workbook_type, header_sources=header_sources)
+                                   workbook_type=workbook_type, header_sources=header_sources, sheet_filter=sheet_filter,
+                                   keep_sheet_positions=keep_sheet_positions)
     if header_sources is not None:
         apply_current_header_view(header_sources, header_sheet_name)
     return result
 
 
-def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workbook_type, header_sources):
+def _matching_sheets(row, kind, sheet_filter, keep_sheet_positions):
+    if sheet_filter is None:
+        return _loads_json(row.sheets_json, [])
+    metadata = _loads_json(row.metadata_json, [])
+    if isinstance(metadata, list) and metadata and not any(sheet_filter(kind, sheet) for sheet in metadata):
+        return metadata if keep_sheet_positions else []
+    sheets = _loads_json(row.sheets_json, [])
+    if not isinstance(sheets, list):
+        return []
+    result = []
+    for sheet in sheets:
+        if sheet_filter(kind, sheet):
+            result.append(sheet)
+        elif keep_sheet_positions:
+            result.extend(_sheet_metadata([sheet]))
+    return result
+
+
+def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workbook_type, header_sources,
+                          sheet_filter=None, keep_sheet_positions=False):
     statement = select(WorkbookExtraction).options(defer(WorkbookExtraction.comparison_json), defer(WorkbookExtraction.summary_input_json)).where(WorkbookExtraction.review_run_id == run.id)
     if summary_only:
         statement = statement.options(defer(WorkbookExtraction.sheets_json), defer(WorkbookExtraction.changes_json)).where(WorkbookExtraction.workbook_type.in_(SUMMARY_WORKBOOK_KINDS))
@@ -502,6 +525,8 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
             statement = statement.options(defer(WorkbookExtraction.changes_json))
     elif workbook_type:
         statement = statement.where(WorkbookExtraction.workbook_type == workbook_type)
+    if sheet_filter is not None and not (summary_only or metadata_only):
+        statement = statement.options(defer(WorkbookExtraction.sheets_json))
     records = {r.workbook_type: r for r in db.execute(statement).scalars()}
     workbooks = {}
     domain_kinds = tuple(kind for kind in PERSISTED_WORKBOOK_KINDS if kind in TEMPLATES.get(rule_family(_run_review_domain(run)), {}))
@@ -520,7 +545,7 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
                 metadata = _sheet_metadata(_loads_json(row.sheets_json, []))
             sheets = metadata if isinstance(metadata, list) else []
         else:
-            sheets = _loads_json(row.sheets_json, [])
+            sheets = _matching_sheets(row, kind, sheet_filter, keep_sheet_positions)
         changes = _loads_json(row.changes_json, {}) if header_sources is not None or not (summary_only or metadata_only) else {}
         if not isinstance(changes, dict):
             changes = {}
@@ -538,9 +563,11 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
         k8s_statement = k8s_statement.options(defer(K8SWorkbookExtraction.sheets_json))
         if header_sources is None:
             k8s_statement = k8s_statement.options(defer(K8SWorkbookExtraction.changes_json))
+    elif sheet_filter is not None:
+        k8s_statement = k8s_statement.options(defer(K8SWorkbookExtraction.sheets_json))
     k8s_row = db.scalar(k8s_statement) if not summary_only and workbook_type in (None, "k8s") else None
     if k8s_row is not None:
-        k8s_sheets = _loads_json(k8s_row.metadata_json, []) if metadata_only else _loads_json(k8s_row.sheets_json, [])
+        k8s_sheets = _loads_json(k8s_row.metadata_json, []) if metadata_only else _matching_sheets(k8s_row, "k8s", sheet_filter, keep_sheet_positions)
         if metadata_only and not k8s_sheets and k8s_row.status in {"ready", "inherited", "stale"}:
             k8s_sheets = _sheet_metadata(_loads_json(k8s_row.sheets_json, []))
         changes = _loads_json(k8s_row.changes_json, {}) if header_sources is not None or not metadata_only else {}
@@ -552,7 +579,8 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
 
 
 def _list_merged_domain_extractions(db: Session, system: System, *, summary_only: bool, metadata_only: bool,
-                                    workbook_type: str | None, header_sources, header_sheet_name) -> dict:
+                                    workbook_type: str | None, header_sources, header_sheet_name,
+                                    sheet_filter=None, keep_sheet_positions=False) -> dict:
     runs = db.scalars(
         select(ReviewRun).options(load_only(ReviewRun.id, ReviewRun.domain, ReviewRun.review_domain,
                                            ReviewRun.run_no, ReviewRun.domain_run_no))
@@ -565,7 +593,8 @@ def _list_merged_domain_extractions(db: Session, system: System, *, summary_only
     for category, run in sorted(latest.items()):
         item = _read_run_extractions(
             db, system, run, summary_only=summary_only, metadata_only=metadata_only,
-            workbook_type=workbook_type, header_sources=header_sources,
+            workbook_type=workbook_type, header_sources=header_sources, sheet_filter=sheet_filter,
+            keep_sheet_positions=keep_sheet_positions,
         )
         item["source_review_domain"] = category
         results.append(item)

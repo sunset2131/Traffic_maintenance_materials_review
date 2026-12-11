@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from db.models import Base, ReviewRun, ReviewTask, System
 from pipeline.doc_parser import parse_file, parse_file_bundle
-from services.milestone_timeline_service import list_milestones
+from services.milestone_timeline_service import list_milestone_feed, list_milestones
 from services.process_control import InstanceLock, OwnedProcess, start_process_runtime
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
 import services.request_runtime as runtime
@@ -188,6 +188,9 @@ class ReviewPerformanceTest(unittest.TestCase):
         large_report = {"report": {"fields": [{"value": "material" * 40} for _ in range(16000)]}}
 
         def encode(payload, **kwargs):
+            if payload in ({"system_id": 1}, {"items": []}):
+                self.assertNotEqual(threading.current_thread().name, "MainThread")
+                return JSONResponse(payload, **kwargs)
             threads.append(threading.current_thread().name)
             started.set()
             release.wait(10)
@@ -210,6 +213,9 @@ class ReviewPerformanceTest(unittest.TestCase):
                     with patch.object(main, "list_systems", return_value={"items": []}):
                         queries = await asyncio.gather(*[client.get("/api/systems") for _ in range(10)])
                     self.assertTrue(all(response.status_code == 200 for response in queries))
+                    with patch.object(main, "get_system_review_summary", return_value={"system_id": 1}):
+                        summary = await client.get("/api/systems/1/review-summary")
+                    self.assertEqual(summary.status_code, 200)
                     self.assertLess(time.monotonic() - started_at, 1)
                 finally:
                     release.set()
@@ -305,7 +311,11 @@ class ReviewPerformanceTest(unittest.TestCase):
                 loaded_runs = [instance for instance in db.identity_map.values() if isinstance(instance, ReviewRun)]
                 self.assertLessEqual(len(loaded_runs), 2)
             fact_queries = [statement for statement in statements if "review_runs.merged_report_json" in statement and "SELECT" in statement]
-            self.assertEqual(len(fact_queries), 2)
+            self.assertEqual(len(fact_queries), 1)
+            statements.clear()
+            with factory() as db:
+                self.assertEqual(len(list_milestone_feed(db, limit=2)["items"]), 2)
+            self.assertFalse(any("review_runs.merged_report_json" in statement for statement in statements))
             engine.dispose()
 
     def test_interrupted_multipart_closes_spooled_file(self):

@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, File, UploadFile, HTTPException, Request, Query
 from fastapi.responses import Response
@@ -32,7 +33,7 @@ from config import (
 )
 from db.init_db import init_db
 from db.models import ReviewMilestoneSummary, ReviewRun, System
-from db.session import SessionLocal, engine
+from db.session import ReadSessionLocal, SessionLocal, engine, read_engine, read_sessions
 from pipeline.orchestrator import run as run_pipeline
 from pipeline.orchestrator import load_rules, match_check_items
 from pipeline.archive_handler import extract_and_filter
@@ -63,7 +64,7 @@ from services.review_store import (
 )
 from services.source_evidence import (
     EvidencePreviewError,
-    build_evidence_preview,
+    render_evidence_preview, resolve_evidence_preview,
     list_item_evidence,
 )
 from services.system_service import SystemAliasValidationError
@@ -72,7 +73,7 @@ from services.review_task_manager import ReviewTaskManager
 from services.milestone_summary_manager import MilestoneSummaryManager
 from services.workbook_summary_manager import WorkbookSummaryManager
 from services.milestone_summary_service import ensure_milestone_summary, retry_milestone_summary
-from services.milestone_timeline_service import list_milestones
+from services.milestone_timeline_service import MilestoneFeedError, get_milestone_event, list_milestone_feed, list_milestones
 from services.review_task_service import recover_interrupted_tasks
 from services.review_upload_service import recover_interrupted_uploads
 from services.upload_expiry import cleanup_terminal_upload_archives, expire_uploads
@@ -176,6 +177,8 @@ async def lifespan(app: FastAPI):
             for manager in reversed(managers):
                 manager.stop(wait=True)
             engine.dispose()
+            if read_engine is not engine:
+                read_engine.dispose()
             asset_router.SessionLocal = None
             if locals().get("asset_engine") is not None:
                 asset_engine.dispose()
@@ -231,7 +234,7 @@ app.include_router(auth_router, prefix="/api")
 app.include_router(integration_router, prefix="/api")
 app.state.auth_session_factory = SessionLocal
 app.add_middleware(RequestRuntimeMiddleware)
-app.add_middleware(AuthenticationMiddleware, session_factory=SessionLocal)
+app.add_middleware(AuthenticationMiddleware, session_factory=ReadSessionLocal)
 
 
 @app.get("/api/health", include_in_schema=False)
@@ -335,11 +338,12 @@ def get_system_list(
     system_type: str | None = Query(default=None),
 ):
     """获取已审核系统列表。"""
-    with SessionLocal() as db:
+    with read_sessions(SessionLocal)() as db:
         try:
-            return list_systems(db, domain=domain, review_domain=review_domain, system_type=system_type)
+            result = list_systems(db, domain=domain, review_domain=review_domain, system_type=system_type)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result)
 
 
 @app.put("/api/systems/{system_id}/alias")
@@ -389,7 +393,7 @@ def _force_pass_system_review(system_id: int, review_domain: str | None = None):
 @app.get("/api/systems/{system_id}/contacts")
 def get_system_contacts(system_id: int):
     """获取某个系统的负责人列表。"""
-    with SessionLocal() as db:
+    with read_sessions(SessionLocal)() as db:
         items = list_system_contacts(db, system_id)
     if items is None:
         raise HTTPException(status_code=404, detail="系统不存在")
@@ -426,7 +430,7 @@ async def invalid_review_domain(_request: Request, exc: ReviewDomainError):
 def get_system_run_history(system_id: int, review_domain: str | None = Query(default=None)):
     """获取某个系统的审核/复审历史。"""
     try:
-        with SessionLocal() as db:
+        with read_sessions(SessionLocal)() as db:
             result = get_system_runs(db, system_id, review_domain)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -436,17 +440,15 @@ def get_system_run_history(system_id: int, review_domain: str | None = Query(def
 
 
 @app.get("/api/systems/{system_id}/review-summary")
-async def get_system_review_summary_endpoint(
+def get_system_review_summary_endpoint(
     system_id: int,
     review_domain: str | None = Query(default="all"),
 ):
-    def load_summary():
-        with SessionLocal() as db:
-            result = get_system_review_summary(db, system_id, review_domain)
-        if result is None:
-            raise HTTPException(status_code=404, detail="系统不存在")
-        return JSONResponse(result, headers={"Cache-Control": "no-store"})
-    return await run_heavy(load_summary)
+    with read_sessions(SessionLocal)() as db:
+        result = get_system_review_summary(db, system_id, review_domain)
+    if result is None:
+        raise HTTPException(status_code=404, detail="系统不存在")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/systems/{system_id}/review-items")
@@ -467,14 +469,19 @@ async def get_system_review_items(
 
 
 @app.get("/api/review-runs/{run_id}")
-async def get_review_run(run_id: int):
+async def get_review_run(run_id: int, view: Literal["compact"] | None = None):
     """获取某次审核的合并报告详情。"""
-    return await run_heavy(_review_run_response, run_id, False, wait_timeout=1)
+    return await run_heavy(_review_run_response, run_id, False, view == "compact", wait_timeout=1)
 
 
-def _review_run_response(run_id: int, raw: bool):
+def _review_run_response(run_id: int, raw: bool, compact: bool = False):
     with SessionLocal() as db:
-        result = get_review_run_raw(db, run_id) if raw else get_review_run_detail(db, run_id)
+        if raw:
+            result = get_review_run_raw(db, run_id)
+        elif compact:
+            result = get_review_run_detail(db, run_id, include_items=False)
+        else:
+            result = get_review_run_detail(db, run_id)
     if result is None:
         raise HTTPException(status_code=404, detail="审核记录不存在")
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
@@ -494,7 +501,13 @@ async def get_milestone_timeline(
     status: str | None = Query(None, pattern="^(passed|failed)$"),
     summary_status: str | None = Query(None, pattern="^(pending|generating|ready|failed)$"),
     review_domain: str | None = None,
+    view: Literal["feed"] | None = None,
+    cursor: Annotated[str | None, Query(max_length=4000)] = None,
+    q: Annotated[str, Query(max_length=200)] = "",
+    event_id: Annotated[list[str] | None, Query(max_length=30)] = None,
 ):
+    if view == "feed":
+        return await _read_milestone_feed(None, limit, processing_status, status, summary_status, review_domain, cursor, q, event_id)
     return await run_heavy(_milestone_response, None, limit, offset, processing_status, status, summary_status, review_domain, wait_timeout=1)
 
 
@@ -517,8 +530,49 @@ async def get_system_milestone_timeline(
     status: str | None = Query(None, pattern="^(passed|failed)$"),
     summary_status: str | None = Query(None, pattern="^(pending|generating|ready|failed)$"),
     review_domain: str | None = None,
+    view: Literal["feed"] | None = None,
+    cursor: Annotated[str | None, Query(max_length=4000)] = None,
+    q: Annotated[str, Query(max_length=200)] = "",
+    event_id: Annotated[list[str] | None, Query(max_length=30)] = None,
 ):
+    if view == "feed":
+        return await _read_milestone_feed(system_id, limit, processing_status, status, summary_status, review_domain, cursor, q, event_id)
     return await run_heavy(_milestone_response, system_id, limit, offset, processing_status, status, summary_status, review_domain, wait_timeout=1)
+
+
+async def _read_milestone_feed(system_id, limit, processing_status, status, summary_status, review_domain, cursor, q, event_id):
+    options = dict(system_id=system_id, limit=limit, cursor=cursor, q=q, event_ids=event_id or (),
+                   processing_status=processing_status, review_status=status,
+                   summary_status=summary_status, review_domain=review_domain)
+    try:
+        if q.strip():
+            return await run_heavy(_milestone_feed_response, options, SessionLocal, wait_timeout=1)
+        return await run_in_threadpool(_milestone_feed_response, options, read_sessions(SessionLocal))
+    except MilestoneFeedError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+def _milestone_feed_response(options, session_factory):
+    with session_factory() as db:
+        result = list_milestone_feed(db, **options)
+    if result is None:
+        raise HTTPException(status_code=404, detail="系统不存在")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/milestones/events/{event_id}")
+async def get_milestone_event_detail(event_id: str, system_id: int | None = None):
+    def load_event():
+        with SessionLocal() as db:
+            result = get_milestone_event(db, event_id, system_id=system_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="进度事件不存在。")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    try:
+        return await run_heavy(load_event, wait_timeout=1)
+    except MilestoneFeedError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.post("/api/review-runs/{run_id}/milestone-summary/retry", status_code=202)
@@ -575,7 +629,8 @@ def _list_item_evidence(run_id: int, item_id: int) -> dict:
 
 def _build_item_evidence_preview(run_id: int, item_id: int, evidence_id: str):
     with SessionLocal() as db:
-        return build_evidence_preview(db, run_id, item_id, evidence_id)
+        source = resolve_evidence_preview(db, run_id, item_id, evidence_id)
+    return render_evidence_preview(source)
 
 
 @app.get("/api/review-runs/{run_id}/report.pdf")

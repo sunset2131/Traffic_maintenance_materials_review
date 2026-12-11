@@ -66,6 +66,33 @@ class Field:
         return self.headers[0] if self.headers else ""
 
 
+def _monitor_sheet_handler(kind, sheet):
+    from services.asset_ledger import validation
+
+    name = _normalize(sheet.get("name"))
+    if kind == "assets":
+        if validation.is_k8s_sheet_name(name):
+            return _container_row
+        if name in HOST_SHEETS:
+            return _host_row
+        return {"中间件清单": _middleware_row, "文件系统规划": _disk_row}.get(name)
+    if kind == "devices":
+        return {"交维设备清单": _host_row, "物理主机清单": _host_row, "云主机清单": _host_row,
+                "文件系统规划": _disk_row}.get(name)
+    if kind == "interfaces" and name == "接口信息":
+        return _interface_row
+    if kind == "k8s":
+        headers = {_normalize(header) for header in sheet.get("headers") or []}
+        if {_normalize(key) for key in ("集群名称", "命名空间", "服务名称")} <= headers:
+            return _container_row
+    return None
+
+
+def monitor_sheet_candidate(kind, sheet):
+    # Standalone K8s headers can be completed when sheets from several domains merge.
+    return kind == "k8s" or _monitor_sheet_handler(kind, sheet) is not None
+
+
 def generate_monitor_commands(extractions: dict) -> dict:
     from services.asset_ledger import validation
 
@@ -79,27 +106,7 @@ def generate_monitor_commands(extractions: dict) -> dict:
         if workbook.get("status") not in {"ready", "inherited", "stale"}:
             continue
         for sheet_index, sheet in enumerate(workbook.get("sheets") or []):
-            name = _normalize(sheet.get("name"))
-            handler = None
-            if kind == "assets":
-                if validation.is_k8s_sheet_name(name):
-                    handler = _container_row
-                elif name in HOST_SHEETS:
-                    handler = _host_row
-                elif name == "中间件清单":
-                    handler = _middleware_row
-                elif name == "文件系统规划":
-                    handler = _disk_row
-            elif kind == "devices":
-                handler = {"交维设备清单": _host_row, "物理主机清单": _host_row, "云主机清单": _host_row,
-                           "文件系统规划": _disk_row}.get(name)
-            elif kind == "interfaces" and name == "接口信息":
-                handler = _interface_row
-            elif kind == "k8s" and all(
-                any(_normalize(header) == _normalize(key) for header in sheet.get("headers") or [])
-                for key in ("集群名称", "命名空间", "服务名称")
-            ):
-                handler = _container_row
+            handler = _monitor_sheet_handler(kind, sheet)
             if handler is None:
                 continue
             for row in sheet.get("rows") or []:

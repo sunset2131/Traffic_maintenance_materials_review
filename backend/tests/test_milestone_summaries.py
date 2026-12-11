@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from datetime import datetime, timedelta
 
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -301,6 +302,58 @@ class MilestoneSummaryTest(unittest.TestCase):
         self.assertIn("/api/milestones", paths)
         self.assertIn("/api/systems/{system_id}/milestones", paths)
         self.assertIn("/api/review-runs/{run_id}/milestone-summary/retry", paths)
+
+    def test_feed_cursor_keeps_tied_events_and_searches_failure_names(self):
+        from services.authentication import Session
+
+        first, second = self._run(), self._run()
+        with self.Session.begin() as db:
+            for run_id in (first, second):
+                db.get(ReviewRun, run_id).created_at = datetime(2026, 1, 1)
+        client = TestClient(main_module.app, base_url="https://test", cookies={"review_session": "fixture"})
+        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", False)):
+            params = {"view": "feed", "limit": 1, "q": "接口清单"}
+            initial = client.get("/api/milestones", params=params).json()
+            self.assertEqual(initial["total"], 2)
+            self.assertTrue(initial["has_more"])
+            self.assertEqual(initial["items"][0]["review_run_id"], second)
+            self.assertTrue(initial["items"][0]["has_details"])
+            self.assertFalse(initial["items"][0].get("failed_items"))
+            self.assertEqual(initial["stats"]["total"], 2)
+            cursor = initial["next_cursor"]
+            page = client.get("/api/milestones", params={**params, "cursor": cursor}).json()
+            self.assertEqual(page["items"][0]["review_run_id"], first)
+            self.assertFalse(page["has_more"])
+            self.assertEqual(client.get("/api/milestones", params={**params, "cursor": cursor, "q": "different"}).status_code, 400)
+            detail = client.get(f"/api/milestones/events/run:{first}").json()
+            self.assertEqual(detail["failed_items"][0]["item_name"], "接口清单")
+            compact = client.get(f"/api/review-runs/{first}", params={"view": "compact"}).json()
+            self.assertIn("report", compact)
+            self.assertNotIn("items", compact)
+            self.assertIn("items", client.get(f"/api/review-runs/{first}").json())
+
+    def test_feed_updates_replace_finished_task_with_run(self):
+        from services.authentication import Session
+
+        with self.Session.begin() as db:
+            task = ReviewTask(task_type="new_full", status="running", source_file_name="test.zip",
+                              source_file_path="review-tasks/test.zip", source_file_size=123)
+            db.add(task)
+            db.flush()
+            task_id = task.id
+        run_id = self._run()
+        with self.Session.begin() as db:
+            task = db.get(ReviewTask, task_id)
+            task.review_run_id = run_id
+            task.system_id = self.system_id
+            task.status = "succeeded"
+        client = TestClient(main_module.app, base_url="https://test", cookies={"review_session": "fixture"})
+        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", False)):
+            response = client.get("/api/milestones", params=[("view", "feed"), ("event_id", f"task:{task_id}"), ("event_id", "run:99999")])
+            self.assertEqual(response.status_code, 200, response.text)
+            body = response.json()
+            self.assertEqual({event["event_id"] for event in body["items"]}, {f"run:{run_id}"})
+            self.assertEqual(set(body["removed_event_ids"]), {f"task:{task_id}", "run:99999"})
 
     def test_existing_database_initialization_adds_summary_table_without_data_loss(self):
         from sqlalchemy import inspect, text

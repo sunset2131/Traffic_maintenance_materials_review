@@ -21,6 +21,10 @@ def expired_upload_filter(now=None):
     )
 
 
+def expired_upload_message(upload):
+    return "上传确认已过期，请重新上传。" if upload.preflight_json else "上传会话长时间未继续或校验超时，请重新上传。"
+
+
 @settings_scope()
 def expire_uploads(db):
     candidate = db.scalar(select(ReviewUpload.id).where(expired_upload_filter()).limit(1))
@@ -39,9 +43,7 @@ def expire_uploads(db):
             upload.temp_file_path = None
         upload.status = "failed"
         upload.error_code = "UPLOAD_SESSION_EXPIRED"
-        upload.error_message = (
-            "上传确认已过期，请重新上传。" if upload.preflight_json else "上传会话长时间未继续或校验超时，请重新上传。"
-        )
+        upload.error_message = expired_upload_message(upload)
         upload.preflight_json = None
         upload.finished_at = datetime.utcnow()
     db.commit()

@@ -47,6 +47,30 @@ class SourceEvidenceTest(unittest.TestCase):
         self.engine.dispose()
         self.temp_dir.cleanup()
 
+    def test_preview_releases_database_session_before_rendering(self):
+        from contextlib import contextmanager
+        import main
+
+        open_sessions = []
+        source = object()
+
+        @contextmanager
+        def session():
+            open_sessions.append(True)
+            try:
+                yield None
+            finally:
+                open_sessions.pop()
+
+        def render(value):
+            self.assertIs(value, source)
+            self.assertFalse(open_sessions)
+            return b"pdf", [], "ready"
+
+        with patch.object(main, "SessionLocal", session), patch.object(main, "resolve_evidence_preview", return_value=source), \
+             patch.object(main, "render_evidence_preview", side_effect=render):
+            self.assertEqual(main._build_item_evidence_preview(1, 2, "test"), (b"pdf", [], "ready"))
+
     def test_full_review_persists_its_evidence_run_and_lists_no_paths(self):
         archive = self.archive_dir / "source.zip"
         self._write_pdf_archive(archive, "evidence.pdf", "The unified service desk owner is Lin Wei.")

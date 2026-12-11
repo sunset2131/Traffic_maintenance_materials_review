@@ -169,6 +169,7 @@ localinstall\runtime\python\python.exe -c "import pymupdf,pythoncom,win32com.cli
 | 服务地址 | `BACKEND_HOST`、`BACKEND_PORT`、`FRONTEND_HOST`、`FRONTEND_PORT`、`BACKEND_RELOAD` | 配置监听地址、端口和后端热重载 |
 | API 代理 | `VITE_API_PROXY_TARGET` | 前端把 `/api` 请求代理到后端 |
 | 数据存储 | `DATABASE_URL`、`UPLOAD_DIR`、`OUTPUT_DIR` | 配置数据库、上传和输出目录 |
+| 普通读取连接预留 | `DATABASE_RESERVED_READ_CONNECTIONS` | 默认从主库连接总上限划出 3 个给普通读取和会话校验，设为 `0` 沿用共池。重启后生效 |
 | 日志 | `LOG_DIR` | 默认 `outputs/logs`，按大小轮转并清理过期日志 |
 | 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL`、`AI_THINKING_TYPE`、`AI_REASONING_EFFORT` | 配置审核模型和思考模式 |
 | 审核限制 | `AI_TIMEOUT`、`AI_TOTAL_TIMEOUT`、`AI_MAX_RETRIES`、`REVIEW_*` | 配置 AI 超时、重试、上传大小、任务队列和检查项并发 |

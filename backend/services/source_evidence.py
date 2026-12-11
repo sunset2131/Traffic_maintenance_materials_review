@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 try:
@@ -39,6 +40,13 @@ class EvidencePreviewError(Exception):
         self.http_status = http_status
 
 
+@dataclass(frozen=True)
+class EvidencePreviewSource:
+    archive: Path
+    filename: str
+    quote: str
+
+
 @settings_scope()
 def list_item_evidence(db: Session, run_id: int, item_id: int) -> dict:
     redact_sensitive = setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED)
@@ -68,22 +76,33 @@ def list_item_evidence(db: Session, run_id: int, item_id: int) -> dict:
 
 
 @settings_scope()
-def build_evidence_preview(db: Session, run_id: int, item_id: int, evidence_id: str) -> tuple[bytes, list[tuple[int, int, int]], str]:
-    _load_run_item(db, run_id, item_id)
+def resolve_evidence_preview(db: Session, run_id: int, item_id: int, evidence_id: str) -> EvidencePreviewSource:
+    run, item = _load_run_item(db, run_id, item_id)
     if setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED):
         raise EvidencePreviewError("privacy_redacted", "当前环境已启用材料脱敏，无法展示源文件原文。")
-    data = list_item_evidence(db, run_id, item_id)
-    evidence = next((row for row in data["evidences"] if row["id"] == evidence_id), None)
-    if evidence is None:
-        raise EvidencePreviewError("evidence_missing", "找不到该条检查项证据。", 404)
+    item_data = _item_data(item)
+    fields = item_data.get("fields")
+    for field, raw in (fields.items() if isinstance(fields, dict) else ()):
+        if not isinstance(raw, dict):
+            continue
+        quote = _clean_text(raw.get("evidence"))
+        if hashlib.sha256(f"{item.id}:{field}:{quote}".encode("utf-8")).hexdigest()[:24] != evidence_id:
+            continue
+        source_run_id = _resolve_evidence_run(db, run, item_data, _clean_text(raw.get("source")), quote) if quote else None
+        if not source_run_id:
+            raise EvidencePreviewError("archive_missing", "无法确定证据对应的原始审核轮次。")
+        archive = _archive_for_run(db, db.get(ReviewRun, source_run_id))
+        entry = redact_material_payload(raw, redact_sensitive_values=False)
+        filename = PurePosixPath(_clean_text(entry.get("source")).replace("\\", "/")).name
+        return EvidencePreviewSource(archive, filename, _clean_text(entry.get("evidence")))
+    raise EvidencePreviewError("evidence_missing", "找不到该条检查项证据。", 404)
 
-    evidence_run_id = evidence.get("evidence_run_id")
-    if not evidence_run_id:
-        raise EvidencePreviewError("archive_missing", "无法确定证据对应的原始审核轮次。")
-    source_run = db.get(ReviewRun, evidence_run_id)
-    archive = _archive_for_run(db, source_run)
-    source_name = evidence["source_file_name"]
-    member, source_bytes = _read_source_member(archive, source_name, evidence["evidence"])
+
+@settings_scope()
+def render_evidence_preview(source: EvidencePreviewSource) -> tuple[bytes, list[tuple[int, int, int]], str]:
+    if setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED):
+        raise EvidencePreviewError("privacy_redacted", "当前环境已启用材料脱敏，无法展示源文件原文。")
+    member, source_bytes = _read_source_member(source.archive, source.filename, source.quote)
     suffix = Path(member).suffix.lower()
     if suffix not in SUPPORTED_PREVIEW_SUFFIXES:
         if suffix in TEXT_ONLY_SUFFIXES:
@@ -92,12 +111,17 @@ def build_evidence_preview(db: Session, run_id: int, item_id: int, evidence_id: 
 
     pdf_bytes = source_bytes if suffix == ".pdf" else _convert_office_to_pdf(source_bytes, suffix, Path(member).name)
     try:
-        annotated, matches = _annotate_pdf(pdf_bytes, evidence["evidence"])
+        annotated, matches = _annotate_pdf(pdf_bytes, source.quote)
         return annotated, matches, "ready"
     except EvidencePreviewError as error:
         if error.status in {"evidence_not_found", "scanned_pdf_unsupported"}:
             return pdf_bytes, [], error.status
         raise
+
+
+@settings_scope()
+def build_evidence_preview(db: Session, run_id: int, item_id: int, evidence_id: str) -> tuple[bytes, list[tuple[int, int, int]], str]:
+    return render_evidence_preview(resolve_evidence_preview(db, run_id, item_id, evidence_id))
 
 
 def _load_run_item(db: Session, run_id: int, item_id: int) -> tuple[ReviewRun, ReviewItem]:

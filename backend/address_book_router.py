@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 
-from db.session import SessionLocal
+from db.session import SessionLocal, read_sessions
 from services.address_book_service import (
     AddressBookError, contact_resource, delete_contact, get_contact, list_contacts, save_contact,
 )
@@ -36,8 +36,9 @@ CONTACT_ERRORS = {
 }
 
 
-def _execute(operation, *args, **kwargs):
-    with SessionLocal() as db:
+def _execute(operation, *args, read_only=False, **kwargs):
+    session_factory = read_sessions(SessionLocal) if read_only else SessionLocal
+    with session_factory() as db:
         try:
             return operation(db, *args, **kwargs)
         except AddressBookError as error:
@@ -56,12 +57,12 @@ async def read_contacts(
     q: str | None = Query(None, max_length=100), enabled: bool | None = None,
     offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
 ):
-    return await run_in_threadpool(_execute, list_contacts, q=q, enabled=enabled, offset=offset, limit=limit)
+    return await run_in_threadpool(_execute, list_contacts, q=q, enabled=enabled, offset=offset, limit=limit, read_only=True)
 
 
 @router.get("/{contact_id}", summary="获取可复用负责人", responses={404: CONTACT_ERRORS[404]})
 async def read_contact(contact_id: int):
-    return await run_in_threadpool(_execute, lambda db: contact_resource(get_contact(db, contact_id)))
+    return await run_in_threadpool(_execute, lambda db: contact_resource(get_contact(db, contact_id)), read_only=True)
 
 
 @router.post("", status_code=201, summary="保存可复用负责人", openapi_extra=CONTACT_BODY,

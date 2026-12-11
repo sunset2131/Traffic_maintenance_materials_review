@@ -15,7 +15,7 @@ from db.models import ReviewRun, System, WorkbookExtraction
 from services.domain_catalog import ReviewDomainError, category_fields, normalize_review_domain_filter, stored_review_domain
 from services.report_export import ReportExportLimitError, report_response_headers, sanitize_filename_component, system_display_name
 from services.workbook_export import build_extractions_xlsx, build_monitor_xlsx
-from services.monitor_command_service import generate_monitor_commands
+from services.monitor_command_service import generate_monitor_commands, monitor_sheet_candidate
 from services.source_evidence import EvidencePreviewError, _archive_for_run
 from services.topology_image import TOPOLOGY_SHEET
 from services.workbook_extraction_service import enqueue_summary_retry, extraction_summary, list_run_extractions, read_topology_picture
@@ -29,7 +29,8 @@ HeaderView = Literal["original", "current"]
 
 def _download_snapshot(system_id, run_id, export_type, review_domain=None):
     with SessionLocal() as db:
-        result = list_run_extractions(db, system_id, run_id, review_domain=review_domain)
+        options = {"sheet_filter": monitor_sheet_candidate, "keep_sheet_positions": True} if export_type == "monitor-commands" else {}
+        result = list_run_extractions(db, system_id, run_id, review_domain=review_domain, **options)
         if result is None:
             raise HTTPException(status_code=404, detail={"code": "SYSTEM_NOT_FOUND", "message": "系统不存在。"})
         if result.get("not_found"):
@@ -64,7 +65,8 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
     try:
         with SessionLocal() as db:
             if mode in {"summary", "rows", "metadata"}:
-                result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary", metadata_only=mode == "metadata", workbook_type=workbook_type, review_domain=review_domain, header_view=header_view, header_sheet_name=sheet_name)
+                sheet_filter = (lambda _kind, sheet: sheet.get("name") == sheet_name) if mode == "rows" else None
+                result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary", metadata_only=mode == "metadata", workbook_type=workbook_type, review_domain=review_domain, header_view=header_view, header_sheet_name=sheet_name, sheet_filter=sheet_filter)
             else:
                 result = list_run_extractions(db, system_id, run_id, review_domain=review_domain)
     except ReviewDomainError:
@@ -172,7 +174,8 @@ def _monitor_response(system_id, run_id, review_domain=None):
     """只读已提取清单，不调用 AI、不执行命令；缺参返回待填模板。"""
     try:
         with SessionLocal() as db:
-            result = list_run_extractions(db, system_id, run_id, review_domain=review_domain)
+            result = list_run_extractions(db, system_id, run_id, review_domain=review_domain,
+                                          sheet_filter=monitor_sheet_candidate, keep_sheet_positions=True)
     except ReviewDomainError:
         raise
     except Exception:

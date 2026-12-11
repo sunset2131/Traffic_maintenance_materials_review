@@ -24,7 +24,7 @@ from services.review_task_service import (
     _ensure_system_exists,
     _validate_task_identity,
 )
-from services.upload_expiry import cleanup_terminal_upload_archives, expire_uploads, expired_upload_filter
+from services.upload_expiry import cleanup_terminal_upload_archives, expire_uploads, expired_upload_filter, expired_upload_message
 from services.domain_catalog import ReviewDomainError, business_domain, normalize_review_domain, stored_review_domain
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
 from services.system_service import normalize_system_name
@@ -192,6 +192,21 @@ def get_upload(db: Session, upload_id: str) -> ReviewUpload | None:
     return db.get(ReviewUpload, upload_id)
 
 
+@settings_scope()
+def get_upload_status(db: Session, upload_id: str) -> dict | None:
+    now = datetime.utcnow()
+    record = db.execute(select(ReviewUpload, expired_upload_filter(now)).where(ReviewUpload.id == upload_id)).one_or_none()
+    if record is None:
+        return None
+    upload, expired = record
+    payload = upload_to_dict(upload)
+    if expired:
+        payload.update(status="failed", error_code="UPLOAD_SESSION_EXPIRED", finished_at=_iso(now), error_message=expired_upload_message(upload))
+        payload.pop("legacy_office_files", None)
+        payload.pop("can_continue", None)
+    return payload
+
+
 def begin_upload(db: Session, upload_id: str) -> ReviewUpload:
     expire_uploads(db)
     begin_write(db)
@@ -261,12 +276,17 @@ def fail_upload(db: Session, upload_id: str, code: str, message: str, *, force: 
 
 
 def cancel_upload(db: Session, upload_id: str) -> ReviewUpload:
+    expire_uploads(db)
     begin_write(db)
     try:
         upload = db.get(ReviewUpload, upload_id)
         if upload is None:
             db.rollback()
             raise ReviewUploadError(404, "REVIEW_UPLOAD_NOT_FOUND", "上传会话不存在。")
+        if upload.status in ACTIVE_UPLOAD_STATUSES and db.scalar(
+            select(ReviewUpload.id).where(ReviewUpload.id == upload_id, expired_upload_filter())
+        ):
+            raise ReviewUploadError(409, "REVIEW_UPLOAD_NOT_CANCELLABLE", "上传会话已过期。", {"status": "failed"})
         if upload.status == "cancelled":
             db.commit()
             if upload.temp_file_path:

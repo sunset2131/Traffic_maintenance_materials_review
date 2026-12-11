@@ -567,6 +567,14 @@ await download(`/systems/${systemId}/monitor-commands.xlsx?run_id=${runId}`);
 
 ## 7. 交维进度与 AI 说明
 
+交维时间线页面使用 `GET /api/milestones?view=feed&limit=30`。系统视图使用 `/api/systems/{id}/milestones`，参数相同。响应包含 `items`、匹配条数 `total`、`has_more` 和 `next_cursor`。继续加载时携带游标与原筛选。游标失效返回 `400`，页面重新读首屏。默认请求仍返回原有完整列表。
+
+`view=feed` 的全局搜索先按审核状态选出最近最多 1,000 条候选，再应用材料域与 `q`。`stats.total` 是未筛选总数，其他统计来自未筛选的最近窗口，`stats.window_size` 是该窗口实际包含的事件数。系统模式另包含 `current`、`current_by_domain` 和 `summary_text`。
+
+查看 `has_details` 为 `true` 的事件时，调用 `GET /api/milestones/events/{event_id}` 获取一个完整事件。系统视图可以加 `system_id` 约束归属。更新已显示的事件时，对原列表地址传 `view=feed` 和最多 30 个 `event_id`，沿用原筛选并省去游标。响应里的 `removed_event_ids` 只包含本次显式查询却已删除、移出筛选或换了 ID 的记录。任务生成轮次后，用 `task_id` 把原任务事件换成返回的轮次事件。
+
+只读取审核报告时可用 `GET /api/review-runs/{run_id}?view=compact`。它返回 `run` 与 `report`，报告中的检查项仍带 `review_item_id`。省略 `view` 仍返回原响应中的 `items`。
+
 ```ts
 type MilestoneQuery = {
   limit?: number;

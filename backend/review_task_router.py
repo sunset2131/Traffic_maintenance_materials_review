@@ -17,7 +17,7 @@ from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
 
 from config import REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR, setting
-from db.session import SessionLocal
+from db.session import SessionLocal, read_sessions
 from db.models import System
 from services.contact_service import ContactValidationError, validate_contacts_payload
 from services.recheck_service import RecheckNotFoundError, RecheckStateError, get_recheck_basis
@@ -38,6 +38,7 @@ from services.review_upload_service import (
     create_upload,
     fail_upload,
     get_upload,
+    get_upload_status,
     queue_review_task,
     set_validating,
     stage_upload_confirmation,
@@ -486,9 +487,8 @@ def _cancel_upload(upload_id: str):
 
 
 def _read_upload(upload_id: str) -> dict | None:
-    with SessionLocal() as db:
-        upload = get_upload(db, upload_id)
-        return upload_to_dict(upload) if upload is not None else None
+    with read_sessions(SessionLocal)() as db:
+        return get_upload_status(db, upload_id)
 
 
 def _preflight_upload(upload_id: str) -> dict | None:
@@ -596,12 +596,12 @@ def _create_task(
 
 
 def _read_task(task_id: int) -> dict | None:
-    with SessionLocal() as db:
+    with read_sessions(SessionLocal)() as db:
         return get_review_task(db, task_id)
 
 
 def _list_tasks(active: bool, limit: int) -> dict:
-    with SessionLocal() as db:
+    with read_sessions(SessionLocal)() as db:
         return list_review_tasks(db, active=active, limit=limit)
 
 

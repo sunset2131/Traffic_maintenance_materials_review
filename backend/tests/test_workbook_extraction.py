@@ -26,7 +26,7 @@ from services import workbook_extraction_service as extraction
 from services.asset_ledger.registry import CURRENT_HEADERS
 from services.material_workbooks import TEMPLATE_VERSION
 import workbook_extraction_router as router_module
-from services.monitor_command_service import generate_monitor_commands
+from services.monitor_command_service import generate_monitor_commands, monitor_sheet_candidate
 from services.workbook_export import build_extractions_xlsx
 from pipeline.domain_detector import DomainStructureError, validate_requested_domain
 
@@ -55,6 +55,35 @@ class WorkbookExtractionTest(unittest.TestCase):
         self.assertEqual(len(result["interfaces"]["sheets"][0]["rows"]), 2)
         self.assertEqual(result["assets"]["status"], "missing")
         self.assertEqual(result["k8s"]["status"], "missing")
+
+    def test_filtered_monitor_keeps_sheet_positions_and_legacy_metadata_fallback(self):
+        irrelevant = {"name": "参考资料", "headers": ["备注"], "rows": [{"row_number": 2, "values": ["reference"]}]}
+        hosts = {"name": "物理主机清单", "headers": ["主机名", "IP地址", "登录端口"],
+                 "rows": [{"row_number": 2, "values": ["host", "192.0.2.1", 22]}]}
+        with self.Session.begin() as db:
+            system = System(system_key="monitor", system_name="monitor", normalized_name="monitor", domain="BM")
+            db.add(system)
+            db.flush()
+            run = self._domain_run(db, system, 1, domain="BM")
+            extraction.stage_run_extractions(db, run, {"assets": {"status": "ready", "sheets": [irrelevant, hosts]}})
+            system_id, run_id = system.id, run.id
+        with self.Session() as db:
+            complete = extraction.list_run_extractions(db, system_id, run_id)
+            expected = generate_monitor_commands(complete)
+        self.assertTrue(any(category["items"] for category in expected["categories"]))
+        for metadata in (True, False):
+            with self.subTest(has_metadata=metadata), self.Session.begin() as db:
+                if not metadata:
+                    snapshot = db.query(WorkbookExtraction).filter_by(review_run_id=run_id, workbook_type="assets").one()
+                    snapshot.metadata_json = "[]"
+                    db.flush()
+                filtered = extraction.list_run_extractions(db, system_id, run_id,
+                    sheet_filter=monitor_sheet_candidate, keep_sheet_positions=True)
+                self.assertEqual(generate_monitor_commands(filtered), expected)
+                self.assertFalse(filtered["workbooks"]["assets"]["sheets"][0].get("rows"))
+                rows = extraction.list_run_extractions(db, system_id, run_id, workbook_type="assets",
+                    sheet_filter=lambda kind, sheet: sheet["name"] == hosts["name"])
+                self.assertEqual(rows["workbooks"]["assets"]["sheets"], [complete["workbooks"]["assets"]["sheets"][1]])
 
     def test_same_domain_retains_snapshot_after_another_domain_is_added(self):
         with self.Session() as db:
