@@ -82,7 +82,11 @@ review_compose exec backend python scripts/manage_admin.py activate
 
 新版默认允许已完成改密的管理员查看普通材料并下载 Markdown。升级后新报告直接显示姓名、联系方式和 IP。旧材料脱敏开关失效，请在开放局域网访问前确认管理员范围。
 
-如需隐藏「阅读正文」并关闭对应接口，在部署用的私有 env 文件中设置 `EVIDENCE_MARKDOWN_ENABLED=false`，用第 3 步的同一套 Compose 参数重建 backend 容器。此项关闭正文阅读、下载及复审材料对比，报告、PDF 预览和拓扑图仍可查看。
+升级本版时需同时更新前后端镜像。使用原配置和原数据卷，按[升级步骤](operations.md)检查数据库。无需修改现有文档服务的地址和 Token。自选文档服务镜像须支持 `includeMarkdown=true`。
+
+登录后点检查项的「源文件」，确认首份可预览材料自动打开。再切到「全部材料」，选择未引用的 DOCX，点击「md 格式展示」，检查加载动画、正文和「下载 Markdown」。复审中可用替换过的同路径文件验证「对比材料」。
+
+如需关闭两份列表中的正文阅读、下载和复审对比，在私有 env 文件中设置 `EVIDENCE_MARKDOWN_ENABLED=false`，执行 `review_compose up -d --no-deps --no-build --force-recreate --wait backend` 并刷新页面。报告、原生格式展示和拓扑图仍可查看。恢复时改回 `true` 并重建 backend 容器。
 
 ### 局域网访问
 

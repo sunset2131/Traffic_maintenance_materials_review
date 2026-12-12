@@ -21,6 +21,7 @@ services:
       dockerfile: deploy/Dockerfile
       target: frontend
       args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
         ENTITY_INFORMATION_ENABLED: ${ENTITY_INFORMATION_ENABLED:-false}
     environment:
       FRONTEND_HOST: 0.0.0.0
@@ -46,6 +47,7 @@ services:
       dockerfile: deploy/Dockerfile
       target: backend
       args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
         ENTITY_INFORMATION_ENABLED: ${ENTITY_INFORMATION_ENABLED:-false}
     environment:
       BACKEND_HOST: 0.0.0.0

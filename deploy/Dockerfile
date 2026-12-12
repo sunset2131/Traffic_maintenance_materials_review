@@ -1,7 +1,8 @@
 FROM node:22-bookworm-slim AS packages
 WORKDIR /build/frontend
 COPY frontend/package*.json ./
-RUN npm ci --no-audit --no-fund
+ARG NPM_REGISTRY=https://registry.npmjs.org/
+RUN npm ci --no-audit --no-fund --maxsockets=5 --registry="$NPM_REGISTRY" --replace-registry-host=always
 
 FROM python:3.12-slim-bookworm AS runtime
 WORKDIR /app/backend

@@ -22,6 +22,8 @@ docker image inspect document-processing-service:offline-review-aa57d2e90b5c \
 
 可通过 `PLATFORM_FRONTEND_IMAGE`、`PLATFORM_BACKEND_IMAGE`、`DOCUMENT_SERVICE_IMAGE` 指定独立镜像标签。构建前后端时保持 `ENTITY_INFORMATION_ENABLED` 一致。
 
+构建默认从 `https://registry.npmjs.org/` 下载锁文件指定版本，并校验完整性。内网构建机可以在私有 env 文件设置 `NPM_REGISTRY=https://npm.example.com/`，两个目标会共用此构建参数。请使用可从构建网络访问的地址，不在 URL 中放凭证。下面的备用命令需要手工给两条 `docker build` 传入相同的 `--build-arg NPM_REGISTRY=https://npm.example.com/` 才能使用自选仓库。
+
 ### 无 buildx 的构建机
 
 优先使用 `review_compose build frontend backend`。若 Docker 仅提供旧构建器，可在 `deploy` 目录执行以下命令。示例使用默认镜像名及功能开关。

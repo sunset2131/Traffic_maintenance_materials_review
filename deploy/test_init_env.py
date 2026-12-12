@@ -89,12 +89,28 @@ class InitEnvTests(unittest.TestCase):
         callers = json.loads(services["document-service"]["environment"]["DOCUMENT_CLIENT_TOKENS"])
         self.assertEqual(frontend["FRONTEND_PUBLIC_ORIGIN"], origin)
         self.assertEqual(backend["DATABASE_URL"], DSN)
+        self.assertEqual(backend["EVIDENCE_MARKDOWN_ENABLED"], "true")
+        self.assertNotIn("EVIDENCE_MARKDOWN_ENABLED", frontend)
+        self.assertNotIn("NPM_REGISTRY", frontend)
+        self.assertNotIn("NPM_REGISTRY", backend)
         self.assertEqual(callers["other"], "other-test-caller")
         self.assertTrue(callers["platform"] and callers["platform"] == backend["DOCUMENT_SERVICE_DEFAULT_TOKEN"])
         self.assertIsNone(backend.get("DOCUMENT_SERVICE_URL"))
         self.assertIsNone(backend.get("DOCUMENT_SERVICE_TOKEN"))
         self.assertFalse(any(value in json.dumps(frontend) for value in (*callers.values(), DSN, backend["SETTINGS_ENCRYPTION_KEY"])))
         self.assertFalse(callers["other"] in json.dumps(backend))
+
+        with self.target.open("a", encoding="utf-8") as stream:
+            stream.write("\nEVIDENCE_MARKDOWN_ENABLED=false\nNPM_REGISTRY=https://npm.example.test/\n")
+        updated = subprocess.run(
+            ["docker", "compose", "--env-file", str(self.target), "-f", "compose.yaml", "config", "--format", "json"],
+            cwd=init_env.TEMPLATE.parent, env=env, capture_output=True, check=True,
+        )
+        services = json.loads(updated.stdout)["services"]
+        self.assertEqual(services["backend"]["environment"]["EVIDENCE_MARKDOWN_ENABLED"], "false")
+        for name in ("frontend", "backend"):
+            self.assertEqual(services[name]["build"]["args"]["NPM_REGISTRY"], "https://npm.example.test/")
+            self.assertNotIn("NPM_REGISTRY", services[name]["environment"])
 
     def test_command_creates_once_and_never_prints_credentials(self):
         capture = io.StringIO()
