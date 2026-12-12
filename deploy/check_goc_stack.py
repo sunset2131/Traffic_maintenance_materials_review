@@ -178,6 +178,7 @@ def run(folder, source, args):
         compose("build", "mock-goc")
         compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "60", "pg", "mock-goc", "goc-auth")
         compose("run", "--rm", "--no-deps", "backend", "python", "scripts/manage_database.py", "upgrade")
+        compose("run", "--rm", "--no-deps", "backend", "python", "scripts/manage_database.py", "check")
         compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "100")
         compose("exec", "-T", "edge", "nginx", "-t")
         mock = "http://" + compose("port", "mock-goc", "8000").strip()
