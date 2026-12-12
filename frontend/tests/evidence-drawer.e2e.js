@@ -121,7 +121,9 @@ async (page) => {
 
   let markdownReads = 0
   let readingScenario = 'ok'
+  let comparisonMode = 'changed'
   const evidenceOne = {
+    can_compare: true,
     run_id: RUN_ONE,
     run_no: ROUND_ONE,
     item_id: ITEM_ONE,
@@ -327,6 +329,16 @@ async (page) => {
       }
     }
 
+    if (path.endsWith('/evidence/ev-a/comparison')) {
+      const side = markdown => ({ file_name: 'A-网络配置.docx', markdown, warnings: [] })
+      if (comparisonMode === 'error') return json(route, { detail: { code: 'source_ambiguous', message: '无法配对。' } }, 409)
+      if (comparisonMode === 'slow') await page.waitForTimeout(600)
+      return json(route, {
+        run_id: RUN_ONE, item_id: ITEM_ONE, evidence_id: 'ev-a', evidence_run_id: HISTORIC_RUN,
+        previous_run_no: 2, base_run_no: 2, current_run_no: 3, status: 'changed',
+        before: side('变更前'), after: side('变更后'), lines: [[1, null, '变更前'], [null, 1, '变更后']],
+      })
+    }
     if (path.endsWith('/evidence/ev-a/markdown')) {
       markdownReads++
       if (readingScenario === 'busy') {
@@ -480,6 +492,31 @@ async (page) => {
   const afterDownload = await urls()
   assert(afterDownload.created.length === 1 && afterDownload.revoked.includes(afterDownload.created[0]), 'release markdown download URL')
 
+  const compare = drawer().getByRole('button', { name: '对比材料：源 IP 地址' })
+  await compare.click()
+  const comparison = drawer().locator('section[aria-label="复审材料对比"]')
+  await comparison.getByText('内容变化待核').waitFor()
+  assert((await text(comparison)).includes('变更前') && (await text(comparison)).includes('变更后'), 'both sides of comparison')
+  for (const [side, no] of [['基准', 2], ['本轮', 3]]) {
+    const ready = page.waitForEvent('download')
+    await comparison.getByRole('button', { name: '下载' + side + ' Markdown' }).click()
+    assert((await ready).suggestedFilename().startsWith('第' + no + '轮-'), 'download identifies source')
+  }
+  const comparisonDownloads = await urls()
+  assert(comparisonDownloads.created.every(url => comparisonDownloads.revoked.includes(url)), "release comparison URLs")
+  assert(comparisonDownloads.created.length === 3, 'paired downloads')
+  comparisonMode = 'error'
+  await drawer().getByRole('button', { name: '阅读正文：源 IP 地址' }).click()
+  await reader.locator('table').waitFor()
+  await compare.click()
+  await comparison.getByText(/无法配对/).waitFor()
+  assert(!(await text(comparison)).includes('变更前'), 'error clears old content')
+  comparisonMode = 'slow'
+  await drawer().getByRole('button', { name: '阅读正文：源 IP 地址' }).click()
+  await reader.locator('table').waitFor()
+  await compare.click()
+  await comparison.getByText(/正在核对/).waitFor()
+
   // 2. Fast row switching: a slow success for row A must not replace the current row B preview.
   previews['ev-a'].delay = 800
   previews['ev-b'].delay = 60
@@ -498,8 +535,8 @@ async (page) => {
   assert(title.includes('B-访问控制.xlsx'), 'stale slow success must not update the preview title later')
   assert(src.includes('#page=1&zoom=125,11,22'), 'stale slow success must not replace match points')
   let state = await urls()
-  const staleUrls = state.created.slice(afterDownload.created.length).filter((url) => state.revoked.includes(url))
-  assert(state.created.length === afterDownload.created.length + 1, `aborted requests must not create object URLs, created ${state.created.length}`)
+  const staleUrls = state.created.slice(comparisonDownloads.created.length).filter((url) => state.revoked.includes(url))
+  assert(state.created.length === comparisonDownloads.created.length + 1, `aborted requests must not create object URLs, created ${state.created.length}`)
   assert(staleUrls.length === 0, 'the displayed object URL must still be alive')
 
   // 3. Switching after a successful preview frees the old PDF immediately.
@@ -689,11 +726,11 @@ async (page) => {
   await readFirst.click()
   await reader.getByRole('alert').waitFor({ timeout: 4000 })
   await reader.getByRole('button', { name: '重试读取' }).waitFor({ timeout: 4000 })
-  assert(markdownReads === 2, 'a busy reader must not automatically re-submit')
+  assert(markdownReads === 4, 'a busy reader must not automatically re-submit')
   readingScenario = 'ok'
   await reader.getByRole('button', { name: '重试读取' }).click()
   await reader.locator('table').waitFor({ timeout: 4000 })
-  assert(markdownReads === 3, 'manual retry must send exactly one request')
+  assert(markdownReads === 5, 'manual retry must send exactly one request')
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   assert(mobileOverflow <= 1, 'mobile reader must not overflow the viewport')
   await reader.getByRole('button', { name: '查看版式' }).click()

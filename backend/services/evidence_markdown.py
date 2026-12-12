@@ -108,22 +108,31 @@ def _parse(path, name, deadline):
 def run_markdown_worker(workspace: Path, deadline: float):
     try:
         source = json.loads((workspace / "source.json").read_text(encoding="utf-8"))
+        comparison = source.get("comparison")
         source = evidence.EvidencePreviewSource(Path(source["archive"]), source["path"], "", source["exact_path"])
+
+        def gate(index):
+            (workspace / f"ready.{index}").touch()
+            while not (workspace / f"authorized.{index}").exists():
+                time.sleep(min(0.025, _remaining(deadline)))
+            _remaining(deadline)
+
         try:
-            path, name = _prepare_file(source, workspace, deadline)
+            if comparison:
+                from services.evidence_comparison import compare
+                result = compare(source, comparison, workspace, deadline, _parse, gate)
+            else:
+                path, name = _prepare_file(source, workspace, deadline)
+                gate(0)
+                result = _parse(path, name, deadline)
         except (OSError, zipfile.BadZipFile):
             raise ReadingError("archive_missing", "原始档案不可读。") from None
-        # Single-use gate in this worker's private directory. No session cookie in the worker.
-        (workspace / "ready").touch()
-        while not (workspace / "authorized").exists():
-            time.sleep(min(0.025, _remaining(deadline)))
-        result = _parse(path, name, deadline)
     except ReadingError as exc:
         result = {"error": exc.detail(), "status": exc.http_status}
     (workspace / "result.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
 
 
-def read_in_worker(source, deadline, cancelled, authorize):
+def read_in_worker(source, deadline, cancelled, authorize, *, comparison=None):
     if not _slot.acquire(blocking=False):
         raise _busy()
     try:
@@ -133,31 +142,39 @@ def read_in_worker(source, deadline, cancelled, authorize):
         with evidence._preview_workspace("review-read-") as workspace:
             (workspace / "source.json").write_text(json.dumps({
                 "archive": str(source.archive), "path": source.path, "exact_path": source.exact_path,
+                "comparison": comparison,
             }), encoding="utf-8")
             with OwnedProcess("evidence-markdown", [str(workspace), str(deadline)], settings=snapshot,
                               input_timeout=min(10, _remaining(deadline))) as process:
-                authorized = False
+                authorized = 0
                 while (exit_code := process.poll()) is None:
                     if cancelled.is_set():
                         return None
-                    if not authorized and (workspace / "ready").exists():
+                    if authorized < (2 if comparison else 1) and (workspace / f"ready.{authorized}").exists():
                         authorize()
                         _remaining(deadline)
                         if cancelled.is_set():
                             return None
-                        (workspace / "authorized").touch()
-                        authorized = True
+                        (workspace / f"authorized.{authorized}").touch()
+                        authorized += 1
                     cancelled.wait(min(0.025, _remaining(deadline)))
             if cancelled.is_set():
                 return None
             output = workspace / "result.json"
-            if exit_code or output.stat().st_size > 6 * MAX_MARKDOWN_BYTES + 8192:
+            limit = 6 * MAX_MARKDOWN_BYTES + 8192
+            if exit_code or output.stat().st_size > (limit * 2 + 2_000_000 if comparison else limit):
                 raise ValueError()
             result = json.loads(output.read_text(encoding="utf-8"))
             if "error" in result:
                 error = result["error"]
                 raise ReadingError(error["code"], error["message"], result["status"], error.get("request_id"))
-            if not authorized or not client._trusted_id(result["request_id"]):
+            if comparison:
+                if result["status"] in {"changed", "same_text"}:
+                    if authorized != 2 or not all(client._trusted_id(result[k]["request_id"]) for k in ("before", "after")):
+                        raise ValueError()
+                elif authorized or result["status"] not in {"inherited", "no_baseline", "identical"}:
+                    raise ValueError()
+            elif not authorized or not client._trusted_id(result["request_id"]):
                 raise ValueError()
             authorize()
             _remaining(deadline)

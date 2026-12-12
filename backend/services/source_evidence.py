@@ -133,7 +133,9 @@ def list_item_evidence(db: Session, run_id: int, item_id: int) -> dict:
                 history, item_data.get("evidence_run_id"), field, entry, archive_status,
             )[0]} if EVIDENCE_MARKDOWN_ENABLED else {}),
         })
-    return {"run_id": run.id, "run_no": run.run_no, "item_id": item.id, "item_name": item.item_name, "evidences": evidences}
+    return {"run_id": run.id, "run_no": run.run_no, "item_id": item.id, "item_name": item.item_name,
+            **({"can_compare": True} if EVIDENCE_MARKDOWN_ENABLED and run.review_type == "recheck" else {}),
+            "evidences": evidences}
 
 
 @settings_scope()
@@ -193,7 +195,7 @@ def _markdown_source(history, explicit, field, entry, archive_status):
     return "available", (origin, target, exact)
 
 
-def resolve_markdown(db, run_id, item_id, evidence_id):
+def resolve_markdown(db, run_id, item_id, evidence_id, *, compare=False):
     if not EVIDENCE_MARKDOWN_ENABLED:
         raise EvidencePreviewError("markdown_disabled", "正文阅读未启用。", 404)
     run, item = _load_run_item(db, run_id, item_id)
@@ -204,13 +206,25 @@ def resolve_markdown(db, run_id, item_id, evidence_id):
         quote = _clean_text(entry.get("evidence"))
         if _evidence_id(item.id, field, quote) != evidence_id:
             continue
-        status, resolved = _markdown_source(
-            _evidence_history(db, run, item, data), data.get("evidence_run_id"), field, entry, {},
-        )
+        history = _evidence_history(db, run, item, data)
+        status, resolved = _markdown_source(history, data.get("evidence_run_id"), field, entry, {})
         if not resolved:
             raise EvidencePreviewError(status, "材料来源缺失、不唯一或不支持导出正文。")
         origin, path, exact = resolved
         source = EvidencePreviewSource(_archive_path(origin.task), path.as_posix(), quote, exact)
+        if compare:
+            if run.review_type != "recheck" or len(history) < 2 or history[0].id != run.id:
+                raise EvidencePreviewError("comparison_unavailable", "仅支持对比有完整基准的复审材料。")
+            # Do not retain ORM objects across archive reads. A missing older ZIP only
+            # matters when it must be consulted to resolve this material.
+            chain = []
+            for row in history:
+                try:
+                    archive = str(_archive_path(row.task))
+                except EvidencePreviewError:
+                    archive = None
+                chain.append({"id": row.id, "run_no": row.run_no, "path": archive})
+            return source, origin.id, origin.run_no, chain
         return source, origin.id, origin.run_no
     raise EvidencePreviewError("evidence_missing", "找不到该条证据。", 404)
 

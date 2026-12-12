@@ -798,6 +798,119 @@ class SourceEvidenceTest(unittest.TestCase):
                     parse()
                 self.assertEqual(caught.exception.status, reason)
 
+    def test_comparison_uses_nearest_base_and_reauthorizes_each_upload(self):
+        import contextlib
+        import main
+        from fastapi.testclient import TestClient
+        from services.authentication import Session
+        from test_document_service_client import service, response, parsed, values
+
+        def reply(text):
+            return response(parsed("txt", text, [{"type": "text", "text": text, "source_location": {
+                "origin": "original", "line_number": 1,
+            }}], markdown=text))
+
+        def package(number, text, folder="pack"):
+            filename = f"{number}.zip"
+            with zipfile.ZipFile(self.archive_dir / filename, "w") as zip_file:
+                zip_file.writestr(f"{folder}/1.资料/{'read' if text else 'other'}.txt", text or "other")
+            return filename
+
+        report = self._report("origin")
+        report["check_results"][0]["fields"]["负责人"]["source"] = "read.txt"
+        with self.Session() as db:
+            system = System(system_key="s", system_name="S", normalized_name="s", domain="S")
+            db.add(system)
+            db.flush()
+            for number, body, base in [(1, "origin", None), (2, "old", 1), (3, "unrelated", 1), (4, "new", 2)]:
+                run = self._run(system.id, number, "recheck" if base else "full", report,
+                                {"check_results": []} if base else report)
+                run.id = 100 + number
+                db.add(run)
+                db.flush()
+                self._add_task(db, run, package(number, body, f"pack{number}"), base_run_id=100+base if base else None)
+            item = self._item(system.id, run.id, {**report["check_results"][0], "evidence_run_id": 101})
+            db.add(item)
+            db.commit()
+        path = f"/api/review-runs/104/items/{item.id}/evidence"
+        auth = Session("fixture", False)
+        with (
+            service(reply("old"), reply("new"), reply("old")) as (endpoint, requests),
+            contextlib.closing(TestClient(main.app)) as client,
+            settings_scope(values(endpoint)),
+            patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
+            patch.object(main, "SessionLocal", self.Session),
+            patch("auth_router.auth.read_session", return_value=auth) as read_session,
+        ):
+            client.cookies.set("review_session", "fixture")
+            listing = client.get(path).json()
+            self.assertTrue(listing["can_compare"])
+            url = path + "/" + listing["evidences"][0]["id"] + "/comparison"
+            with patch.object(source_evidence, "EVIDENCE_MARKDOWN_ENABLED", False):
+                self.assertEqual(client.get(url).status_code, 404)
+            result = client.get(url)
+            self.assertEqual(result.status_code, 200, result.text)
+            body = result.json()
+            self.assertEqual((body["evidence_run_no"], body["previous_run_no"], body["current_run_no"]), (1, 2, 4))
+            self.assertEqual(body["lines"], [[1, None, "old"], [None, 1, "new"]])
+            self.assertEqual([r.files[0][-1] for r in requests], [b"old", b"new"])
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            read_session.side_effect = [auth, auth, None]
+            self.assertEqual(client.get(url).status_code, 401)
+            self.assertEqual(len(requests), 3)
+            read_session.side_effect = None
+            for value, status in [(None, "inherited"), ("old", "identical")]:
+                package(4, value)
+                data = client.get(url).json()
+                self.assertEqual(data["status"], status)
+                self.assertNotIn("before", data)
+            package(2, "secret", "账号")
+            self.assertEqual(client.get(url).json()["detail"]["code"], "sensitive_source")
+            (self.archive_dir / "2.zip").unlink()
+            self.assertEqual(client.get(url).json()["detail"]["code"], "archive_missing")
+            self.assertEqual(len(requests), 3)
+
+    def test_comparison_pairing_rejects_collisions_and_distinguishes_equal_text(self):
+        from services.evidence_comparison import compare
+        from services import asset_documents
+
+        chain = [{"id": i, "run_no": i, "path": str(self.archive_dir / f"{i}.zip")} for i in (2, 1)]
+        source = EvidencePreviewSource(Path(chain[0]["path"]), "1.材料/a.txt", "", True)
+        with zipfile.ZipFile(source.archive, "w") as archive:
+            archive.writestr(source.path, "current")
+        calls = []
+        def parse(path, name, deadline):
+            return {"markdown": "same"}
+
+        def run():
+            return compare(source, {"origin": 2, "chain": chain}, self.root,
+                           time.monotonic() + 10, parse, calls.append)
+
+        for members, expected in [
+            (["1.材料/b.txt"], "no_baseline"),
+            (["1.材料/a.txt", "包/1.材料/A.txt"], "source_ambiguous"),
+            (["包/1.材料/a.txt"], "same_text"),
+        ]:
+            with zipfile.ZipFile(chain[1]["path"], "w") as archive:
+                for path in members:
+                    archive.writestr(path, "previous")
+            if expected == "source_ambiguous":
+                with self.assertRaises(EvidencePreviewError) as caught:
+                    run()
+                self.assertEqual(caught.exception.status, expected)
+            else:
+                self.assertEqual(run()["status"], expected)
+            self.assertEqual(calls, [0, 1] if expected == "same_text" else [])
+        with self.assertRaises(EvidencePreviewError) as caught:
+            compare(source, {"origin": 2, "chain": chain}, self.root, 0, parse, calls.append)
+        self.assertEqual(caught.exception.http_status, 503)
+
+    def test_comparison_limits(self):
+        from services.evidence_comparison import changes
+        self.assertTrue(changes("aa\n" * 2000, "bb\n" * 2000)["limited"])
+        self.assertTrue(changes("X" * 2000, "y")["limited"])
+        self.assertEqual(changes("a\nb\nc", "a\nc")["lines"], [[1, 1, "a"], [2, None, "b"], [3, 2, "c"]])
+
     def _save_full(self, archive: Path, source: str, quote: str) -> tuple[int, int]:
         report = self._report(quote)
         report["check_results"][0]["fields"]["负责人"]["source"] = source

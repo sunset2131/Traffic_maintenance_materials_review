@@ -639,12 +639,21 @@ async def get_review_item_evidence_preview(request: Request, run_id: int, item_i
 
 @app.get("/api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown")
 async def get_evidence_markdown(request: Request, run_id: int, item_id: int, evidence_id: str):
+    return await _serve_reading(request, run_id, item_id, evidence_id, compare=False)
+
+
+@app.get("/api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/comparison")
+async def compare_evidence(request: Request, run_id: int, item_id: int, evidence_id: str):
+    return await _serve_reading(request, run_id, item_id, evidence_id, compare=True)
+
+
+async def _serve_reading(request, run_id, item_id, evidence_id, *, compare):
     cancelled = Event()
     disconnect = asyncio.create_task(_cancel_disconnected_preview(request, cancelled))
     try:
         result = await run_heavy(
             _read_evidence_markdown, run_id, item_id, evidence_id, request.cookies.get(COOKIE),
-            preview_deadline(), cancelled,
+            preview_deadline(), cancelled, compare,
         )
         return result if result is not None else Response(status_code=204)
     except EvidencePreviewError as exc:
@@ -656,7 +665,7 @@ async def get_evidence_markdown(request: Request, run_id: int, item_id: int, evi
         await asyncio.gather(disconnect, return_exceptions=True)
 
 
-def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, cancelled):
+def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, cancelled, compare=False):
     def authorize():
         try:
             session = authentication.read_session(ReadSessionLocal, cookie) if cookie else None
@@ -670,8 +679,10 @@ def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, canc
     if cancelled.is_set():
         return None
     with read_sessions(SessionLocal)() as db:
-        source, origin_id, run_no = resolve_markdown(db, run_id, item_id, evidence_id)
-    result = evidence_markdown.read_in_worker(source, deadline, cancelled, authorize)
+        resolved = resolve_markdown(db, run_id, item_id, evidence_id, compare=compare)
+        source, origin_id, run_no = resolved[:3]
+    comparison = {"origin": origin_id, "chain": resolved[3]} if compare else None
+    result = evidence_markdown.read_in_worker(source, deadline, cancelled, authorize, comparison=comparison)
     if result is None or cancelled.is_set():
         return None
     return JSONResponse({

@@ -665,6 +665,8 @@ const preview = await apiBlob(
 
 列表中仅 `markdown_status=available` 显示「阅读正文」。点击后用检查项所属的 `run_id`、`item_id` 和证据 ID 请求 `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown`。收到后比对请求标识和来源轮次，按文本排版标题、列表与表格，不执行 HTML，不加载外部图片。查找与下载复用当前正文，不再次发请求。旧接口或部署关闭时隐藏入口。切换模式、证据或关闭抽屉时取消旧请求并释放正文。
 
+复审证据列表顶层 `can_compare=true` 且行内支持阅读时提供「对比材料」。按原请求三元组调用同路径的 `/comparison`，核对原句来源，区分复审基准和基准材料实际来源。行差异按文本显示，下载复用同一响应。切回正文、预览或关闭抽屉时取消对比，忽略晚到响应。
+
 预览接口的错误正文也是 Blob：`fetchEvidencePreview` 会先把 JSON `detail` 解码出来，再交给统一错误入口，页面才能读到稳定错误码；不要把 Blob 正文当二进制丢弃或假定错误是纯文本。错误码为 `processing_timeout`（文件处理超时）、`service_unavailable`/`service_configuration_error`（文档服务暂不可用/配置异常）、`service_response_invalid`/`preview_worker_failed`（服务响应异常/预览进程失败）、`source_ambiguous`/`source_missing`/`archive_missing`/`unsupported_format`/`conversion_failed` 等，可附 32 位 `detail.request_id`。排查日志时注意平台与文档服务的请求标识是两个不同的值：平台看 `x-request-id`，文档服务看 `detail.request_id`，二者同时存在时应分别展示。
 
 对平台的 `429 HEAVY_REQUEST_BUSY`，客户端依据 `Retry-After` 等待后自动重试一次。最终仍为 `429` 时展示等待提示和手动重试按钮。`503 service_unavailable`、网络异常或传输超时也可手动重试。文件处理超时（`processing_timeout`）时提示检查文件或调整处理时限，配置或响应异常时提示联系管理员。切换证据、检查项或轮次，以及关闭或卸载抽屉时，客户端取消在途请求并释放旧 PDF，仅接受当前 `(run_id, item_id, evidence_id)` 的响应。

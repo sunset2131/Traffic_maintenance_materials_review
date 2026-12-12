@@ -305,6 +305,7 @@ class FrontendServerTests(unittest.TestCase):
 
     def test_markdown_disconnect_closes_upstream_before_headers_over_tcp(self):
         self._check_preview_disconnect("markdown")
+        self._check_preview_disconnect("comparison")
 
     def _check_preview_disconnect(self, suffix):
         async def exercise():

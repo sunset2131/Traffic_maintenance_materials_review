@@ -215,6 +215,12 @@ async function decodeBlobErrorDetail(error) {
   }
 }
 
+export function fetchEvidenceComparison(runId, itemId, evidenceId, signal) {
+  return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/comparison`, {
+    signal, timeout: 300000, skipHeavyRetry: true,
+  }).then(response => response.data)
+}
+
 export function fetchEvidenceMarkdown(runId, itemId, evidenceId, signal) {
   return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/markdown`, {
     signal, timeout: 300000, skipHeavyRetry: true,

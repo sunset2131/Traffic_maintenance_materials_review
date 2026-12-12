@@ -77,9 +77,15 @@
                     type="button"
                     class="btn btn-soft mt-2.5 mr-2 h-7.5 px-3 text-xs text-blue-700"
                     :aria-label="`阅读正文：${row.field_name}`"
-                    :aria-pressed="readingRow?.id === row.id"
+                    :aria-pressed="!comparing && readingRow?.id === row.id"
                     @click="openReading(row)"
                   >阅读正文</button>
+                  <button
+                    v-if="canCompare && row.markdown_status === 'available'"
+                    type="button" class="btn btn-soft mt-2.5 mr-2 h-7.5 px-3 text-xs text-blue-700"
+                    :aria-label="`对比材料：${row.field_name}`" :aria-pressed="comparing && readingRow?.id === row.id"
+                    @click="openReading(row, true)"
+                  >对比材料</button>
                   <button
                     v-if="row.status === 'ready'"
                     type="button"
@@ -106,8 +112,13 @@
                 </div>
               </div>
 
+              <MaterialComparison
+                v-if="readingRow && open && comparing"
+                :key="JSON.stringify([runId, itemId(), readingRow.id])"
+                :run-id="runId" :item-id="itemId()" :row="readingRow"
+              />
               <MarkdownReader
-                v-if="readingRow && open"
+                v-else-if="readingRow && open"
                 :key="JSON.stringify([runId, itemId(), readingRow.id])"
                 :run-id="runId"
                 :item-id="itemId()"
@@ -158,6 +169,9 @@ import { fetchEvidencePreview, fetchItemEvidence } from '../../api'
 import { evidenceStatusText, readBlobErrorInfo, readError } from '../../lib/format'
 
 const MarkdownReader = defineAsyncComponent(() => import('./EvidenceMarkdown.vue'))
+const MaterialComparison = defineAsyncComponent(() => import('./MaterialComparison.vue'))
+const canCompare = ref(false)
+const comparing = ref(false)
 const readingRow = ref(null)
 
 const props = defineProps({
@@ -317,6 +331,7 @@ function releasePreviewUrl() {
 // 只保留当前证据的状态：切换行/检查项/轮次、关闭和卸载都走同一个清理入口。
 function resetPreview() {
   readingRow.value = null
+  comparing.value = false
   previewSeq += 1
   previewController?.abort()
   previewController = null
@@ -332,6 +347,7 @@ function resetRows() {
   rowsController?.abort()
   rowsController = null
   rows.value = []
+  canCompare.value = false
   itemRunNo.value = null
   error.value = ''
   loading.value = false
@@ -354,6 +370,7 @@ async function loadRows() {
   const controller = new AbortController()
   rowsController = controller
   rows.value = []
+  canCompare.value = false
   itemRunNo.value = null
   error.value = ''
   loading.value = true
@@ -361,6 +378,7 @@ async function loadRows() {
     const result = await fetchItemEvidence(targetRunId, targetItemId, controller.signal)
     if (seq !== rowsSeq || controller.signal.aborted || !isCurrentTarget(targetRunId, targetItemId)) return
     // 归属核验通过后轮次和列表一起赋值：迟到或已取消的响应不会单独刷新轮次。
+    canCompare.value = result?.can_compare === true
     itemRunNo.value = positiveRunNo(result?.run_no)
     rows.value = Array.isArray(result?.evidences) ? result.evidences : []
   } catch (err) {
@@ -410,16 +428,18 @@ async function describePreviewFailure(err) {
   }
 }
 
-function openReading(row) {
-  if (!props.open || !row?.id || readingRow.value?.id === row.id) return
+function openReading(row, compare = false) {
+  if (!props.open || !row?.id || (readingRow.value?.id === row.id && comparing.value === compare)) return
   resetPreview()
   activeRow.value = row
+  comparing.value = compare
   readingRow.value = row
   revealPreviewOnNarrowScreen()
 }
 
 async function loadPreview(row) {
   readingRow.value = null
+  comparing.value = false
   if (!props.open || !row?.id) return
   // 同一行加载中重复点击不再发请求；按钮保持可用，键盘焦点也就不会丢到 body。
   if (previewLoading.value && activeRow.value?.id === row.id) return

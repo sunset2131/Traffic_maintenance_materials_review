@@ -475,6 +475,12 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 - `409` 包括 `sensitive_source`、档案或来源缺失、歧义、格式不支持、`markdown_empty`、`markdown_too_large`、`document_limit_exceeded`、`processing_timeout` 和 `document_unreadable`。
 - `429` 平台或服务忙，按 `Retry-After` 手动重试。`502/503` 表示工作进程、响应、服务配置或可用性异常。读取失败不写入审核报告。
 
+### `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/comparison`
+
+复审证据列表顶层有 `can_compare: true` 且行内 `markdown_status=available` 时可尝试。采用正文相同的身份、超时、取消及来源限制。禁止指定档案路径。返回原请求三元组、原句来源 ID 与轮次、复审基准 `base_run_no`、基准材料实际来源 `previous_run_no` 和本轮 `current_run_no`。
+
+`status` 为 `inherited`（本轮未交同路径文件）、`identical`（同字节）、`no_baseline`（基准无对应文件）时无正文。字节不同才提交两次串行解析，`same_text` 和 `changed` 均返回 `before`、`after` 两份阅读结果。变化时 `lines` 每行为 [基准行号, 本轮行号, 文本]，行号为空表示该侧没有此行。`limited` 标记省略，`coarse` 表示整段对照。两次解析共用同一预算，任一侧失败均不交付部分正文。缺档或来源冲突返回 409，繁忙返回 429。对比不写回审核结果。
+
 ### `GET /api/review-runs/{run_id}/report.pdf` / `GET /api/review-runs/{run_id}/report.xlsx`
 
 返回审核报告 PDF (`application/pdf`) 或 XLSX (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`)，`Content-Disposition:attachment`、`Cache-Control:no-store`。建议使用服务端文件名。`404` 记录不存在、`501` 缺少导出依赖、`500` 导出超限或其他导出失败，错误 detail 为字符串。现有导出聚焦审核与整改，不导出实体列表；本次没有修改该行为。
