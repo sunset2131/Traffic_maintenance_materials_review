@@ -78,6 +78,10 @@ review_compose exec backend python scripts/manage_admin.py activate
 
 ## 可选设置
 
+### 网页部署参数能改什么
+
+网页保存到后端持久卷的 `/app/settings/.env`。设置接口返回部署模式 `deployment_mode`：本项目 Compose 部署下，进程注入、前端容器与镜像构建参数管理的字段只读，网页提交修改被整体拒绝；未被注入的数据库池与超时参数可修改，保存后重启后端生效。详见[参数生效方式](operations.md#网页部署参数在容器中何时生效)。
+
 ### 材料阅读与下载
 
 新版默认允许已完成改密的管理员查看普通材料并下载 Markdown。升级后新报告直接显示姓名、联系方式和 IP。旧材料脱敏开关失效，请在开放局域网访问前确认管理员范围。

@@ -456,7 +456,6 @@ async (page) => {
     const path = url.pathname
 
     if (path === '/api/auth/session') return json(route, { state: 'authenticated', username: 'admin' })
-    if (path === '/api/features') return json(route, { asset_qa_visible: false })
     if (path === '/api/systems') return json(route, { items: [system] })
     if (path === '/api/review-tasks') return json(route, { items: [] })
     if (path === `/api/systems/${SYSTEM_ID}/review-summary`) {

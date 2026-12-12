@@ -1,7 +1,10 @@
 <template>
+  <!-- 容器托管的只读字段：不渲染任何编辑控件，避免误入草稿或 .env 保存 -->
+  <SettingsManagedField v-if="readOnly" :field="field" />
+
   <!-- 布尔开关：采用参考页 .settings-switch-row 浅灰圆角行样式 -->
   <div
-    v-if="type === 'checkbox'"
+    v-else-if="type === 'checkbox'"
     :id="`${inputId}-field`"
     tabindex="-1"
     class="settings-switch-row md:col-span-2"
@@ -236,10 +239,11 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { Eye, EyeOff, KeyRound } from 'lucide-vue-next'
+import SettingsManagedField from './SettingsManagedField.vue'
 import SettingsSelect from './SettingsSelect.vue'
 import {
-  documentServiceFieldLocked, isDocumentServiceField, settingsFieldSelectConfig, settingsFieldType,
-  settingsFieldValue, settingsPending, settingsSourceLabel,
+  documentServiceFieldLocked, isDocumentServiceField, settingsFieldReadOnly, settingsFieldSelectConfig,
+  settingsFieldStatusLabel, settingsFieldType, settingsFieldValue, settingsPending, settingsSourceLabel,
 } from '../../composables/useSettings'
 
 const CUSTOM_OPTION_VALUE = '__custom__'
@@ -256,15 +260,6 @@ const emit = defineEmits(['change'])
 const showSecret = ref(false)
 const customMode = ref(false)
 
-const STATUS_LABELS = {
-  deprecated: '已废弃',
-  unmounted: '功能未启用',
-  not_mounted: '功能未启用',
-  inactive: '未启用',
-  unavailable: '当前不可用',
-  invalid: '配置无效',
-  process_override: '部署环境控制',
-}
 const PENDING_LABELS = {
   restart: '待重启生效',
   rebuild: '待重建生效',
@@ -274,6 +269,7 @@ const PENDING_LABELS = {
 const live = computed(() => props.field.apply_action === 'live')
 const inputId = computed(() => `setting-${props.field.key}`)
 const errorId = computed(() => `${inputId.value}-error`)
+const readOnly = computed(() => settingsFieldReadOnly(props.field))
 const locked = computed(() => props.forceLocked ?? documentServiceFieldLocked(props.field))
 const type = computed(() => settingsFieldType(props.field))
 const source = computed(() => locked.value ? '部署锁定' : settingsSourceLabel(props.field.source))
@@ -323,9 +319,7 @@ const standbyDisplay = computed(() => {
 
 const statusText = computed(() => {
   if (pending.value) return PENDING_LABELS[props.field.apply_action]
-  const status = props.field.status
-  if (Object.hasOwn(STATUS_LABELS, status)) return STATUS_LABELS[status]
-  return ''
+  return settingsFieldStatusLabel(props.field)
 })
 
 const nextDisplay = computed(() => {

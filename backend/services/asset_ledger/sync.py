@@ -99,11 +99,6 @@ def run_sync_job(session_factory, job_id: int, run_id: int):
             result = sync_run(db, run_id)
             has_errors = any(item.get("status") in ERROR_STATES for item in result.get("tables", []))
             db.execute(text("UPDATE asset.asset_ledger_sync_jobs SET status=:status, error_code=:error, updated_at=now() WHERE id=:id"), {"id": job_id, "status": "failed" if has_errors else "succeeded", "error": "TABLE_SYNC_ERRORS" if has_errors else None})
-            db.execute(text("""
-                INSERT INTO asset.asset_projection_jobs(system_id,review_domain,updated_at)
-                VALUES (:system,:domain,clock_timestamp())
-                ON CONFLICT(system_id,review_domain) DO UPDATE SET updated_at=EXCLUDED.updated_at
-            """), {"system": result["system_id"], "domain": result["review_domain"]})
             db.commit()
             logger.info("asset_ledger_sync_finished job_id=%s run_id=%s status=%s", job_id, run_id, "failed" if has_errors else "succeeded")
         except LedgerSyncError as error:

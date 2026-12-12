@@ -7,7 +7,7 @@ import unicodedata
 import zipfile
 
 from config import REVIEW_MAX_UPLOAD_BYTES, setting
-from services import asset_documents as documents
+from services import material_archive as documents
 from services import document_service_client as client
 from services import source_evidence as evidence
 from services.source_evidence import EvidencePreviewError as ReadingError

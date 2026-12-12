@@ -460,7 +460,7 @@ def _matching_members(
     if not candidates:
         raise EvidencePreviewError("source_missing", "原始压缩包中找不到该来源文件。")
     if source.identity is not None:
-        from services.asset_documents import _archive_stamp, _identity
+        from services.material_archive import _archive_stamp, _identity
         if (len(candidates) != 1 or _identity(candidates[0][1]) != tuple(source.identity)
                 or _archive_stamp(zipped.fp) != tuple(source.stamp)):
             raise EvidencePreviewError("source_missing", "材料已变化，请刷新材料清单。")

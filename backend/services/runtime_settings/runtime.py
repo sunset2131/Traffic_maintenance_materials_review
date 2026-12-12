@@ -12,7 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 from . import store
 from .boundary import configure_bootstrap_targets, validate_target
 from .catalog import FIELDS, GROUPS, SettingsError, configured_value, resolve_values
-from .deployment import validate_deployment
+from .deployment import MANAGEMENT_HINTS, deployment_mode, managed_by, validate_deployment
 from .document_service_settings import (
     DOCUMENT_SERVICE_FIELDS,
     SNAPSHOT_KEYS,
@@ -49,6 +49,7 @@ class SettingsRuntime:
         self.session_factory = session_factory
         self.path = Path(path)
         self.process_env = dict(process_env)
+        self.deployment_mode = deployment_mode(self.process_env)
         self.build_path = build_path
         self.lock = RLock()
         self.token_key = secrets.token_bytes(32)
@@ -58,6 +59,10 @@ class SettingsRuntime:
         self.attempted_content = self.environment.content
         self.observed_content = self.environment.content
         self.bootstrap, self.bootstrap_sources = resolve_values(self.process_env, self.environment.values, {})
+        self._deployment_owners = {
+            key: owner for key, field in FIELDS.items()
+            if (owner := managed_by(self.deployment_mode, key, field, self.bootstrap_sources[key]))
+        }
         configure_bootstrap_targets(self.bootstrap)
         with self.session_factory() as db:
             self.rows = store.load_groups(db)
@@ -187,7 +192,7 @@ class SettingsRuntime:
     def view(self):
         with self.lock:
             built = self._read_built_values()
-            return {"groups": [{
+            return {"deployment_mode": self.deployment_mode, "groups": [{
                 "key": group, "label": label, "version": self._group_version(group),
                 "effective_version": self._version(group, self.effective, self.sources),
                 "file_version": self._token(self.environment.content),
@@ -208,13 +213,19 @@ class SettingsRuntime:
         desired = self.effective[key]
         value = desired
         source = self.sources[key]
-        if field.apply_action == "rebuild":
+        owner = self._deployment_owners.get(key)
+        if owner == "frontend":
+            # The backend's .env and defaults tell us nothing about the separate frontend.
+            value = None
+        elif field.apply_action == "rebuild":
             value = built.get(key)
+            if owner == "build" and not isinstance(value, bool):
+                value = None
             source = self.bootstrap_sources[key]
         elif field.apply_action != "live":
             value = self.bootstrap[key]
             source = self.bootstrap_sources[key]
-        pending = field.status == "available" and value != desired
+        pending = not owner and field.status == "available" and value != desired
         data = {
             "key": key, "label": field.label, "type": field.type, "advanced": field.advanced,
             "source": source, "status": field.status, "apply_action": field.apply_action,
@@ -232,7 +243,9 @@ class SettingsRuntime:
             data["value"] = _display_value(key, value)
             if pending:
                 data["next_value"] = _display_value(key, desired)
-        if source == "process":
+        if owner:
+            data.update(read_only=True, managed_by=owner)
+        elif source == "process":
             raw, found = configured_value(self.environment.values, key)
             if found and field.secret:
                 data["file_secret_configured"] = bool(raw)
@@ -254,6 +267,9 @@ class SettingsRuntime:
             field = FIELDS.get(key)
             if field is None or field.group != group:
                 errors[key] = "此字段不属于该设置分组。"
+                continue
+            if key in self._deployment_owners:
+                errors[key] = MANAGEMENT_HINTS[self._deployment_owners[key]]
                 continue
             if field.status == "deprecated":
                 errors[key] = "该设置已废弃。"
@@ -432,7 +448,8 @@ class SettingsRuntime:
         candidate = update_text(self.environment, edits)
         values, sources, document = self._values(candidate, self.rows)
         file_values = {**values, **edits}
-        validate_deployment(file_values, self.effective, edits, self.path.parent, self.bootstrap)
+        validate_deployment(file_values, self.effective, edits, self.path.parent, self.bootstrap,
+                            separate_frontend="FRONTEND_PORT" in self._deployment_owners)
         edited = {key for key in edits if file_values[key] != self.effective[key] and FIELDS[key].apply_action == "live"}
         self._validate_live(file_values, edited, edits)
         save_env(self.path, self.environment, candidate)
@@ -455,7 +472,8 @@ class SettingsRuntime:
             if any(FIELDS[key].apply_action != "live" for key in edits):
                 candidate = update_text(self.environment, edits)
                 values, _, _ = self._values(candidate, self.rows)
-                validate_deployment(values, self.effective, edits, self.path.parent, self.bootstrap)
+                validate_deployment(values, self.effective, edits, self.path.parent, self.bootstrap,
+                                    separate_frontend="FRONTEND_PORT" in self._deployment_owners)
                 return values
             return self._draft_runtime_values(group, edits, self.rows, self.effective, self.document)
 

@@ -73,8 +73,8 @@ flowchart LR
 ```
 
 - **平台**负责 ZIP 校验、审核规则、评分、原件存档、下载和证据高亮。账号清单用脱敏副本解析和预览，原始 ZIP 留存时须按敏感档案限制访问。
-- **[通用文档解析服务](https://github.com/sunset2131/document-processing-service)** 负责四种格式的通用解析和 Office 转 PDF。审核、复审及资产文档索引共用这条链路。平台无需安装 LibreOffice 或 Antiword，服务异常时不会回退到本机解析。
-- **标准清单**由平台直接读取原 ZIP 中的 XLSX，提取结构化字段和拓扑图。轮次快照、正式资产台账和检索索引各自保存状态。审核完成后仍需分别核对台账同步和索引覆盖。
+- **[通用文档解析服务](https://github.com/sunset2131/document-processing-service)** 负责四种格式的通用解析和 Office 转 PDF。审核、复审和材料阅读共用这条链路。平台无需安装 LibreOffice 或 Antiword，服务异常时不会回退到本机解析。
+- **标准清单**由平台直接读取原 ZIP 中的 XLSX，提取结构化字段和拓扑图。轮次快照和正式资产台账各自保存状态。审核完成后仍需核对台账同步。
 
 ### 审核后的数据去向
 
@@ -82,7 +82,6 @@ flowchart LR
 | --- | --- |
 | 系统登记簿与交维总进度 | 登记簿按需加载历史、报告和负责人。交维总进度按每批 30 条滚动加载，可按材料域和审核状态筛选。 |
 | 信息提取与正式台账 | 按轮次查看清单快照，核对异步同步状态。正式台账支持版本化修改和字段历史。 |
-| 资产检索 | 按 IP、登记名称、系统和轮次查询材料记录。保留原开关名 `ASSET_QA_ENABLED` 和 `ASSET_QA_PAGE_ENABLED`，分别控制后台索引及查询、页面入口。 |
 | 负责人通知 | 在「邮件通道」配置 SMTP，在「通知策略」启用结果通知。默认关闭。启用后由后台发送，页面不显示投递状态。 |
 
 ## Linux 容器部署
@@ -162,22 +161,21 @@ if (-not (Test-Path -LiteralPath .env)) {
 | 服务就绪，测试却返回 `auth_failed` | 核对服务为平台分配的 Token 和绑定地址。连接测试的 HTTP 响应为 200 时，仍需读取业务状态。 |
 | Office 预览返回 503 | 恢复文档服务后重试当前证据。停服期间历史报告和原 PDF 仍可读。因服务故障失败的审核需重新提交，不会产生新的审核轮次。 |
 | 预览提示 `source_ambiguous` 或 `evidence_not_found` | 前者表示无法从同名文件中唯一确定来源，需核对路径和来源轮次。后者表示 PDF 可读但未精确匹配原句，可人工核对。 |
-| 审核完成但资产检索缺少记录 | 检查索引状态与覆盖范围。`partial` 表示部分可查。重建失败时保留旧快照，按[索引回填说明](docs/asset-search-api-guide.md)处理。 |
 
 Windows 默认日志目录为 `outputs/logs`。容器内文件日志位于 `/app/logs`。排查时先按 `task_id`、`run_id` 和时间定位，再用平台的 `x-request-id` 与文档服务的 `detail.request_id` 关联两端日志。请勿在工单中粘贴密钥或材料原文。
 
 ## 升级与备份
 
-1. **先停止写入。** 等待审核和索引结束，停止旧协调器。Windows 使用 `.\project.bat --stop`。同一数据库只允许一个 API 协调器，保持 `BACKEND_RELOAD=false`。运行期间数据库升级会被拒绝。
+1. **先停止写入。** 等待审核和台账同步结束，停止旧协调器。Windows 使用 `.\project.bat --stop`。同一数据库只允许一个 API 协调器，保持 `BACKEND_RELOAD=false`。运行期间数据库升级会被拒绝。
 2. **保留同一时点的恢复资料。** 备份 PostgreSQL、原始 ZIP、输出、日志、设置、原加密密钥和旧版程序或镜像。保留 `UPLOAD_DIR` 下的相对路径，历史证据依赖它定位原件。Compose 还需保留相同项目名和持久卷。
-3. **显式升级数据库。** 当前迁移版本为 `20261212_02`。Windows 部署新代码和依赖后运行 `.\project.bat --upgrade-db`，同步完整 `frontend/dist` 或执行 `--build-frontend`，再运行 `--check`、`--start`。Linux 按[部署手册](deploy/README.md)执行升级和检查。
+3. **显式升级数据库。** 当前迁移版本为 `20261212_03`。该迁移移除检索缓存表、投影队列和台账触发器中的投影写入，保留正式台账与修改历史。Windows 部署新代码和依赖后运行 `.\project.bat --upgrade-db`，同步完整 `frontend/dist` 或执行 `--build-frontend`，再运行 `--check`、`--start`。Linux 按[部署手册](deploy/README.md)执行升级和检查。
 4. **核验后再开放入口。** 检查登录、历史报告、原件下载、文档服务探针和一轮受控审核。回退前先保护切换后新增的数据，再恢复匹配的数据库、文件、密钥和程序版本。
 
 本次迁移清除旧版 Office 工具配置，并把 ZIP 编码移入「审核与任务」。仅回退程序无法还原已清除的设置。旧 SQLite 数据导入请使用 [PostgreSQL 迁移指南](docs/postgresql-migration.md)。
 
 ## 接口接入
 
-内置 AI 问答已移除。外部助手使用独立的[纳管数据只读集成接口](docs/review-data-integration.md)，可以按授权范围查询审核评分、历史轮次和正式资产台账。该接口与平台内的[资产检索](docs/asset-search-api-guide.md)分别配置。
+内置 AI 问答已移除。外部助手使用独立的[纳管数据只读集成接口](docs/review-data-integration.md)，可以按授权范围查询审核评分、历史轮次和正式资产台账。平台已移除内部资产检索及其后台索引，不影响外部助手的只读授权。
 
 浏览器通过同源 `/api` 使用管理员会话。上传接口以会话 ID 跟踪传输，以任务 ID 跟踪处理，以轮次 ID 读取已保存的结论。
 
@@ -230,4 +228,4 @@ npm.cmd --prefix frontend run build
 | 如何安装、升级或恢复 | [Linux 容器部署](deploy/README.md) · [Windows 离线安装](localinstall/README.md) · [数据库迁移](docs/postgresql-migration.md) |
 | 如何维护管理员、模型、邮件和设置 | [登录与密码重置](docs/login-authentication.md) · [运行设置](docs/runtime-settings.md) |
 | 如何对接上传、报告和预览 | [后端接口清单](docs/backend-api-inventory.md) · [前端调用指南](docs/frontend-api-guide.md) · [文档服务契约](docs/office-service-openapi.yaml) |
-| 如何获取清单、同步资产和查询来源 | [信息提取](docs/workbook-extraction-integration.md) · [正式台账](docs/asset-ledger-integration.md) · [资产检索](docs/asset-search-api-guide.md) |
+| 如何获取清单、同步资产和查询来源 | [信息提取](docs/workbook-extraction-integration.md) · [正式台账](docs/asset-ledger-integration.md) |

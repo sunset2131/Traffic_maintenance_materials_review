@@ -17,7 +17,6 @@ REFERENCE_COLUMNS = {"base_run_id", "source_run_id", "summary_source_run_id", "s
 OWNED_TABLES = {
     "review_runs", "review_tasks", "review_uploads", "review_items", "review_notifications",
     "review_milestone_summaries", "workbook_extractions", "k8s_workbook_extractions",
-    "asset_indexes", "asset_facts", "asset_keys", "asset_document_blocks", "asset_document_terms",
     "system_information_profiles", "handover_email_drafts", "handover_email_recipients",
     "handover_email_attachments", "handover_email_inline_images", "handover_recipient_import_previews",
     "handover_email_deliveries", "handover_email_delivery_events", "handover_email_delivery_recipients",
@@ -99,7 +98,7 @@ def _remove_ledger(db, system_id, domain, task_id):
         db.execute(text("SELECT set_config(:key,:value,true)"), {"key": key, "value": value})
     for item in TABLES.values():
         db.execute(text(f'DELETE FROM asset."{item["table"]}" WHERE system_id=:system AND review_domain=:domain'), {"system": system_id, "domain": domain})
-    for table in ("asset_ledger_workbook_instances", "asset_ledger_sync_jobs", "asset_projection_jobs"):
+    for table in ("asset_ledger_workbook_instances", "asset_ledger_sync_jobs"):
         db.execute(text(f'DELETE FROM asset."{table}" WHERE system_id=:system AND review_domain=:domain'), {"system": system_id, "domain": domain})
 
 

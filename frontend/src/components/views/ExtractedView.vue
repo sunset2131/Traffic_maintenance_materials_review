@@ -710,7 +710,7 @@ import LedgerHistoryDrawer from '../assets/LedgerHistoryDrawer.vue'
 import TopologySheet from './TopologySheet.vue'
 import { downloadSystemExtractionsXlsx, fetchAssetSummary, fetchExtractionMetadata, fetchExtractionRows, retryAssetSummary, scopeParams } from '../../api'
 import { readBlobError, readError, reviewDomainLabel, reviewDomainOf, saveBlob } from '../../lib/format'
-// 语言包与完整 CSS 由共享模块安装；提取台账和资产检索表格复用同一份。
+// 语言包与完整 CSS 由共享模块安装。
 import '../../lib/vxe'
 
 const props = defineProps({

@@ -872,7 +872,6 @@ class SourceEvidenceTest(unittest.TestCase):
 
     def test_comparison_pairing_rejects_collisions_and_distinguishes_equal_text(self):
         from services.evidence_comparison import compare
-        from services import asset_documents
 
         chain = [{"id": i, "run_no": i, "path": str(self.archive_dir / f"{i}.zip")} for i in (2, 1)]
         source = EvidencePreviewSource(Path(chain[0]["path"]), "1.材料/a.txt", "", True)

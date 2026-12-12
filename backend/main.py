@@ -27,10 +27,8 @@ from config import (
     DEBUG_REVIEW_ENDPOINTS_ENABLED,
     UPLOAD_DIR,
     OUTPUT_DIR,
-    ASSET_QA_ENABLED,
     STARTUP_ENV,
     configure_settings_provider,
-    setting,
     settings_scope,
 )
 from db.init_db import init_db
@@ -86,7 +84,6 @@ from review_task_router import cleanup_stale_review_uploads, router as review_ta
 from address_book_router import router as address_book_router
 from workbook_extraction_router import router as workbook_extraction_router
 from material_template_router import router as material_template_router
-import asset_router
 import asset_ledger_router
 from settings_router import router as settings_router
 from auth_router import COOKIE, AuthenticationMiddleware, router as auth_router
@@ -128,7 +125,6 @@ async def lifespan(app: FastAPI):
         app.state.runtime_settings = runtime_settings
         configure_settings_provider(runtime_settings.live)
         settings_housekeeper = asyncio.create_task(_maintain_runtime_settings(runtime_settings))
-        asset_engine = None
         ledger_engine = None
         if engine.dialect.name == "postgresql":
             from sqlalchemy import create_engine
@@ -138,15 +134,6 @@ async def lifespan(app: FastAPI):
             ledger_manager = AssetLedgerRuntime(sessionmaker(ledger_engine, expire_on_commit=False))
             managers.append(ledger_manager)
             ledger_manager.start()
-        if ASSET_QA_ENABLED and engine.dialect.name == "postgresql":
-            from sqlalchemy import create_engine
-            from sqlalchemy.orm import sessionmaker
-            from services.asset_runtime import AssetRuntime
-            asset_engine = create_engine(DATABASE_URL, pool_size=2, max_overflow=0, pool_timeout=5, pool_pre_ping=True, hide_parameters=True, connect_args={"connect_timeout": 10, "options": "-c timezone=UTC -c statement_timeout=10000 -c lock_timeout=3000"})
-            asset_router.SessionLocal = sessionmaker(asset_engine, expire_on_commit=False)
-            asset_manager = AssetRuntime(asset_router.SessionLocal)
-            managers.append(asset_manager)
-            asset_manager.start()
         interrupted_uploads = recover_interrupted_uploads(SessionLocal)
         with SessionLocal() as db:
             cleanup_terminal_upload_archives(db)
@@ -185,9 +172,6 @@ async def lifespan(app: FastAPI):
             engine.dispose()
             if read_engine is not engine:
                 read_engine.dispose()
-            asset_router.SessionLocal = None
-            if locals().get("asset_engine") is not None:
-                asset_engine.dispose()
             if locals().get("ledger_engine") is not None:
                 ledger_engine.dispose()
         finally:
@@ -233,7 +217,6 @@ app.include_router(review_task_router, prefix="/api")
 app.include_router(address_book_router, prefix="/api")
 app.include_router(workbook_extraction_router, prefix="/api")
 app.include_router(material_template_router, prefix="/api")
-app.include_router(asset_router.router, prefix="/api")
 app.include_router(asset_ledger_router.router, prefix="/api")
 app.include_router(settings_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
@@ -256,20 +239,6 @@ def readiness():
     return JSONResponse(
         {"service": "regulatory-review", "status": status},
         status_code=status_code,
-        headers={"Cache-Control": "no-store"},
-    )
-
-
-@app.get("/api/features", include_in_schema=False)
-def app_features():
-    backend_enabled = bool(ASSET_QA_ENABLED)
-    page_enabled = bool(setting("ASSET_QA_PAGE_ENABLED"))
-    return JSONResponse(
-        {
-            "asset_qa_enabled": backend_enabled,
-            "asset_qa_page_enabled": page_enabled,
-            "asset_qa_visible": backend_enabled and page_enabled,
-        },
         headers={"Cache-Control": "no-store"},
     )
 

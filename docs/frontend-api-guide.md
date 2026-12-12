@@ -29,7 +29,7 @@ await api.get('/asset-ledger/history', { params, signal })
 - 业务错误 `detail:{code,message}` 与 FastAPI 参数错误 `detail:[...]` 都需解析。明确处理422、两种503、空数据、加载、重试。系统不存在返回空列表。取消旧请求或忽略过期响应，不持久化历史正文。
 
 
-平台内的[资产检索](asset-search-api-guide.md)只调用检索和索引接口，不创建对话或轮询问题。外部助手使用独立的[纳管审核数据只读集成接口](review-data-integration.md)。正式台账见[资产台账接口](asset-ledger-integration.md)。
+外部助手使用独立的[纳管审核数据只读集成接口](review-data-integration.md)。正式台账见[资产台账接口](asset-ledger-integration.md)。
 
 更新时间：2026-12-12
 
@@ -743,11 +743,11 @@ await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, {
 | 监控命令参考 | `GET /api/systems/{id}/monitor-commands?review_domain=all`；历史单轮传 `run_id` | 按域筛选、下载监控 XLSX | 无需重新审核 |
 | 交维进度 | `GET /api/milestones` 或 `GET /api/systems/{id}/milestones` | 摘要失败时 `POST /api/review-runs/{runId}/milestone-summary/retry` | 轮询直到摘要终态 |
 | 负责人 | `GET /api/address-book/contacts`、`GET /api/systems/{id}/contacts` | 新增/编辑负责人、替换系统负责人 | 当前负责人列表 |
-| 系统设置 | `GET /api/settings` | 保存分组 `PATCH /api/settings/groups/{group}`；通用文档解析服务测试 `POST /api/settings/groups/document_tools/test`；重载 `.env` `POST /api/settings/reload-env`；历史 `GET /api/settings/history` | 分组版本、字段来源与测试结果 |
+| 系统设置 | `GET /api/settings` | 保存分组 `PATCH /api/settings/groups/{group}`；通用文档解析服务测试 `POST /api/settings/groups/document_tools/test`；重载 `.env` `POST /api/settings/reload-env`；历史 `GET /api/settings/history` | 分组版本、字段来源、部署模式与测试结果 |
 
 ### 系统设置页 · 通用文档解析服务
 
-设置页（`/settings`）用 `GET /api/settings` 渲染七个分组。`document_tools` 分组现名「通用文档解析服务」，只包含服务接口地址和访问 Token（秘密字段，只回显配置状态）；本机工具字段已随 2026-12-12 切换删除，`ZIP_FILENAME_ENCODING` 移入「审核与任务」分组。后端完整契约见[后端接口清单](backend-api-inventory.md)与[运行设置接口与部署](runtime-settings.md)。
+设置页（`/settings`）用 `GET /api/settings` 渲染六个分组。响应顶层 `deployment_mode` 标明部署模式（`compose`/`container`/`native`）：容器模式下「部署参数」分组的进程注入、前端容器与镜像构建字段带 `read_only:true` 和 `managed_by`，页面用 `managed_by` 标注实际来源，保留的后端 `source` 不能代表前端容器的运行值。只读项不进入草稿或待生效计数，提交（含混合批次）会被 `422` 与 `detail.fields` 整体拒绝；未注入的数据库池与超时字段照常保存。`document_tools` 分组现名「通用文档解析服务」，只包含服务接口地址和访问 Token（秘密字段，只回显配置状态）；本机工具字段已随 2026-12-12 切换删除，`ZIP_FILENAME_ENCODING` 移入「审核与任务」分组。后端完整契约见[后端接口清单](backend-api-inventory.md)与[运行设置接口与部署](runtime-settings.md)。
 
 - 「文档服务连接测试」可测试当前草稿或已保存配置。测试来源默认「已保存设置」，请求 `POST /api/settings/groups/document_tools/test` 带 `probe:"document_service"`、`mode:"saved"`，此时请求可传空的 `changes: {}`；存在服务字段草稿时可选择「当前草稿」，请求改为 `mode:"draft"`、只含 `DOCUMENT_SERVICE_URL`/`DOCUMENT_SERVICE_TOKEN` 的 `changes`，并附 `group_version`、`effective_version`、`file_version` 三个版本字段。测试不保存任何修改，也不发送真实材料。
 - 修改地址、Token 或其恢复动作会清除旧测试结果；载入新版本后同样清除。

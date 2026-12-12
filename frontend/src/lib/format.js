@@ -3,61 +3,6 @@
 const REVIEW_TYPES = { full: '完整审核', recheck: '复审', force_pass: '人工确认通过' }
 const TASK_TYPES = { new_full: '新系统完整审核', existing_full: '重新完整审核', recheck: '复审未通过项' }
 
-// 资产检索的类型筛选：owner 是资产表里的系统级运维层级登记，不是主机专属负责人。
-export const ASSET_KIND_OPTIONS = [
-  { value: '', label: '全部类型' },
-  { value: 'host', label: '主机' },
-  { value: 'middleware', label: '中间件' },
-  { value: 'database', label: '数据库' },
-  { value: 'disk', label: '磁盘' },
-  { value: 'interface', label: '接口' },
-  { value: 'container', label: '容器' },
-  { value: 'asset', label: '资产' },
-  { value: 'user', label: '用户' },
-  { value: 'system', label: '系统' },
-  { value: 'owner', label: '负责人（系统级）' },
-]
-
-export function assetKindLabel(value) {
-  return ASSET_KIND_OPTIONS.find((option) => option.value === value)?.label || value || '—'
-}
-
-// 台账/文档索引状态：pending 不能显示成「最新可用」。
-const ASSET_INDEX_STATUS = { ready: '已就绪', partial: '部分可用', pending: '索引中', failed: '失败' }
-
-export function assetIndexStatusText(status) {
-  return ASSET_INDEX_STATUS[status] || status || '未知'
-}
-
-// 索引状态配色：失败红、部分可用黄、待索引蓝、就绪绿。
-export function assetIndexTone(entry) {
-  if (entry?.assets_status === 'failed' || entry?.documents_status === 'failed') return 'bad'
-  if (entry?.assets_status === 'partial' || entry?.documents_status === 'partial') return 'warn'
-  if (entry?.assets_status === 'pending' || entry?.documents_status === 'pending') return 'info'
-  return 'ok'
-}
-
-// 后端提示码的中文说明；有 message 时优先用 message。
-const ASSET_WARNINGS = {
-  HOST_BINDING_LIMIT: '主机名关联候选过多，仅返回直接 IP 登记，请限定系统或域。',
-  AMBIGUOUS_HOSTNAME: '同一系统内主机名对应多个地址，本次未做关联。',
-}
-
-export function assetWarningText(warning) {
-  if (!warning) return ''
-  return warning.message || ASSET_WARNINGS[warning.code] || warning.code || '未知提示'
-}
-
-const ASSET_ERRORS = {
-  ASSET_QA_DISABLED: '资产检索功能未启用。',
-  ASSET_QA_POSTGRESQL_REQUIRED: '资产检索需要 PostgreSQL，当前后端仍使用 SQLite。',
-  ASSET_QA_NOT_READY: '资产检索服务尚未就绪，请稍后再试。',
-}
-
-export function assetErrorText(code) {
-  return ASSET_ERRORS[code] || code || '查询失败，请稍后重试。'
-}
-
 // 投递时的四选一：B/M/S 是应用系统，S-OS 是 S 域下的 OS 纳管。
 // 「名称」是选项标题，「归属」给出业务域与类型，「hint」给该类别独有的清单路径，
 // 用户对照材料即可判断该选哪个（选错会被判定为材料类型不匹配）。

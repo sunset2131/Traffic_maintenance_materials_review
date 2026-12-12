@@ -441,7 +441,7 @@ GRANT asset_ledger_api TO asset_writer;
 
 迁移会创建 `NOLOGIN` 标记角色 `asset_ledger_importer` 和 `asset_ledger_api`。外部程序只允许加入 `asset_ledger_api`，绝不可加入 `asset_ledger_importer`。后者仅供审核材料可信导入账号使用。
 
-生产环境逐表授权。不要给外部账号对 `asset_change_history`、`asset_field_catalog`、`asset_ledger_workbook_instances`、`asset_ledger_sync_jobs`、`asset_write_requests`、`asset_projection_jobs` 或触发器函数的写权限，也不要不加审查地授权所有未来表。
+生产环境逐表授权。不要给外部账号对 `asset_change_history`、`asset_field_catalog`、`asset_ledger_workbook_instances`、`asset_ledger_sync_jobs`、`asset_write_requests` 或触发器函数的写权限，也不要不加审查地授权所有未来表。
 
 ### 8.2 只读查询
 

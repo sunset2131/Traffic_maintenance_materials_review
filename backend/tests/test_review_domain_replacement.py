@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 import review_task_router as api
 from db import handover_models as mail
-from db.models import AssetConversation, AssetFact, AssetIndex, AssetQuestion, Base, ReviewItem, ReviewMilestoneSummary, ReviewRun, ReviewTask, ReviewUpload, System, SystemContact, WorkbookExtraction
+from db.models import AssetConversation, AssetQuestion, Base, ReviewItem, ReviewMilestoneSummary, ReviewRun, ReviewTask, ReviewUpload, System, SystemContact, WorkbookExtraction
 from db.schema import upgrade_schema
 from pipeline.orchestrator import load_rules
 from services.asset_ledger.registry import TABLES
@@ -223,11 +223,9 @@ class ReplacementCases:
         system_id, old = self.create_system()
         with self.Session() as db:
             snapshot = WorkbookExtraction(system_id=system_id, review_run_id=old["M"], source_run_id=old["M"], workbook_type="assets", status="ready")
-            index = AssetIndex(system_id=system_id, run_id=old["M"], review_domain="M")
             conversation = AssetConversation(id=uuid4().hex, token_hash="legacy", scope_json="{}", context_json="{}", expires_at=__import__("datetime").datetime(2099, 1, 1))
-            db.add_all([snapshot, index, conversation])
+            db.add_all([snapshot, conversation])
             db.flush()
-            db.add(AssetFact(index_id=index.id, source_run_id=old["M"], kind="middleware", name="nginx", data_json="{}", source_json="{}"))
             chat_id = conversation.id
             answer_id = uuid4().hex
             db.add(AssetQuestion(id=answer_id, conversation_id=chat_id, client_request_id=uuid4().hex,
@@ -240,7 +238,6 @@ class ReplacementCases:
             self.assertIsNotNone(db.get(AssetConversation, chat_id))
             self.assertIn("保留旧答案", json.loads(db.get(AssetQuestion, answer_id).result_json)["text"])
             self.assertIsNone(db.scalar(select(WorkbookExtraction.id).where(WorkbookExtraction.review_run_id == old["M"])))
-            self.assertIsNone(db.scalar(select(AssetIndex.id).where(AssetIndex.run_id == old["M"])))
             self.assertIsNotNone(db.scalar(select(ReviewMilestoneSummary.id).where(ReviewMilestoneSummary.review_run_id == old["S"])))
 
     def make_mail(self, db, run_id, content, *, status="sent", profile=None):
@@ -515,34 +512,6 @@ class PostgreSQLReplacementTests(ReplacementCases, unittest.TestCase):
         with self.Session() as db:
             self.assertIsNotNone(db.get(ReviewRun, old["M"]))
 
-    def test_late_index_rechecks_after_domain_lock(self):
-        from services.asset_runtime import _locked_index
-        from services.review_domain_lock import lock_domain
-        system_id, old = self.create_system()
-        with self.Session() as db:
-            index = AssetIndex(system_id=system_id, run_id=old["M"], review_domain="M", status="building", lease_token="test")
-            db.add(index)
-            db.commit()
-            index_id = index.id
-        entered, release = threading.Event(), threading.Event()
-        def gated(db, system, domain):
-            entered.set()
-            if not release.wait(10):
-                raise TimeoutError()
-            lock_domain(db, system, domain)
-        def late_worker():
-            with self.Session() as db:
-                return _locked_index(db, index_id, "test")
-        with patch("services.asset_runtime.lock_domain", side_effect=gated), ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(late_worker)
-            self.assertTrue(entered.wait(5))
-            try:
-                task = self.execute(self.create_task(system_id))
-                self.assertEqual(task.status, "succeeded", task.error_message)
-            finally:
-                release.set()
-            self.assertIsNone(future.result(timeout=10))
-
     def test_late_sync_rechecks_cached_run_after_domain_lock(self):
         from services.review_domain_lock import lock_domain
         system_id, old = self.create_system()
@@ -567,30 +536,6 @@ class PostgreSQLReplacementTests(ReplacementCases, unittest.TestCase):
             finally:
                 release.set()
             self.assertEqual(future.result(timeout=10), "REVIEW_RUN_NOT_FOUND")
-
-    def test_late_projection_does_not_recreate_removed_queue(self):
-        from services.asset_ledger.projection import refresh_projection
-        from services.review_domain_lock import lock_domain
-        system_id, _old = self.create_system()
-        with self.Session() as db:
-            db.execute(text("INSERT INTO asset.asset_projection_jobs(system_id,review_domain,updated_at) VALUES (:system,'M','1970-01-01') "
-                            "ON CONFLICT (system_id,review_domain) DO UPDATE SET updated_at=EXCLUDED.updated_at"), {"system": system_id})
-            db.commit()
-        entered, release = threading.Event(), threading.Event()
-        def gated(db, system, domain):
-            entered.set()
-            if not release.wait(10):
-                raise TimeoutError()
-            lock_domain(db, system, domain)
-        with patch("services.asset_ledger.projection.lock_domain", side_effect=gated), ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(refresh_projection, self.Session)
-            self.assertTrue(entered.wait(5))
-            try:
-                task = self.execute(self.create_task(system_id))
-                self.assertEqual(task.status, "succeeded", task.error_message)
-            finally:
-                release.set()
-            self.assertFalse(future.result(timeout=10))
 
     def test_external_write_waits_for_domain_lock_and_rejects_removed_domain(self):
         import asset_ledger_router as ledger_api

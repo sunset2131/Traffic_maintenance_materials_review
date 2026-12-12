@@ -54,7 +54,6 @@ class Field:
 
 GROUPS = {
     "review_ai": "审核 AI",
-    "asset_qa": "资产检索",
     "mail": "邮件通道",
     "notifications": "通知策略",
     "document_tools": "通用文档解析服务",
@@ -86,9 +85,6 @@ _define("review_ai", (
     ("AI_TOTAL_TIMEOUT", "请求整体超时（秒）", 600, 1),
     ("AI_MAX_RETRIES", "最多请求次数", 3, 1),
 ), advanced=True)
-# Keep the persisted group and both search switches compatible with existing deployments.
-_define("asset_qa", (("ASSET_QA_PAGE_ENABLED", "显示资产检索入口", True),))
-_define("asset_qa", (("ASSET_QA_ENABLED", "启用资产检索与索引", False),), action="restart")
 _define("mail", (
     ("SMTP_HOST", "SMTP 服务器", ""),
     ("SMTP_PORT", "端口", 465, 1, 65535),
@@ -115,7 +111,6 @@ _define("review", (
     ("MATERIAL_CLASSIFICATION_CONCURRENCY", "材料分类并发", 4, 1, 8),
     ("MATERIAL_CLASSIFICATION_CHUNK_SIZE", "分类批次目标长度", 6000, 500, 20000),
     ("MATERIAL_CLASSIFICATION_MAX_CHUNKS", "分类最大批次", 200, 1, 1000),
-    ("ASSET_INDEX_TIMEOUT_SECONDS", "资产索引超时（秒）", 1800, 30),
     ("UPLOAD_CREATED_TTL", "待上传会话时限（秒）", 900, 30),
     ("UPLOAD_VALIDATING_TTL", "ZIP 校验时限（秒）", 300, 30),
 ), advanced=True)

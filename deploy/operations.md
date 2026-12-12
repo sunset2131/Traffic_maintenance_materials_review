@@ -110,12 +110,28 @@ sudo chmod 640 "$TLS_DIR/server.key"
 - 同一数据库只运行一个协调器。多套环境应分开项目名、网段、端口、数据库和私有配置。保持原部署的 Compose 项目名以复用卷，默认名为 `regulatory-review`。
 - PostgreSQL 保存审核结果、台账和网页凭证密文。保留 `uploads`、`outputs`、`logs`、`data`、`settings` 五个卷。网页部署设置位于 `/app/settings/.env`，文件日志位于 `/app/logs`。升级不要使用 `down -v`。
 - 文档服务默认 2 vCPU、2 GiB，单文件 40 MiB，PDF 300 页。服务故障时历史报告和原 PDF 仍可查看，Office 预览可能返回 503。服务恢复、连接测试通过后再提交失败的审核。
-- Compose 默认启用资产检索与索引，沿用开关名 `ASSET_QA_ENABLED`。内置问答已移除，旧模型凭据不再读取。外部助手的数据接口配置不受影响。索引重建失败时旧快照仍可读。需要重新排队时，先用实际轮次记录 ID 预检，再对确认的失败项执行第二条命令。
+## 网页部署参数在容器中何时生效
 
-```bash
-review_compose exec backend python scripts/backfill_asset_indexes.py --run-id "${RUN_ID:?请先指定轮次记录 ID}"
-review_compose exec backend python scripts/backfill_asset_indexes.py --run-id "$RUN_ID" --apply --retry-failed
-```
+设置接口在响应顶层返回部署模式 `deployment_mode`：`compose`（项目 `compose.yaml` 后端固定注入）、`container`（后端镜像预置，或存在 `/.dockerenv`、`/run/.containerenv` 时兜底识别）或 `native`。仅容器模式下的「部署参数」分组应用只读边界，其他分组与原生部署不受影响。网页保存仍写入后端 settings 卷的 `/app/settings/.env`，它与宿主机传给 Compose 的 `--env-file` 是两个文件，网页不会改写编排或重建容器。
+
+| 归属（`managed_by`） | 涉及字段 | 修改方式 |
+| --- | --- | --- |
+| `environment`（进程注入） | Compose 注入的数据库地址、Markdown 开关、后端监听与挂载目录等；任何数据库池参数若被注入同样锁定 | 修改宿主机私有配置或编排及挂载，执行 `review_compose up -d --force-recreate backend`。数据库与目录变更需先迁移数据 |
+| `frontend`（前端容器） | `FRONTEND_HOST`、`FRONTEND_PORT`、`VITE_API_PROXY_TARGET`、`PROXY_READ_TIMEOUT`，页面提示「请在前端容器查看」 | 前端不读取后端 settings 卷。在私有配置或前端服务环境中修改并重建前端容器，更改来源时同步核对后端允许来源 |
+| `build`（镜像构建） | `ENTITY_INFORMATION_ENABLED`，页面显示后端镜像内 `settings-build.json` 的记录值，缺失或格式不符时显示「未知」 | 修改构建参数，用同一参数重新构建并更新前后端两个镜像 |
+
+默认 Compose 未注入的数据库池与超时 5 项（连接池容量、额外连接数、连接超时、等待超时、锁超时）仍可在网页保存，写入 `/app/settings/.env` 后执行 `review_compose restart backend`，再核对生效值。未启用的参数维持原有状态，当前没有运行效果。
+
+容器模式下提交含被管理字段的保存或恢复（含混合批次）会被整体拒绝，返回 `422` 及各字段的维护提示，文件与历史不变；原生部署保留原语义，进程注入字段在网页保存备用值。复用旧卷升级时，`.env` 中的历史备用值保留但不展示、不被改写。
+
+**权限边界。** 管理员登录只覆盖网页可编辑字段；进程环境、编排文件、镜像构建参数与前端容器配置属于服务器运维，须在部署端修改。设置接口的登录、内网网段与同源校验不变。
+
+### 改动后核对
+
+- `GET /api/settings` 顶层 `deployment_mode` 与实际部署一致；网页 `.env` 中的同名变量或请求参数不改变识别结果。
+- 容器模式：默认 Compose 的 8 个注入字段、4 个前端字段与 1 个构建开关只读，前端字段值为空，`DATABASE_URL` 只显示凭证是否已配置；混合批次返回 `422` 且文件、历史不变。
+- 仅未注入池参数的批次保存成功，重启后端后核对生效值。
+- 原生模式保存进程注入字段仍写入备用值；其余分组行为不变。
 
 ## 已有部署升级
 
@@ -129,7 +145,7 @@ review_compose run --no-deps --rm backend python scripts/manage_database.py chec
 review_compose up --no-build -d --wait
 ```
 
-4. 核对 `/api/health`、管理员登录、设置保存、文档服务探针、历史轮次、原件下载、报告和索引。当前迁移 `20261212_02` 将 ZIP 编码移入「审核与任务」，清除废弃的本机转换工具配置。运行中遇到升级锁占用时，应先确认旧协调器已停止。
+4. 核对 `/api/health`、管理员登录、设置保存、文档服务探针、历史轮次、原件下载、报告、台账同步和修改历史。当前迁移 `20261212_03` 删除内部资产检索的五张派生缓存表及投影队列，并移除审计触发器中的投影入队语句。正式台账、审计、历史报告与原始文件保留。回退需同时恢复升级前的数据库和程序。上一版迁移 `20261212_02` 将 ZIP 编码移入「审核与任务」，清除废弃的本机转换工具配置。运行中遇到升级锁占用时，应先确认旧协调器已停止。
 
 **回退。** 停止新协调器，单独保留升级后新增数据，恢复同一时间点的程序、编排文件、数据库、卷和凭证。核对增量任务、原件和通知后再开放入口。回退至 `2c572ee` 时，旧版还要求在部署层显式授权相同的文档服务 HTTP 基址。单独回退数据库迁移不能还原已清除的本机路径。
 

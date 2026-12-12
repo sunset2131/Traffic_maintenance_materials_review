@@ -109,7 +109,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import {
-  BookUser, Boxes, Calculator, CircleCheck, Clock3, Database, Download,
+  BookUser, Boxes, Calculator, CircleCheck, Clock3, Download,
   KeyRound, LayoutDashboard, ListChecks, PanelRightOpen, Plus, RefreshCw,
   Search, Settings, TriangleAlert, X,
 } from 'lucide-vue-next'
@@ -119,7 +119,6 @@ import { domainLabel, formatScore, overallScore, overallStatus } from '../../lib
 const props = defineProps({
   open: { type: Boolean, default: false },
   systems: { type: Array, default: () => [] },
-  assetSearchVisible: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['close', 'navigate', 'open-system', 'quick-view', 'action'])
@@ -133,7 +132,6 @@ const navDefinitions = computed(() => [
   { key: 'systems', label: '系统登记簿', subtitle: '全部在管系统筛选、排序与报告', icon: Boxes },
   { key: 'milestones', label: '交维总进度', subtitle: '全量事件时间线与 AI 进度洞察', icon: Clock3 },
   { key: 'tasks', label: '审核任务', subtitle: '进行中阶段进度与历史记录', icon: ListChecks },
-  ...(props.assetSearchVisible ? [{ key: 'assets', label: '资产检索', subtitle: '按 IP、登记名称或系统查询资产', icon: Database }] : []),
   { key: 'contacts_book', label: '负责人列表', subtitle: '维护全局通知负责人通讯录', icon: BookUser },
   { key: 'workload', label: '纳管工作量', subtitle: 'OS 与中间件纳管人天测算', icon: Calculator },
   { key: 'settings', label: '系统设置', subtitle: 'AI 模型、邮件、覆盖映射与部署参数', icon: Settings },

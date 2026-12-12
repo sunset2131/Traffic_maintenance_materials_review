@@ -1,37 +1,19 @@
-"""Same asset contract suite against isolated PostgreSQL databases."""
+"""Retire derived search data while preserving the ledger and historic answers."""
 import os
 import unittest
-import tempfile
 from uuid import uuid4
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.orm import sessionmaker
 
-from test_asset_search import AssetTests
 from db.schema import migration_config, upgrade_schema
+from services.asset_common import scrub
 
 
-@unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
-class PostgreSQLAssetTests(AssetTests):
-    def setUp(self):
-        self.name = "review_test_asset_" + uuid4().hex
-        self.admin = create_engine(os.environ["POSTGRES_TEST_ADMIN_URL"], isolation_level="AUTOCOMMIT", hide_parameters=True)
-        with self.admin.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{self.name}"')
-        self.engine = create_engine(self.admin.url.set(database=self.name), pool_size=2, max_overflow=0, pool_timeout=5, hide_parameters=True)
-        upgrade_schema(self.engine)
-        self.Session = sessionmaker(self.engine, expire_on_commit=False)
-        self.directory = tempfile.TemporaryDirectory()
-
-    def tearDown(self):
-        self.engine.dispose()
-        with self.admin.connect() as connection:
-            connection.exec_driver_sql(f'DROP DATABASE "{self.name}"')
-        self.admin.dispose()
-        self.directory.cleanup()
-
-
-del AssetTests
+class CredentialTests(unittest.TestCase):
+    def test_secret_scrubbing_does_not_remove_ip(self):
+        value = scrub({"IP": "10.252.10.11", "密码": "abc", "text": "password=abc\n正常记录"})
+        self.assertEqual(value["IP"], "10.252.10.11")
+        self.assertNotIn("abc", str(value))
 
 
 @unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
@@ -55,6 +37,12 @@ class SharedConversationMigrationTests(unittest.TestCase):
                 connection.execute(text("INSERT INTO asset_questions (id, conversation_id, client_request_id, request_hash, request_json, status, result_json, created_at, finished_at) VALUES ('first', 'old', 'first', 'hash', :request, 'succeeded', :result, '2019-02-01', '2019-02-02'), ('second', 'old', 'second', 'hash', '{}', 'failed', NULL, '2019-03-01', '2019-03-02')"), {"request": json.dumps({"question": "历史问题" * 20}), "result": json.dumps({"answer": "旧回答快照"})})
             upgrade_schema(engine)
             with engine.connect() as connection:
+                for table in ("asset_indexes", "asset_facts", "asset_keys", "asset_document_blocks",
+                              "asset_document_terms", "asset.asset_projection_jobs"):
+                    self.assertIsNone(connection.scalar(text("SELECT to_regclass(:name)"), {"name": table}))
+                trigger = connection.scalar(text("SELECT pg_get_functiondef('asset.audit_ledger_row()'::regprocedure)"))
+                self.assertNotIn("asset_projection_jobs", trigger)
+                self.assertIn("INSERT INTO asset.asset_change_history", trigger)
                 row = connection.execute(text("SELECT * FROM asset_conversations WHERE id='old'")).mappings().one()
                 self.assertEqual(row["title"], ("历史问题" * 20)[:40])
                 self.assertEqual(row["token_hash"], "legacy-hash")

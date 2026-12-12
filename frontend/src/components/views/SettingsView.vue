@@ -149,7 +149,7 @@
             <component :is="GROUP_ICONS[key] || SlidersHorizontal" :size="15" class="settings-subnav__icon" />
             <span class="min-w-0 flex-1 text-left">
               <span class="block truncate text-[13.5px] font-semibold leading-snug">{{ groupLabel(key) }}</span>
-              <span class="mt-0.5 block truncate text-[11.5px] leading-tight text-[#64748b]">{{ GROUP_SHORT_DESC[key] }}</span>
+              <span class="mt-0.5 block truncate text-[11.5px] leading-tight text-[#64748b]">{{ groupShortDesc(key) }}</span>
             </span>
             <span
               class="settings-subnav__dot"
@@ -241,6 +241,13 @@
             <span>{{ saveNotice.message || SAVE_MESSAGES[saveNotice.section] }}</span>
           </div>
 
+          <!-- 部署形态 + 容器托管参数（只读字段独立于编辑区） -->
+          <DeploymentOverview
+            v-if="groupKey === 'deployment'"
+            :mode="deploymentMode"
+            :fields="managedFields"
+          />
+
           <!-- 每个配置区块独立成卡片（头部直接带图标 + 状态胶囊 + 取消修改 + 蓝色保存按钮） -->
           <section
             v-for="(section, sIndex) in sections"
@@ -293,16 +300,6 @@
                 </button>
               </div>
             </header>
-
-            <!-- 部署参数安全提示条（虚线 .settings-note 风格） -->
-            <div v-if="groupKey === 'deployment' && sIndex === 0" class="settings-note mb-4">
-              <Info :size="14" class="mt-0.5 shrink-0 text-slate-400" />
-              <span>
-                切换数据库或目录前请先完成数据迁移或挂载；回滚请在停服后用受保护的
-                <code class="font-mono text-slate-700">.env.settings-backup</code> 恢复
-                <code class="font-mono text-slate-700">.env</code> 再重启或重建。
-              </span>
-            </div>
 
             <!-- 表单字段网格 -->
             <div class="space-y-4">
@@ -735,7 +732,6 @@ import { computed, nextTick, onMounted, ref, toRef, watch } from 'vue'
 import {
   AlertCircle,
   Bell,
-  Database,
   CheckCircle2,
   ChevronRight,
   FileText,
@@ -755,14 +751,15 @@ import {
 import SettingsField from './SettingsField.vue'
 import SettingsSelect from './SettingsSelect.vue'
 import CoverageMapCard from './CoverageMapCard.vue'
+import DeploymentOverview from './DeploymentOverview.vue'
 import {
-  DOCUMENT_SERVICE_FIELDS, DOCUMENT_SERVICE_PROBE, SETTINGS_GROUPS, SETTINGS_HISTORY_LIMIT,
-  documentServiceFieldLocked, documentServicePairingHint, isDocumentServiceField, settingsPending,
-  settingsSection, settingsSourceLabel, useSettings,
+  DOCUMENT_SERVICE_FIELDS, DOCUMENT_SERVICE_PROBE, SETTINGS_DEPLOYMENT_MODES, SETTINGS_GROUPS, SETTINGS_HISTORY_LIMIT,
+  SETTINGS_MANAGED_SECTION, documentServiceFieldLocked, documentServicePairingHint, isDocumentServiceField,
+  settingsDeploymentMode, settingsFieldReadOnly, settingsPending, settingsSection, settingsSourceLabel, useSettings,
 } from '../../composables/useSettings'
 
 const props = defineProps({ groupKey: { type: String, required: true } })
-const emit = defineEmits(['select-group', 'dirty', 'pending', 'features-change'])
+const emit = defineEmits(['select-group', 'dirty', 'pending'])
 const {
   settings, group, drafts, edits, dirty, testableDirty, documentServiceDirty, busy, loadError, saveError, saveNotice,
   reloadError, reloadStatus, testOutcome, testError, history, historyLoading, historyError, setDraft, discard, load, save,
@@ -771,7 +768,6 @@ const {
 
 const GROUP_ICONS = {
   review_ai: Sparkles,
-  asset_qa: Database,
   mail: Mail,
   notifications: Bell,
   document_tools: FileText,
@@ -781,7 +777,6 @@ const GROUP_ICONS = {
 
 const GROUP_SHORT_DESC = {
   review_ai: '模型连接与密钥',
-  asset_qa: '资产查询与索引',
   mail: 'SMTP 与认证配置',
   notifications: '审后邮件提醒开关',
   document_tools: '解析服务地址与凭证',
@@ -791,7 +786,6 @@ const GROUP_SHORT_DESC = {
 
 const GROUP_FULL_DESC = {
   review_ai: '用于材料提取、语义核查与报告摘要，保存后立即生效。',
-  asset_qa: '控制资产检索、后台索引和页面入口。隐藏入口不会停用查询接口。',
   mail: '配置发信 SMTP 服务器、端口加密方式与登录凭据。',
   notifications: '控制审核完成或人工确认通过后的邮件通知投递策略。',
   document_tools: '配置通用文档解析服务的内网地址与访问 Token，保存后立即生效；仅切换协议且目标不变时可沿用已保存的 Token。',
@@ -881,6 +875,8 @@ const historyGroupOptions = computed(() => [
 ])
 const pendingFields = computed(() => group.value?.fields.filter(settingsPending).length ?? 0)
 const totalPendingCount = computed(() => (settings.value?.groups ?? []).reduce((sum, item) => sum + item.fields.filter(settingsPending).length, 0))
+const deploymentMode = computed(() => settingsDeploymentMode(settings.value))
+const managedFields = computed(() => (group.value?.fields ?? []).filter(settingsFieldReadOnly))
 
 const reviewAiReady = computed(() => {
   const g = settings.value?.groups.find((item) => item.key === 'review_ai')
@@ -909,8 +905,19 @@ const matches = computed(() => {
     .map((field) => ({ group: item, field })))
 })
 
+// 部署分组的只读字段由部署总览卡片展示；其他分组若收到只读标记，
+// 仍按原分区展示为只读行，避免字段消失在编辑区之外。
+function settingsFieldBelongsTo(field, section) {
+  if (settingsFieldReadOnly(field)) {
+    return props.groupKey === 'deployment'
+      ? section === SETTINGS_MANAGED_SECTION
+      : section === (field.apply_action === 'live' ? 'live' : 'file')
+  }
+  return settingsSection(field) === section
+}
+
 const sections = computed(() => Object.keys(SECTION_TITLES).flatMap((key) => {
-  const fields = (group.value?.fields ?? []).filter((field) => settingsSection(field) === key)
+  const fields = (group.value?.fields ?? []).filter((field) => settingsFieldBelongsTo(field, key))
   if (!fields.length) return []
   const service = props.groupKey === 'document_tools' ? fields.filter(isDocumentServiceField) : []
   const local = fields.filter((field) => !service.includes(field))
@@ -972,15 +979,6 @@ watch(recipientError, async (error) => {
   recipientInput.value?.focus()
 })
 watch(reloadProblem, (error) => focusError(error, reloadAlert))
-watch(settings, (value) => {
-  if (!value) return
-  const assetGroup = value.groups?.find((item) => item.key === 'asset_qa')
-  if (!assetGroup) return
-  const backendEnabled = Boolean(assetGroup.fields.find((f) => f.key === 'ASSET_QA_ENABLED')?.value)
-  const pageField = assetGroup.fields.find((f) => f.key === 'ASSET_QA_PAGE_ENABLED')
-  const pageEnabled = pageField ? Boolean(pageField.value) : true
-  emit('features-change', { assetSearchVisible: backendEnabled && pageEnabled })
-})
 onMounted(load)
 
 function isSuccessStatus(status) {
@@ -989,6 +987,13 @@ function isSuccessStatus(status) {
 
 function groupLabel(key) {
   return settings.value?.groups.find((item) => item.key === key)?.label || SETTINGS_GROUPS[key] || key
+}
+
+function groupShortDesc(key) {
+  if (key === 'deployment' && deploymentMode.value) {
+    return `${SETTINGS_DEPLOYMENT_MODES[deploymentMode.value].label} · 端口与目录`
+  }
+  return GROUP_SHORT_DESC[key]
 }
 
 function sectionSingleTitle(key) {
@@ -1011,12 +1016,6 @@ function groupDotClass(key) {
     const enabled = item.fields.find((f) => f.key === 'NOTIFICATION_ENABLED')?.value
     return enabled ? 'is-on' : 'is-off'
   }
-  if (key === 'asset_qa') {
-    const enabled = item.fields.find((f) => f.key === 'ASSET_QA_ENABLED')?.value
-    const pageField = item.fields.find((f) => f.key === 'ASSET_QA_PAGE_ENABLED')
-    const pageEnabled = pageField ? Boolean(pageField.value) : true
-    return enabled && pageEnabled ? 'is-on' : 'is-off'
-  }
   return 'is-on'
 }
 
@@ -1030,7 +1029,7 @@ function sectionDescription(sectionKey, sIndex) {
   if (sIndex === 0 && sections.value.length === 1) return GROUP_FULL_DESC[props.groupKey] || ''
   if (sectionKey === 'live') return GROUP_FULL_DESC[props.groupKey] || '保存后立即在运行时生效。'
   if (sectionKey === 'standby') return '当前由服务器环境变量接管，此处保存仅写入 .env 备用值。'
-  return '保存后写入服务器 .env 文件，重启或重新构建后生效。'
+  return '保存到后端 .env。进程环境变量优先，前端和构建参数需在部署端同步修改。'
 }
 
 function sectionEditCount(sectionKey) {

@@ -30,7 +30,7 @@ localinstall\export-dependencies.bat
 2. 双击 `localinstall\install-offline.bat`。
 3. 脚本校验后端 Python 依赖、安装前端 npm 依赖并执行前端构建；整个过程不访问 pip 或 npm 网络。
 4. 停止服务后备份 PostgreSQL、配置、原设置加密密钥和材料目录。保留原 ZIP 相对路径，按[迁移指南](../docs/postgresql-migration.md)准备数据库。
-5. 在项目根目录运行 `localinstall\runtime\python\python.exe backend\scripts\manage_database.py upgrade`，再运行同一命令将 `upgrade` 换为 `check`。本次文档服务切换对应 `20261212_02`。
+5. 在项目根目录运行 `localinstall\runtime\python\python.exe backend\scripts\manage_database.py upgrade`，再运行同一命令将 `upgrade` 换为 `check`。当前迁移版本为 `20261212_03`。
 6. 核实模型和文档服务配置后运行 `project.bat`。在“系统设置”测试通用文档解析服务的已保存设置，确认通过后再开始审核。
 
 启动器默认保留管理菜单，前后端隐藏运行。需要查看服务控制台时，执行 `project.bat --foreground`，再通过菜单启动或重启；窗口模式只对本次新启动的服务生效。停止服务仍使用管理菜单。

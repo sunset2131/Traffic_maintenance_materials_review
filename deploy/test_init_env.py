@@ -77,6 +77,7 @@ class InitEnvTests(unittest.TestCase):
         content, origin = init_env.render(DSN, "192.168.1.100")
         variables = re.findall(r"^(?:# )?([A-Z_0-9]+)=", content, re.M)
         env = {k: v for k, v in os.environ.items() if k not in variables and not k.startswith("COMPOSE_")}
+        env["PLATFORM_DEPLOYMENT_MODE"] = "native"  # The Compose marker is not a user-selectable setting.
         content = content.replace('DOCUMENT_CLIENT_TOKENS={', 'DOCUMENT_CLIENT_TOKENS={"other":"other-test-caller",')
         init_env.publish(self.target, content)
         result = subprocess.run(
@@ -88,6 +89,9 @@ class InitEnvTests(unittest.TestCase):
         frontend = services["frontend"]["environment"]
         callers = json.loads(services["document-service"]["environment"]["DOCUMENT_CLIENT_TOKENS"])
         self.assertEqual(frontend["FRONTEND_PUBLIC_ORIGIN"], origin)
+        self.assertEqual(backend["PLATFORM_DEPLOYMENT_MODE"], "compose")
+        self.assertNotIn("PLATFORM_DEPLOYMENT_MODE", frontend)
+        self.assertNotIn("DATABASE_POOL_SIZE", backend)
         self.assertEqual(backend["DATABASE_URL"], DSN)
         self.assertEqual(backend["EVIDENCE_MARKDOWN_ENABLED"], "true")
         self.assertNotIn("EVIDENCE_MARKDOWN_ENABLED", frontend)

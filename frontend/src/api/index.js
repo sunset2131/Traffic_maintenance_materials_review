@@ -68,10 +68,6 @@ export function logoutAdmin() {
   return api.post('/auth/logout').then((response) => response.data)
 }
 
-export function fetchAppFeatures(signal) {
-  return api.get('/features', { signal }).then((response) => response.data)
-}
-
 export function fetchSettings(signal) {
   return api.get('/settings', { signal }).then((response) => response.data)
 }
@@ -397,16 +393,6 @@ export function fetchAssetLedgerHistory(systemId, params = {}, signal) {
 // 清单目录按材料域区分；B/M/S 共用一套，S-OS 一套。调用方按域缓存即可。
 export function fetchAssetLedgerTableCatalog(domain, signal) {
   return api.get('/asset-ledger/table-catalog', { params: { domain }, signal }).then((response) => response.data)
-}
-
-// 只读资产检索
-export function fetchAssetSearch(params = {}, signal) {
-  return api.get('/asset-search', { params, signal }).then((response) => response.data)
-}
-
-// 各域索引状态：pending 表示该轮次尚未建立索引，不能拿旧轮次冒充当前。
-export function fetchSystemAssetIndex(systemId, signal) {
-  return api.get(`/systems/${systemId}/asset-index`, { signal }).then((response) => response.data)
 }
 
 export function downloadReviewRunPdf(runId) {

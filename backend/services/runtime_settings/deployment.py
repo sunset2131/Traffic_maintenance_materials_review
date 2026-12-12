@@ -11,8 +11,42 @@ from .boundary import validate_target
 from .catalog import SettingsError
 
 
-def validate_deployment(values, previous, edited, root, bootstrap):
-    if set(edited) & {"BACKEND_PORT", "FRONTEND_PORT"} and values["BACKEND_PORT"] == values["FRONTEND_PORT"]:
+_FRONTEND_FIELDS = frozenset({"FRONTEND_HOST", "FRONTEND_PORT", "VITE_API_PROXY_TARGET", "PROXY_READ_TIMEOUT"})
+_CONTAINER_MARKERS = (Path("/.dockerenv"), Path("/run/.containerenv"))
+MANAGEMENT_HINTS = {
+    "environment": "由容器环境变量控制，请修改部署配置并重新创建后端容器。",
+    "frontend": "由前端容器控制，请在前端服务的部署配置中修改。",
+    "build": "由镜像构建参数控制，请修改构建配置并重新构建镜像。",
+}
+
+
+def deployment_mode(startup_env):
+    """Use the process snapshot taken before loading the editable settings file."""
+    mode = startup_env.get("PLATFORM_DEPLOYMENT_MODE")
+    if mode in ("compose", "container"):
+        return mode
+    if any(marker.is_file() for marker in _CONTAINER_MARKERS):
+        return "container"
+    return "native"
+
+
+def managed_by(mode, key, field, bootstrap_source):
+    if mode == "native" or field.group != "deployment":
+        return None
+    if field.apply_action == "rebuild":
+        return "build"
+    if key in _FRONTEND_FIELDS:
+        return "frontend"
+    if bootstrap_source == "process":
+        return "environment"
+    return None
+
+
+def validate_deployment(values, previous, edited, root, bootstrap, *, separate_frontend=False):
+    # Only native listeners share a port namespace. A stale frontend value in
+    # the backend settings volume cannot describe a separate container.
+    if (not separate_frontend and set(edited) & {"BACKEND_PORT", "FRONTEND_PORT"}
+            and values["BACKEND_PORT"] == values["FRONTEND_PORT"]):
         raise SettingsError("前后端监听端口必须不同。", fields={
             "BACKEND_PORT": "与前端端口冲突。", "FRONTEND_PORT": "与后端端口冲突。",
         })

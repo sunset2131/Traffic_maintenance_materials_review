@@ -15,7 +15,7 @@
 本次没有新增写入口、依赖或预设数据库迁移；不实现历史UI、回滚、导出、record_label或操作级分页。业务错误detail对象、参数错误detail数组保留；台账未迁移/非PostgreSQL仍为明确503。性能实测和专项测试结论见台账手册。
 
 
-平台内的[资产检索](asset-search-api-guide.md)只调用检索和索引接口，不创建对话或轮询问题。外部助手使用独立的[纳管审核数据只读集成接口](review-data-integration.md)。正式台账见[资产台账接口](asset-ledger-integration.md)。
+外部助手使用独立的[纳管审核数据只读集成接口](review-data-integration.md)。正式台账见[资产台账接口](asset-ledger-integration.md)。
 
 更新时间：2026-12-12
 
@@ -509,6 +509,8 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 设置页使用 `GET /api/settings`、`PATCH /api/settings/groups/{group}`、`POST /api/settings/reload-env`、`POST /api/settings/groups/{group}/test` 和 `GET /api/settings/history`。字段版本、内网访问规则、配置恢复及部署说明见[运行设置接口与部署](runtime-settings.md)。`document_tools` 分组现名为「通用文档解析服务」，其服务地址与 Token 字段、配对校验和服务探针契约见下文。
 
+设置响应在顶层返回 `deployment_mode`：`compose`（项目 `compose.yaml` 后端固定注入）、`container`（backend Dockerfile 预置，或存在 `/.dockerenv`、`/run/.containerenv` 兕底识别）或 `native`，识别只看后端进程启动快照，不从网页 `.env` 或请求推断。容器模式下仅 `deployment` 组锁定：进程注入字段返回 `read_only:true`、`managed_by:"environment"`（注入的池参数同样锁定）；`FRONTEND_HOST`、`FRONTEND_PORT`、`VITE_API_PROXY_TARGET`、`PROXY_READ_TIMEOUT` 返回 `managed_by:"frontend"` 且 `value:null`；`ENTITY_INFORMATION_ENABLED` 返回 `managed_by:"build"`，值为后端镜像内 `settings-build.json` 的严格布尔或 `null` 未知。锁定字段保留 `source`、`pending=false`，无 `next_*`/`file_*`，`DATABASE_URL` 只有 `secret_configured`。PATCH 提交被管理字段（`set`、`restore_file` 或混合批次）及对应草稿测试整体返回 `422`，`detail.fields` 为逐字段维护提示；未注入的池与超时字段照常保存，版本语义不变。原生部署响应无锁定字段，保留备用值语义。行为口径与部署侧操作见[运行设置接口与部署](runtime-settings.md)与[网页部署参数在容器中何时生效](../deploy/operations.md#网页部署参数在容器中何时生效)。
+
 ### 通用文档解析服务字段与测试
 
 通过 [Compose 初始化](../deploy/README.md) 新装时，若进程和后端配置文件都未指定地址或 Token，平台将内部地址 `http://document-service:8000` 和专用凭证作为一对默认值，接口显示 `source="file"`。网页仍可修改这两个字段，成对恢复后重新使用默认值。内部变量 `DOCUMENT_SERVICE_DEFAULT_TOKEN` 不属于网页字段，不能通过设置接口读取或修改。
@@ -517,7 +519,7 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 - 保存（`PATCH /api/settings/groups/document_tools`）：地址与 Token 按规范化基址成对校验。同一基址可以单独轮换 Token。仅切换 HTTP 和 HTTPS 且规范化主机、实际端口和路径都不变时，草稿测试与保存可省略 Token，后端沿用有效的网页凭证，保存时更新加密绑定。部署凭证不适用该规则。更换目标须提交与当前值不同的新 Token。对基址使用 `restore_file` 会同时移除两个字段的网页覆盖，使用配套的部署配置，仅恢复 Token 时也校验其绑定基址等于当前基址。进程环境提供的字段只读，网页提交改写返回 `422` 及具体字段。仅由进程提供基址时，管理员可为该地址设置或轮换网页 Token。`.env` 文件层凭证仅在其绑定基址等于生效基址时可用。错配、格式无效为 `422`，版本过期为 `409`。保存只校验配置，连通验证由测试触发。
 - 测试（`POST /api/settings/groups/document_tools/test`）：文档服务探针需携带 `"probe":"document_service"`。`{"mode":"saved"}` 读取当前有效配置，`changes` 可为空；`{"mode":"draft"}` 需携带同样的 `group_version`、`effective_version`、`file_version` 和只含这两个字段操作的 `changes`，探针在同一快照上校验版本并模拟保存，拒绝过期草稿。流程为先查 `GET /health/ready`，再用合成 DOCX 验证 Token 与解析契约，结果以 `200` 返回 `{"status":...,"message":...,"code":...?,"request_id":...?}`；`status` 取 `ok`、`not_configured`、`invalid_config`、`unreachable`、`timeout`、`auth_failed`、`unavailable`、`busy`、`protocol_error`。上游 `401` 为 `auth_failed`，平台管理员会话失效仍是平台自身的 `401`。接口仅接受 `probe="document_service"`；省略或其他取值返回 `422`，旧本机工具探针已随切换删除。草稿字段错误 `422`、版本冲突 `409`、探针限流 `429`。探针仅在内存使用候选值，不保存修改，也不发送真实材料。
-- 服务与限额：审核与复审材料解析（`.docx`、`.xlsx`、`.pdf`、`.txt`，含解析子进程与懒加载）、Office 证据预览和资产文档索引均经该服务完成，它是唯一链路；本机解析回退已随 2026-12-12 切换删除，两键均未配置时解析因缺配置失败（`DOCUMENT_SERVICE_NOT_CONFIGURED`），服务故障不回退本机，登录修复与历史读取不受影响。平台客户端上传限单文件 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束；独立服务实例的部署限额为单文件 40 MiB、300 页。对同一规范化服务基址的请求经 `UPLOAD_DIR/.document-service-locks` 锁文件串行化，覆盖审核、索引、预览和连接测试；锁按单次 HTTP 请求持有，等待计入调用预算。错误分类、请求 ID 与重试规则见[通用文档解析服务接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)；审核、索引、预览各自失败语义与迁移回填命令见[运行设置接口与部署](runtime-settings.md)。
+- 服务与限额：审核与复审材料解析（`.docx`、`.xlsx`、`.pdf`、`.txt`，含解析子进程与懒加载）、Office 证据预览和材料阅读均经该服务完成，它是唯一链路；本机解析回退已随 2026-12-12 切换删除，两键均未配置时解析因缺配置失败（`DOCUMENT_SERVICE_NOT_CONFIGURED`），服务故障不回退本机，登录修复与历史读取不受影响。平台客户端上传限单文件 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束；独立服务实例的部署限额为单文件 40 MiB、300 页。对同一规范化服务基址的请求经 `UPLOAD_DIR/.document-service-locks` 锁文件串行化，覆盖审核、预览和连接测试；锁按单次 HTTP 请求持有，等待计入调用预算。错误分类、请求 ID 与重试规则见[通用文档解析服务接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)；审核、预览各自的失败处理见[运行设置接口与部署](runtime-settings.md)。
 
 ## 负责人接口
 

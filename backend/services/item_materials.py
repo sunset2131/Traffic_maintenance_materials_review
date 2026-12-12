@@ -10,7 +10,7 @@ import zipfile
 
 from config import REVIEW_MAX_UPLOAD_BYTES, setting
 from pipeline.domain_detector import _NUMBER_PREFIX_RE, normalize_dirname
-from services import asset_documents as documents, source_evidence as evidence
+from services import material_archive as documents, source_evidence as evidence
 from services.evidence_comparison import _validate
 from services.source_evidence import EvidencePreviewError as MaterialError
 

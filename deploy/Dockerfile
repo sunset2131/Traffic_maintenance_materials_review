@@ -29,6 +29,7 @@ USER 10001:10001
 CMD ["python", "frontend_server.py"]
 
 FROM dependencies AS backend
+ENV PLATFORM_DEPLOYMENT_MODE=container
 RUN install -d -o 10001 -g 10001 -m 0700 /app/uploads /app/outputs /app/logs /app/data /app/settings
 COPY backend/ ./
 COPY resources/material-templates/*.zip /app/resources/material-templates/

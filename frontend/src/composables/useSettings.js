@@ -3,7 +3,6 @@ import { fetchSettings, fetchSettingsHistory, reloadSettingsEnv, saveSettingsGro
 
 export const SETTINGS_GROUPS = {
   review_ai: '审核 AI',
-  asset_qa: '资产检索',
   mail: '邮件通道',
   notifications: '通知策略',
   document_tools: '通用文档解析服务',
@@ -227,11 +226,64 @@ export function settingsSourceLabel(source) {
   return Object.hasOwn(SOURCE_LABELS, source) ? SOURCE_LABELS[source] : source || '—'
 }
 
+export const SETTINGS_FIELD_STATUS_LABELS = Object.freeze({
+  deprecated: '已废弃',
+  unmounted: '功能未启用',
+  not_mounted: '功能未启用',
+  inactive: '未启用',
+  unavailable: '当前不可用',
+  invalid: '配置无效',
+  process_override: '部署环境控制',
+})
+
+export function settingsFieldStatusLabel(field) {
+  return Object.hasOwn(SETTINGS_FIELD_STATUS_LABELS, field?.status)
+    ? SETTINGS_FIELD_STATUS_LABELS[field.status]
+    : ''
+}
+
+// 后端在 GET /settings 与保存响应顶层声明的部署形态；缺失或无法识别时按旧接口处理。
+export const SETTINGS_DEPLOYMENT_MODES = Object.freeze({
+  compose: { label: 'Compose 编排', short: 'Compose' },
+  container: { label: '独立容器', short: '独立容器' },
+  native: { label: '原生环境', short: '原生环境' },
+})
+
+// 容器托管的只读字段按维护位置分组：容器环境变量、独立前端容器、后端镜像构建记录。
+export const SETTINGS_MANAGED_BY = Object.freeze({
+  environment: '容器环境变量',
+  frontend: '独立前端容器',
+  build: '镜像构建参数',
+})
+
+export const SETTINGS_MANAGED_SECTION = 'managed'
+
+export function settingsDeploymentMode(settings) {
+  const mode = settings?.deployment_mode
+  return typeof mode === 'string' && Object.hasOwn(SETTINGS_DEPLOYMENT_MODES, mode) ? mode : ''
+}
+
+// 只读字段由容器或镜像维护，页面不能写入；后端只在 deployment 分组标记这些字段。
+export function settingsFieldReadOnly(field) {
+  return field?.read_only === true
+}
+
+export function settingsFieldManagedBy(field) {
+  if (!settingsFieldReadOnly(field)) return ''
+  return Object.hasOwn(SETTINGS_MANAGED_BY, field?.managed_by) ? field.managed_by : ''
+}
+
+export function settingsManagedByLabel(managedBy) {
+  return Object.hasOwn(SETTINGS_MANAGED_BY, managedBy) ? SETTINGS_MANAGED_BY[managedBy] : '部署托管'
+}
+
 export function settingsGroupKey(key) {
   return Object.hasOwn(SETTINGS_GROUPS, key) ? key : 'review_ai'
 }
 
 export function settingsSection(field) {
+  // 容器托管的只读字段既不写入 .env，也不保留备用值，独立于编辑区展示。
+  if (settingsFieldReadOnly(field)) return SETTINGS_MANAGED_SECTION
   // 文档服务的部署锁定字段仍归入即时配置区，并以只读方式展示；
   // 不能沿用通用流程把它们当作可写入 .env 的备用值。
   if (documentServiceFieldLocked(field)) return LIVE
@@ -248,6 +300,8 @@ export function settingsFieldType(field) {
 }
 
 export function settingsPending(field) {
+  // 只读字段没有可保存的待生效值，不能计入待生效、保存或 .env 重载提示。
+  if (settingsFieldReadOnly(field)) return false
   return settingsSection(field) === FILE && (field.pending === true || field.next_secret_configured != null || field.next_value != null
     || ['pending', 'pending_restart', 'pending_rebuild', 'pending_restart_and_rebuild', 'restart_required', 'rebuild_required'].includes(field.status))
 }
@@ -294,7 +348,7 @@ export function documentServicePairingHint({ urlField, tokenField, urlDraft, tok
 }
 
 function fieldChange(field, draft) {
-  if (!draft || documentServiceFieldLocked(field)) return null
+  if (!draft || documentServiceFieldLocked(field) || settingsFieldReadOnly(field)) return null
   if (draft.action === 'restore_file') return draft
 
   const { value } = draft

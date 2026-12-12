@@ -1,4 +1,4 @@
-"""Single bounded ledger consumer independent of review and index workers."""
+"""Single bounded ledger consumer independent of review workers."""
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +18,7 @@ class AssetLedgerRuntime:
 
     def start(self):
         with self.factory() as db:
-            schema_ready = db.execute(text("SELECT to_regclass('asset.asset_ledger_sync_jobs') IS NOT NULL AND to_regclass('asset.asset_projection_jobs') IS NOT NULL")).scalar_one()
+            schema_ready = db.execute(text("SELECT to_regclass('asset.asset_ledger_sync_jobs') IS NOT NULL")).scalar_one()
             if not schema_ready:
                 logger.warning("asset_ledger_schema_not_ready worker_disabled=true")
                 return False
@@ -40,9 +40,7 @@ class AssetLedgerRuntime:
                 if job:
                     run_sync_job(self.factory, *job)
                 else:
-                    from services.asset_ledger.projection import refresh_projection
-                    if not refresh_projection(self.factory):
-                        self.stopping.wait(2)
+                    self.stopping.wait(2)
             except Exception as error:
                 logger.warning("asset_ledger_poll_failed error_type=%s", type(error).__name__)
                 self.stopping.wait(3)

@@ -652,9 +652,8 @@
   }
 }
 
-/* 提取台账 / 资产检索：vxe-table 局部主题对齐现有设计令牌（变量名取自 vxe-table 4.23） */
-.extract-grid,
-.asset-result-grid {
+/* 提取台账表格主题 */
+.extract-grid {
   --vxe-ui-font-family: var(--font-sans);
   --vxe-ui-font-size-small: 12px;
   --vxe-ui-font-size-mini: 12px;

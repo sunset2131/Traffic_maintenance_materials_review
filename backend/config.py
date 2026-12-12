@@ -171,10 +171,6 @@ AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
 AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求超时（秒）
 AI_TOTAL_TIMEOUT = max(1, _int_from_env("AI_TOTAL_TIMEOUT", AI_TIMEOUT))
 AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
-# Historical names control read-only search and indexing.
-ASSET_QA_ENABLED = _bool_from_env("ASSET_QA_ENABLED", False)
-ASSET_QA_PAGE_ENABLED = _bool_from_env("ASSET_QA_PAGE_ENABLED", True)
-ASSET_INDEX_TIMEOUT_SECONDS = max(30, _int_from_env("ASSET_INDEX_TIMEOUT_SECONDS", 1800))
 # Deployment switch for evidence reading only. PDF remains independent.
 EVIDENCE_MARKDOWN_ENABLED = _bool_from_env("EVIDENCE_MARKDOWN_ENABLED", True)
 # GLM-5.3 / GLM-5.3-FLASH 仅支持 max、high、low；GLM-5.3 不能关闭思考。

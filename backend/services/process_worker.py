@@ -68,19 +68,6 @@ def _run(operation, *arguments):
         with temporary.open("w", encoding="utf-8") as stream:
             json.dump(result, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         temporary.replace(output)
-    elif operation == "asset-documents":
-        from config import settings_values
-        from services.asset_documents import build_document_payload
-        source, output, deadline = arguments
-        source, output = Path(source), Path(output)
-        result = build_document_payload(
-            json.loads(source.read_text(encoding="utf-8")), settings=settings_values(),
-            deadline=float(deadline), workspace=source.parent,
-        )
-        temporary = output.with_suffix(".tmp")
-        with temporary.open("w", encoding="utf-8") as stream:
-            json.dump(result, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        temporary.replace(output)
     elif operation == "evidence-markdown":
         from services.evidence_markdown import run_markdown_worker
 

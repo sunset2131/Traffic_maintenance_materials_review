@@ -97,10 +97,8 @@ class RuntimeSettingsTests(unittest.TestCase):
         with TestClient(app, client=("203.0.113.15", 5000)) as client:
             self.assertEqual(client.get("/", headers={"x-settings-client": "127.0.0.1"}).json(), {"status": 403})
 
-    def test_retired_model_secrets_are_ignored_without_losing_search_overrides(self):
+    def test_retired_search_settings_and_secrets_are_ignored(self):
         from types import SimpleNamespace
-        self.assertEqual({k for k, f in FIELDS.items() if f.group == "asset_qa"},
-                         {"ASSET_QA_ENABLED", "ASSET_QA_PAGE_ENABLED"})
         legacy = {"asset_qa": {
             "values_json": {"ASSET_QA_AI_MODEL": "unused", "ASSET_QA_PAGE_ENABLED": False},
             "secrets_json": {"ASSET_QA_AI_API_KEY": "obsolete-ciphertext"},
@@ -109,44 +107,16 @@ class RuntimeSettingsTests(unittest.TestCase):
         with patch("services.runtime_settings.store.decrypt_value") as decrypt:
             values, _, _ = SettingsRuntime._values(SimpleNamespace(process_env={}), env, legacy)
         decrypt.assert_not_called()
-        self.assertTrue(values["ASSET_QA_ENABLED"])
-        self.assertFalse(values["ASSET_QA_PAGE_ENABLED"])
-        self.assertFalse(any(key.startswith("ASSET_QA_AI_") for key in values))
+        self.assertFalse(any(key.startswith(("ASSET_QA_", "ASSET_INDEX_")) for key in values))
+        self.assertFalse(any(field.group == "asset_qa" for field in FIELDS.values()))
 
-    def test_asset_search_page_toggle_is_live_and_exposed_via_features_api(self):
-        field = FIELDS["ASSET_QA_PAGE_ENABLED"]
-        self.assertEqual(field.group, "asset_qa")
-        self.assertEqual(field.apply_action, "live")
-        self.assertTrue(field.default)
-
-        values, _ = resolve_values({}, {"ASSET_QA_PAGE_ENABLED": "true"}, {"ASSET_QA_PAGE_ENABLED": False})
-        self.assertFalse(values["ASSET_QA_PAGE_ENABLED"])
-
+    def test_search_routes_removed(self):
         import main
-
-        live_state = {"ASSET_QA_PAGE_ENABLED": True}
-        configure_settings_provider(lambda: live_state)
-        try:
-            with patch.object(main, "ASSET_QA_ENABLED", True):
-                resp = main.app_features()
-                self.assertEqual(resp.headers.get("cache-control"), "no-store")
-                self.assertEqual(
-                    __import__("json").loads(resp.body),
-                    {"asset_qa_enabled": True, "asset_qa_page_enabled": True, "asset_qa_visible": True},
-                )
-                live_state["ASSET_QA_PAGE_ENABLED"] = False
-                self.assertEqual(
-                    __import__("json").loads(main.app_features().body),
-                    {"asset_qa_enabled": True, "asset_qa_page_enabled": False, "asset_qa_visible": False},
-                )
-            with patch.object(main, "ASSET_QA_ENABLED", False):
-                live_state["ASSET_QA_PAGE_ENABLED"] = True
-                self.assertEqual(
-                    __import__("json").loads(main.app_features().body),
-                    {"asset_qa_enabled": False, "asset_qa_page_enabled": True, "asset_qa_visible": False},
-                )
-        finally:
-            configure_settings_provider(None)
+        paths = set(main.app.openapi()["paths"])
+        self.assertFalse(hasattr(main, "app_features"))
+        self.assertTrue({"/api/asset-search", "/api/systems/{system_id}/asset-index", "/api/features"}.isdisjoint(paths))
+        self.assertIn("/api/asset-ledger/history", paths)
+        self.assertTrue(any(path.startswith("/api/integration/v1/") for path in paths))
 
 
 @unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
@@ -213,6 +183,8 @@ class SettingsPostgreSQLTests(unittest.TestCase):
                     deploy = next(item for item in result.json()["groups"] if item["key"] == "deployment")
                     port = next(item for item in deploy["fields"] if item["key"] == "BACKEND_PORT")
                     self.assertEqual((port["value"], port["next_value"], port["pending"]), (8005, 8006, True))
+                    self._check_container_upgrade(app, client, http, path, sessions)
+                    app.state.runtime_settings = runtime
                     path.write_text("BACKEND_PORT=8006\nNOTIFICATION_ENABLED=true\n", encoding="utf-8")
                     runtime.refresh(wait_for_stability=True)
                     self.assertFalse(runtime.live()["NOTIFICATION_ENABLED"])
@@ -232,3 +204,53 @@ class SettingsPostgreSQLTests(unittest.TestCase):
             with admin.begin() as connection:
                 connection.exec_driver_sql(f'DROP DATABASE "{database}"')
             admin.dispose()
+
+    def _check_container_upgrade(self, app, client, http, path, sessions):
+        # Native installations still support editing file values shadowed by the process.
+        injected = {"BACKEND_PORT": "8000", "EVIDENCE_MARKDOWN_ENABLED": "true", "ASSET_QA_ENABLED": "true"}
+        with patch("services.runtime_settings.deployment._CONTAINER_MARKERS", ()):
+            app.state.runtime_settings = SettingsRuntime(sessions, path, injected)
+        groups_by_key = {g["key"]: g for g in client.get("/api/settings").json()["groups"]}
+        self.assertNotIn("asset_qa", groups_by_key)
+        group = groups_by_key["deployment"]
+        changes = {"DATABASE_POOL_SIZE": 9, "BACKEND_PORT": 8041, "EVIDENCE_MARKDOWN_ENABLED": False}
+        payload = {"group_version": group["version"], "effective_version": group["effective_version"],
+                   "file_version": group["file_version"],
+                   "changes": {k: {"action": "set", "value": v} for k, v in changes.items()}}
+        result = client.patch("/api/settings/groups/deployment", json=payload, headers=http)
+        self.assertEqual(result.status_code, 200, result.text)
+        fields = {f["key"]: f for g in result.json()["groups"] for f in g["fields"]}
+        self.assertTrue(fields["DATABASE_POOL_SIZE"]["pending"])
+        self.assertEqual(fields["BACKEND_PORT"]["file_value"], 8041)
+        self.assertFalse(fields["EVIDENCE_MARKDOWN_ENABLED"]["file_value"])
+        # The same volume reused under Compose must not expose or overwrite legacy backups.
+        injected["PLATFORM_DEPLOYMENT_MODE"] = "compose"
+        restarted = SettingsRuntime(sessions, path, injected)
+        self.assertEqual(restarted.bootstrap["DATABASE_POOL_SIZE"], 9)
+        self.assertEqual(restarted.bootstrap["BACKEND_PORT"], 8000)
+        self.assertTrue(restarted.bootstrap["EVIDENCE_MARKDOWN_ENABLED"])
+        app.state.runtime_settings = restarted
+        state = client.get("/api/settings").json()
+        self.assertEqual(state["deployment_mode"], "compose")
+        group = next(g for g in state["groups"] if g["key"] == "deployment")
+        fields = {f["key"]: f for f in group["fields"]}
+        self.assertNotIn("file_value", fields["BACKEND_PORT"])
+        self.assertTrue(fields["EVIDENCE_MARKDOWN_ENABLED"]["read_only"])
+        payload.update(group_version=group["version"], effective_version=group["effective_version"],
+                       file_version=group["file_version"])
+        payload["changes"]["DATABASE_POOL_SIZE"]["value"] = 11
+        before = path.read_bytes(), path.with_name(".env.settings-backup").read_bytes()
+        history = client.get("/api/settings/history").json()
+        refused = client.patch("/api/settings/groups/deployment", json=payload, headers=http)
+        self.assertEqual(refused.status_code, 422)
+        self.assertEqual(set(refused.json()["detail"]["fields"]), {"BACKEND_PORT", "EVIDENCE_MARKDOWN_ENABLED"})
+        self.assertEqual(before, (path.read_bytes(), path.with_name(".env.settings-backup").read_bytes()))
+        self.assertEqual(client.get("/api/settings/history").json(), history)
+        self.assertEqual(client.get("/api/settings").json(), state)
+        payload["changes"] = {"DATABASE_POOL_SIZE": {"action": "set", "value": 11}}
+        saved = client.patch("/api/settings/groups/deployment", json=payload, headers=http)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        pool = next(f for g in saved.json()["groups"] for f in g["fields"] if f["key"] == "DATABASE_POOL_SIZE")
+        self.assertEqual((pool["value"], pool["next_value"], pool["pending"]), (9, 11, True))
+        self.assertEqual(SettingsRuntime(sessions, path, injected).bootstrap["DATABASE_POOL_SIZE"], 11)
+        self.assertEqual(read_env_file(path).values["BACKEND_PORT"], "8041")

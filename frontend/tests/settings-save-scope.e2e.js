@@ -141,7 +141,6 @@ async (page) => {
     })
 
     if (path === '/api/auth/session') return json({ state: 'authenticated', username: 'admin' })
-    if (path === '/api/features') return json({ asset_qa_visible: false })
     if (path === '/api/systems') return json({ items: [] })
     if (path === '/api/review-tasks') return json({ items: [] })
     if (path === '/api/settings/history') return json({ items: [], total: 0 })
