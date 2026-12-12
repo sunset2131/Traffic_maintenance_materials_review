@@ -28,7 +28,6 @@ from .env_file import read_env_file, save_env, update_text
 
 TARGETS = {
     "AI_BASE_URL": ("AI_API_KEY",),
-    "ASSET_QA_AI_BASE_URL": ("ASSET_QA_AI_API_KEY",),
     "SMTP_HOST": ("SMTP_PASSWORD",),
     "HANDOVER_PROFILE_AI_BASE_URL": ("HANDOVER_PROFILE_AI_API_KEY",),
 }
@@ -78,7 +77,7 @@ class SettingsRuntime:
             if TOKEN_FIELD in row["values_json"]:
                 overrides[TOKEN_FIELD] = None
             for key, ciphertext in row["secrets_json"].items():
-                if not configured_value(self.process_env, key)[1]:
+                if key in FIELDS and not configured_value(self.process_env, key)[1]:
                     if key == TOKEN_FIELD:
                         overrides[key] = self._document_credential(ciphertext)
                     else:

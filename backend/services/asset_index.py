@@ -23,6 +23,17 @@ KINDS = {"物理主机清单": "host", "云主机清单": "host", "数据库及�
 KINDS.update(dict.fromkeys(("容器资产清单", "容器K8S资产清单"), "container"))
 
 
+INDEX_LOCK_KEY = 713041920
+
+
+def begin_asset_write(db):
+    from sqlalchemy import text
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": INDEX_LOCK_KEY})
+    else:
+        db.execute(text("BEGIN IMMEDIATE"))
+
+
 def run_columns():
     return load_only(ReviewRun.id, ReviewRun.system_id, ReviewRun.run_no, ReviewRun.review_type, ReviewRun.domain, ReviewRun.review_domain)
 

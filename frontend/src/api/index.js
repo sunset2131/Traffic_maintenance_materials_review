@@ -14,7 +14,7 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(response => response, async (error) => {
   const config = error.config
-  if (config?.method?.toLowerCase() !== 'get' || config.heavyRetried || error.response?.status !== 429) throw error
+  if (config?.method?.toLowerCase() !== 'get' || config.skipHeavyRetry || config.heavyRetried || error.response?.status !== 429) throw error
   let data = error.response.data
   if (typeof Blob !== 'undefined' && data instanceof Blob && data.size <= 16384) {
     try { data = JSON.parse(await data.text()) } catch { throw error }
@@ -215,6 +215,12 @@ async function decodeBlobErrorDetail(error) {
   }
 }
 
+export function fetchEvidenceMarkdown(runId, itemId, evidenceId, signal) {
+  return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/markdown`, {
+    signal, timeout: 300000, skipHeavyRetry: true,
+  }).then(response => response.data)
+}
+
 export function fetchEvidencePreview(runId, itemId, evidenceId, signal) {
   return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/preview.pdf`, {
     signal,
@@ -366,21 +372,7 @@ export function fetchAssetLedgerTableCatalog(domain, signal) {
   return api.get('/asset-ledger/table-catalog', { params: { domain }, signal }).then((response) => response.data)
 }
 
-// ---- 资产检索与有据问答（docs/asset-search-api-guide.md） ----
-// 返回的是已保存的材料登记，不是实时探测；问答令牌只走请求头，不放进 URL、日志或埋点。
-function assetAuthHeaders(token) {
-  return token ? { 'X-Asset-Conversation-Token': token } : {}
-}
-
-export function fetchAssetConversations(params = {}, signal) {
-  return api.get('/asset-qa/conversations', { params, signal }).then((response) => response.data)
-}
-
-export function deleteAssetConversation(conversationId) {
-  return api.delete(`/asset-qa/conversations/${encodeURIComponent(conversationId)}`).then((response) => response.data)
-}
-
-// 确定性检索：IP/名称精确查询，不调用 AI。空 query 表示按类型浏览。
+// 只读资产检索
 export function fetchAssetSearch(params = {}, signal) {
   return api.get('/asset-search', { params, signal }).then((response) => response.data)
 }
@@ -388,59 +380,6 @@ export function fetchAssetSearch(params = {}, signal) {
 // 各域索引状态：pending 表示该轮次尚未建立索引，不能拿旧轮次冒充当前。
 export function fetchSystemAssetIndex(systemId, signal) {
   return api.get(`/systems/${systemId}/asset-index`, { signal }).then((response) => response.data)
-}
-
-export function createAssetConversation(payload = {}, signal) {
-  return api.post('/asset-qa/conversations', payload, { signal }).then((response) => response.data)
-}
-
-export function fetchAssetConversation(conversationId, token, params = {}) {
-  return api.get(`/asset-qa/conversations/${encodeURIComponent(conversationId)}`, {
-    params, headers: assetAuthHeaders(token),
-  }).then((response) => response.data)
-}
-
-export function submitAssetQuestion(conversationId, token, payload, signal) {
-  return api.post(
-    `/asset-qa/conversations/${encodeURIComponent(conversationId)}/questions`,
-    payload,
-    { headers: assetAuthHeaders(token), signal },
-  ).then((response) => response.data)
-}
-
-export function fetchAssetQuestion(questionId, token, signal) {
-  return api.get(`/asset-qa/questions/${encodeURIComponent(questionId)}`, {
-    headers: assetAuthHeaders(token),
-    signal,
-  }).then((response) => response.data)
-}
-
-export function cancelAssetQuestion(questionId, token) {
-  return api.delete(`/asset-qa/questions/${encodeURIComponent(questionId)}`, {
-    headers: assetAuthHeaders(token),
-  }).then((response) => response.data)
-}
-
-export function fetchAssetTableRows(questionId, tableId, token, params = {}, signal) {
-  return api.get(
-    `/asset-qa/questions/${encodeURIComponent(questionId)}/tables/${encodeURIComponent(tableId)}/rows`,
-    { params, headers: assetAuthHeaders(token), signal },
-  ).then((response) => response.data)
-}
-
-export function fetchAssetCandidates(questionId, token, params = {}, signal) {
-  return api.get(`/asset-qa/questions/${encodeURIComponent(questionId)}/candidates`, {
-    params,
-    headers: assetAuthHeaders(token),
-    signal,
-  }).then((response) => response.data)
-}
-
-export function fetchAssetSource(questionId, sourceId, token, signal) {
-  return api.get(
-    `/asset-qa/questions/${encodeURIComponent(questionId)}/sources/${encodeURIComponent(sourceId)}`,
-    { headers: assetAuthHeaders(token), signal },
-  ).then((response) => response.data)
 }
 
 export function downloadReviewRunPdf(runId) {

@@ -193,7 +193,7 @@ class InterfaceOverviewTests(unittest.TestCase):
             with self.Session() as db:
                 extraction.stage_run_extractions(db, db.get(ReviewRun, run_id), {"interfaces": {"status": "ready", "sheets": [sheet]}})
                 db.commit()
-            with patch.object(extraction, "MATERIAL_PRIVACY_REDACTION_ENABLED", privacy):
+            with patch.dict("os.environ", {"MATERIAL_PRIVACY_REDACTION_ENABLED": str(privacy)}):
                 _identifier, request = self.generate()
             outbound = json.dumps(request.call_args.kwargs["messages"], ensure_ascii=False)
             for secret in secrets:

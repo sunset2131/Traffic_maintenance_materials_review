@@ -45,6 +45,12 @@ B 与 M 共用模板，分别保存审核历史。S-OS 对应 S 业务域的 OS 
 
 复审和人工确认可能沿用历史证据。打开证据抽屉时，分别看「检查项所属轮次」和「证据来源轮次」。DOCX、XLSX 经服务转为 PDF，原 PDF 直接标注，TXT 保留原文和行号。没有精确高亮时仍可阅读 PDF，请结合表头、数据行和上下文判断原句是否支持结论。
 
+### 从证据阅读和下载正文
+
+打开检查项的证据抽屉，点击「阅读正文」。平台从证据来源轮次的 ZIP 中取出对应的 DOCX、XLSX、文本型 PDF 或 UTF-8 TXT，按需生成阅读副本。可以展开目录、查找文字，或点击「下载 Markdown」保存为 `.md`。签章、图表、合并单元格和准确版式请核对原件。扫描件没有文字层时仍可用 PDF 预览。
+
+登录并完成首次改密后，默认可以阅读和保存普通材料。**新审核报告与证据按原值展示**，包括姓名、联系方式和 IP。升级不会恢复历史报告中已被替换的值。账号、口令清单不提供 Markdown，档案缺失或来源无法唯一核实时也无法生成正文。详见[运行设置](docs/runtime-settings.md#材料阅读与下载)。
+
 ## 系统组成
 
 ```mermaid
@@ -59,7 +65,7 @@ flowchart LR
 
 - **平台**负责 ZIP 校验、审核规则、评分、原件存档、下载和证据高亮。账号清单用脱敏副本解析和预览，原始 ZIP 留存时须按敏感档案限制访问。
 - **[通用文档解析服务](https://github.com/sunset2131/document-processing-service)** 负责四种格式的通用解析和 Office 转 PDF。审核、复审及资产文档索引共用这条链路。平台无需安装 LibreOffice 或 Antiword，服务异常时不会回退到本机解析。
-- **标准清单**由平台直接读取原 ZIP 中的 XLSX，提取结构化字段和拓扑图。轮次快照、正式资产台账和问答索引各自保存状态。审核完成后仍需分别核对台账同步和索引覆盖。
+- **标准清单**由平台直接读取原 ZIP 中的 XLSX，提取结构化字段和拓扑图。轮次快照、正式资产台账和检索索引各自保存状态。审核完成后仍需分别核对台账同步和索引覆盖。
 
 ### 审核后的数据去向
 
@@ -67,7 +73,7 @@ flowchart LR
 | --- | --- |
 | 系统登记簿与交维总进度 | 登记簿按需加载历史、报告和负责人。交维总进度按每批 30 条滚动加载，可按材料域和审核状态筛选。 |
 | 信息提取与正式台账 | 按轮次查看清单快照，核对异步同步状态。正式台账支持版本化修改和字段历史。 |
-| 资产问答 | 基于已保存的事实和文档索引回答问题，提供来源。后端由 `ASSET_QA_ENABLED` 控制，原生默认关闭，Compose 默认开启。页面还受 `ASSET_QA_PAGE_ENABLED` 控制。 |
+| 资产检索 | 按 IP、登记名称、系统和轮次查询材料记录。保留原开关名 `ASSET_QA_ENABLED` 和 `ASSET_QA_PAGE_ENABLED`，分别控制后台索引及查询、页面入口。 |
 | 负责人通知 | 在「邮件通道」配置 SMTP，在「通知策略」启用结果通知。默认关闭。启用后由后台发送，页面不显示投递状态。 |
 
 ## Linux 容器部署
@@ -147,7 +153,7 @@ if (-not (Test-Path -LiteralPath .env)) {
 | 服务就绪，测试却返回 `auth_failed` | 核对服务为平台分配的 Token 和绑定地址。连接测试的 HTTP 响应为 200 时，仍需读取业务状态。 |
 | Office 预览返回 503 | 恢复文档服务后重试当前证据。停服期间历史报告和原 PDF 仍可读。因服务故障失败的审核需重新提交，不会产生新的审核轮次。 |
 | 预览提示 `source_ambiguous` 或 `evidence_not_found` | 前者表示无法从同名文件中唯一确定来源，需核对路径和来源轮次。后者表示 PDF 可读但未精确匹配原句，可人工核对。 |
-| 审核完成但问答缺少材料 | 检查索引状态与覆盖范围。`partial` 表示部分可查。重建失败时保留旧快照，按[索引回填说明](docs/asset-search-api-guide.md)处理。 |
+| 审核完成但资产检索缺少记录 | 检查索引状态与覆盖范围。`partial` 表示部分可查。重建失败时保留旧快照，按[索引回填说明](docs/asset-search-api-guide.md)处理。 |
 
 Windows 默认日志目录为 `outputs/logs`。容器内文件日志位于 `/app/logs`。排查时先按 `task_id`、`run_id` 和时间定位，再用平台的 `x-request-id` 与文档服务的 `detail.request_id` 关联两端日志。请勿在工单中粘贴密钥或材料原文。
 
@@ -161,6 +167,8 @@ Windows 默认日志目录为 `outputs/logs`。容器内文件日志位于 `/app
 本次迁移清除旧版 Office 工具配置，并把 ZIP 编码移入「审核与任务」。仅回退程序无法还原已清除的设置。旧 SQLite 数据导入请使用 [PostgreSQL 迁移指南](docs/postgresql-migration.md)。
 
 ## 接口接入
+
+内置 AI 问答已移除。外部助手使用独立的[纳管数据只读集成接口](docs/review-data-integration.md)，可以按授权范围查询审核评分、历史轮次和正式资产台账。该接口与平台内的[资产检索](docs/asset-search-api-guide.md)分别配置。
 
 浏览器通过同源 `/api` 使用管理员会话。上传接口以会话 ID 跟踪传输，以任务 ID 跟踪处理，以轮次 ID 读取已保存的结论。
 
@@ -213,4 +221,4 @@ npm.cmd --prefix frontend run build
 | 如何安装、升级或恢复 | [Linux 容器部署](deploy/README.md) · [Windows 离线安装](localinstall/README.md) · [数据库迁移](docs/postgresql-migration.md) |
 | 如何维护管理员、模型、邮件和设置 | [登录与密码重置](docs/login-authentication.md) · [运行设置](docs/runtime-settings.md) |
 | 如何对接上传、报告和预览 | [后端接口清单](docs/backend-api-inventory.md) · [前端调用指南](docs/frontend-api-guide.md) · [文档服务契约](docs/office-service-openapi.yaml) |
-| 如何获取清单、同步资产和查询来源 | [信息提取](docs/workbook-extraction-integration.md) · [正式台账](docs/asset-ledger-integration.md) · [资产问答](docs/asset-search-api-guide.md) |
+| 如何获取清单、同步资产和查询来源 | [信息提取](docs/workbook-extraction-integration.md) · [正式台账](docs/asset-ledger-integration.md) · [资产检索](docs/asset-search-api-guide.md) |

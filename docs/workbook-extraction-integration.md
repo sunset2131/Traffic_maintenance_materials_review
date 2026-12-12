@@ -34,7 +34,7 @@ POST /api/systems/{system_id}/runs/{run_id}/extractions/assets-summary/retry
 - 资产表为 `failed/ambiguous` 时，说明改为“系统资产表未能成功解析”，不会误称“未提交”；仍保留原清单错误信息。
 - 两张清单均无可用内容、接口表为空或只有明确模板示例时，不调用 AI，概述为 `unavailable` 并返回材料不足说明。接口表为 `stale` 或沿用来源已丢失时，也不将其当作有效依据。
 - 新版 S-OS 交维设备清单中的「系统信息」有有效内容时，进入同一概述队列，可使用上述接口查询和重试。「系统信息」用于生成概述，不作为普通工作表展示。旧版 S-OS 快照继续保留原有结果。
-- AI 出站输入始终剔除明确的凭据列，并清理已识别的 Authorization/Bearer、URL token、JSON 密码等凭据；不依赖个人信息脱敏开关。个人信息/IP 等脱敏仍按原配置执行。此处理不改写原始提取快照，不能将它视为任意格式秘密的完备检测。
+- AI 出站输入始终剔除明确的凭据列，并清理已识别的 Authorization/Bearer、URL token、JSON 密码等凭据。工作簿概述发给模型前仍处理个人信息和 IP。此处理不改写原始提取快照，不能将它视为任意格式秘密的完备检测。
 - 概述消费者启动及每分钟维护时，按最多 100 条的批次为历史“仅接口表、无概述”轮次补入现有队列。不会覆盖已经保存的概述，不需要重新上传 ZIP；实际生成时间取决于已有队列及 AI 可用性。输入仍受 60,000 UTF-8 字节、每工作表最多 100 行和现有脱敏配置限制。
 - 本改动无需新依赖或额外数据库迁移。前端保留原查询与重试方式，根据 `summary.status` 轮询并按段落显示 `summary.text`，不要因资产表缺失而隐藏概述。
 
@@ -160,7 +160,7 @@ B/M/S 的资产配置管理检查要求在 `8.1` 或 `5.1` 系统资产表的「
 GET /api/systems/{system_id}/runs/{source_run_id}/extractions/topology/{image_id}
 ```
 
-图片接口返回经过类型校验的原始图片，要求该图在指定系统的来源轮次中登记。启用材料脱敏时，元数据回传 `image_preview_restricted: true`，图片接口返回 `403 TOPOLOGY_PREVIEW_RESTRICTED`。原始 ZIP 不可用时返回 `404 TOPOLOGY_ARCHIVE_MISSING`。新处理的提取快照保存图片描述，已保存的旧审核结论继续按当时结果展示。
+图片接口返回经过类型校验的原始图片，要求该图在指定系统的来源轮次中登记。兼容字段 `image_preview_restricted` 固定为 `false`。原始 ZIP 不可用时返回 `404 TOPOLOGY_ARCHIVE_MISSING`。新处理的提取快照保存图片描述，已保存的旧审核结论继续按当时结果展示。
 
 `changes` 包含 `status`（baseline/unchanged/changed/unavailable）、`from_run_id` 及 `added`、`removed`、`changed`，后三者都是 **Sheet 名数组**，不是主机/程序变化列表，也没有单元格差异。重排数据行不算变化，重复行数量或表头变化算变化；资产系统信息即使不返回普通表也可能出现在变化中，仅修改 OS 密码不算变化。需要行级同步时保存快照自行比较。
 

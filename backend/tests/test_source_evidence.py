@@ -298,10 +298,8 @@ class SourceEvidenceTest(unittest.TestCase):
             wrong_item = client.get(preview_url.replace(f"/items/{item_id}/", f"/items/{item_id + 1}/"))
             self.assertEqual((wrong_item.status_code, wrong_item.json()["detail"]["code"]), (404, "item_missing"))
             with settings_scope({**LOCAL_SETTINGS, "MATERIAL_PRIVACY_REDACTION_ENABLED": True}):
-                with patch.object(main, "render_evidence_preview_in_worker") as worker:
-                    blocked = client.get(preview_url)
-                    worker.assert_not_called()
-                self.assertEqual((blocked.status_code, blocked.json()["detail"]["code"]), (409, "privacy_redacted"))
+                # A retired web or file override cannot hide archived evidence.
+                self.assertEqual(client.get(url).json()["evidences"][0]["status"], "ready")
             preview = client.get(preview_url)
         self.assertEqual(preview.status_code, 200, preview.text if preview.status_code != 200 else "")
         self.assertEqual(preview.headers["Content-Type"], "application/pdf")
@@ -621,7 +619,7 @@ class SourceEvidenceTest(unittest.TestCase):
         self.assertEqual(archive_before, archive.read_bytes())
 
         for values, error, broken in (
-            ({**REMOTE_SETTINGS, "MATERIAL_PRIVACY_REDACTION_ENABLED": True}, "privacy_redacted", False),
+            ({**REMOTE_SETTINGS, "MATERIAL_PRIVACY_REDACTION_ENABLED": True}, "conversion_failed", True),
             (REMOTE_SETTINGS, "conversion_failed", True),
         ):
             with (
@@ -684,6 +682,121 @@ class SourceEvidenceTest(unittest.TestCase):
     def _write_pdf_archive(self, archive: Path, member_name: str, text: str):
         with zipfile.ZipFile(archive, "w") as zipped:
             zipped.writestr(member_name, self._pdf(text))
+
+    def test_markdown_route_uses_single_request_and_current_session(self):
+        import contextlib
+        import main
+        from fastapi.testclient import TestClient
+        from services.authentication import Session
+        from test_document_service_client import service, response, parsed, values
+
+        archive = self.archive_dir / "test.zip"
+        text = "Owner Lin Wei 10.20.30.40"
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr("folder/safe.txt", text)
+        run_id, item_id = self._save_full(archive, "folder/safe.txt", text)
+        payload = parsed("txt", text, [{"type": "text", "text": text, "source_location": {
+            "origin": "original", "line_number": 1,
+        }}], markdown=text)
+        path = f"/api/review-runs/{run_id}/items/{item_id}/evidence"
+        auth = Session("fixture", False)
+        with (
+            service(response(payload), response(payload)) as (endpoint, requests),
+            contextlib.closing(TestClient(main.app)) as client,
+            settings_scope(values(endpoint)),
+            patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
+            patch.object(main, "SessionLocal", self.Session),
+            patch("auth_router.auth.read_session", return_value=auth) as read_session,
+        ):
+            self.assertEqual(client.get(path + "/test/markdown").status_code, 401)
+            client.cookies.set("review_session", "fixture")
+            row = client.get(path).json()["evidences"][0]
+            self.assertEqual(row["status"], "unsupported_format")
+            self.assertEqual(row["markdown_status"], "available")
+            url = path + "/" + row["id"] + "/markdown"
+            with patch.object(source_evidence, "EVIDENCE_MARKDOWN_ENABLED", False):
+                self.assertNotIn("markdown_status", client.get(path).json()["evidences"][0])
+                self.assertEqual(client.get(url).status_code, 404)
+            self.assertEqual(requests, [])
+            result = client.get(url)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            self.assertEqual(result.json()["markdown"], text)
+            self.assertEqual(result.json()["file_name"], "safe.txt")
+            self.assertEqual(result.json()["evidence_run_id"], run_id)
+            self.assertNotIn("blocks", result.json())
+            self.assertEqual(len(requests), 1)
+            self.assertIn("includeMarkdown=true", requests[0].path)
+            self.assertEqual(requests[0].files, [("file", "material.txt", text.encode())])
+            read_session.side_effect = [auth, None]
+            self.assertEqual(client.get(url).status_code, 401)
+            self.assertEqual(len(requests), 1)
+            read_session.side_effect = [auth, auth, None]
+            self.assertEqual(client.get(url).status_code, 401)
+            self.assertEqual(len(requests), 2)
+
+    def test_markdown_refuses_hidden_sensitive_path_and_ambiguous_origin(self):
+        from services.evidence_markdown import _prepare_file
+        archive = self.archive_dir / "test.zip"
+        for names, code in ((["账号/notes.txt"], "sensitive_source"),
+                            (["notes.txt", "history/notes.txt"], "source_ambiguous")):
+            with zipfile.ZipFile(archive, "w") as zipped:
+                for name in names:
+                    zipped.writestr(name, "not sent")
+            with self.assertRaises(EvidencePreviewError) as raised:
+                _prepare_file(EvidencePreviewSource(archive, "notes.txt", "not sent"), self.root, time.monotonic() + 5)
+            self.assertEqual(raised.exception.status, code)
+        field = {"source": "notes.txt", "evidence": "same"}
+        history = [source_evidence.EvidenceRun(i, i, SimpleNamespace(id=i), {"owner": field}, full=i == 1) for i in (2, 1)]
+        for explicit in (None, 3, False):
+            status, _ = source_evidence._markdown_source(history, explicit, "owner", field, {})
+            self.assertEqual(status, "source_ambiguous")
+        status, result = source_evidence._markdown_source(history, 1, "owner", field, {1: "ready"})
+        self.assertEqual((status, result[0].id), ("available", 1))
+
+    def test_unsuccessful_task_cannot_authorize_reading_an_archive(self):
+        archive = self.archive_dir / "ambiguous.zip"
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr("sample.txt", "quote")
+        run_id, item_id = self._save_full(archive, "sample.txt", "quote")
+        with self.Session() as db:
+            run = db.get(ReviewRun, run_id)
+            db.query(ReviewTask).filter_by(review_run_id=run.id).one().status = "failed"
+            db.flush()
+            self.assertIsNone(source_evidence._claimed_task(db, run))
+            row = source_evidence.list_item_evidence(db, run_id, item_id)["evidences"][0]
+            self.assertNotEqual(row["markdown_status"], "available")
+
+    def test_reading_limits_and_warning_allowlist(self):
+        from services import evidence_markdown as reading
+
+        def parse():
+            return reading._parse(Path("material.txt"), "sample.txt", time.monotonic() + 5)
+
+        text = "中" * 699050 + "ab"
+        doc = {"text": "sample", "format": "txt", "markdown": text}
+        payload = {"doc": doc, "blocks": [{"type": "text", "text": "sample"}],
+                   "warnings": [{"code": "untrusted-text"}, {"code": "PDF_PAGE_NO_TEXT"}],
+                   "request_id": "a" * 32}
+        with patch.object(reading.client, "parse_document", return_value=payload) as request:
+            self.assertEqual(parse()["warnings"], ["DOCUMENT_WARNING", "PDF_PAGE_NO_TEXT"])
+            for value, reason in [(text + "a", "markdown_too_large"), (" ", "markdown_empty")]:
+                doc["markdown"] = value
+                with self.assertRaises(EvidencePreviewError) as caught:
+                    parse()
+                self.assertEqual(caught.exception.status, reason)
+            doc["markdown"] = "## Sheet1"
+            payload["blocks"] = [{"type": "attachment", "text": "notes.txt"},
+                                 {"type": "sheet", "hidden": True, "children": payload["blocks"]}]
+            with self.assertRaises(EvidencePreviewError) as caught:
+                parse()
+            self.assertEqual(caught.exception.status, "markdown_empty")
+            for code, status, reason in [("CALLER_BUSY", 429, "markdown_busy"),
+                                         ("PDF_NO_TEXT_LAYER", 422, "markdown_empty")]:
+                request.side_effect = reading.client.DocumentServiceError(code, status)
+                with self.assertRaises(EvidencePreviewError) as caught:
+                    parse()
+                self.assertEqual(caught.exception.status, reason)
 
     def _save_full(self, archive: Path, source: str, quote: str) -> tuple[int, int]:
         report = self._report(quote)

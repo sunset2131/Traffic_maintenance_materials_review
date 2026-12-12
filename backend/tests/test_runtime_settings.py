@@ -97,7 +97,23 @@ class RuntimeSettingsTests(unittest.TestCase):
         with TestClient(app, client=("203.0.113.15", 5000)) as client:
             self.assertEqual(client.get("/", headers={"x-settings-client": "127.0.0.1"}).json(), {"status": 403})
 
-    def test_asset_qa_page_toggle_is_live_and_exposed_via_features_api(self):
+    def test_retired_model_secrets_are_ignored_without_losing_search_overrides(self):
+        from types import SimpleNamespace
+        self.assertEqual({k for k, f in FIELDS.items() if f.group == "asset_qa"},
+                         {"ASSET_QA_ENABLED", "ASSET_QA_PAGE_ENABLED"})
+        legacy = {"asset_qa": {
+            "values_json": {"ASSET_QA_AI_MODEL": "unused", "ASSET_QA_PAGE_ENABLED": False},
+            "secrets_json": {"ASSET_QA_AI_API_KEY": "obsolete-ciphertext"},
+        }}
+        env = parse_env(b"ASSET_QA_ENABLED=true\nASSET_QA_AI_CONCURRENCY=4\n")
+        with patch("services.runtime_settings.store.decrypt_value") as decrypt:
+            values, _, _ = SettingsRuntime._values(SimpleNamespace(process_env={}), env, legacy)
+        decrypt.assert_not_called()
+        self.assertTrue(values["ASSET_QA_ENABLED"])
+        self.assertFalse(values["ASSET_QA_PAGE_ENABLED"])
+        self.assertFalse(any(key.startswith("ASSET_QA_AI_") for key in values))
+
+    def test_asset_search_page_toggle_is_live_and_exposed_via_features_api(self):
         field = FIELDS["ASSET_QA_PAGE_ENABLED"]
         self.assertEqual(field.group, "asset_qa")
         self.assertEqual(field.apply_action, "live")

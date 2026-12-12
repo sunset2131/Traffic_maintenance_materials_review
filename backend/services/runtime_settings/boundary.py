@@ -137,7 +137,7 @@ def _endpoint(field, address, port):
 def configure_bootstrap_targets(values):
     targets = {}
     for field in (
-        "AI_BASE_URL", "ASSET_QA_AI_BASE_URL", "SMTP_HOST", "DATABASE_URL", "VITE_API_PROXY_TARGET",
+        "AI_BASE_URL", "SMTP_HOST", "DATABASE_URL", "VITE_API_PROXY_TARGET",
         "HANDOVER_PROFILE_AI_BASE_URL",
     ):
         val = values.get(field)
@@ -168,7 +168,7 @@ def validate_target(field, address, *, port=None):
         configure_bootstrap_targets({
             key: getattr(config, key, os.environ.get(key))
             for key in (
-                "AI_BASE_URL", "ASSET_QA_AI_BASE_URL", "SMTP_HOST", "SMTP_PORT", "DATABASE_URL",
+                "AI_BASE_URL", "SMTP_HOST", "SMTP_PORT", "DATABASE_URL",
                 "VITE_API_PROXY_TARGET", "HANDOVER_PROFILE_AI_BASE_URL",
             )
         })

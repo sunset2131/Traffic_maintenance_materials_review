@@ -301,13 +301,19 @@ class FrontendServerTests(unittest.TestCase):
         self.assertEqual(completed_requests, ["DELETE"])
 
     def test_preview_disconnect_closes_upstream_before_headers_over_tcp(self):
+        self._check_preview_disconnect("preview.pdf")
+
+    def test_markdown_disconnect_closes_upstream_before_headers_over_tcp(self):
+        self._check_preview_disconnect("markdown")
+
+    def _check_preview_disconnect(self, suffix):
         async def exercise():
             started, closed = asyncio.Event(), asyncio.Event()
 
             async def backend(reader, writer):
                 try:
                     headers = await reader.readuntil(b"\r\n\r\n")
-                    if b"/slow/preview.pdf " in headers:
+                    if f"/slow/{suffix} ".encode() in headers:
                         started.set()
                         await reader.read()
                         closed.set()
@@ -325,7 +331,7 @@ class FrontendServerTests(unittest.TestCase):
             async with server:
                 port = server.sockets[0].getsockname()[1]
                 app = create_frontend_app(self.dist, f"http://127.0.0.1:{port}")
-                path = "/api/review-runs/1/items/2/evidence/slow/preview.pdf"
+                path = f"/api/review-runs/1/items/2/evidence/slow/{suffix}"
                 scope = {
                     "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
                     "http_version": "1.1", "method": "GET", "scheme": "http",

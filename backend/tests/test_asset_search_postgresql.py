@@ -7,16 +7,13 @@ from uuid import uuid4
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-from test_asset_qa import AssetTests
+from test_asset_search import AssetTests
 from db.schema import migration_config, upgrade_schema
 
 
 @unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
 class PostgreSQLAssetTests(AssetTests):
     def setUp(self):
-        from unittest.mock import patch
-        self.addCleanup(patch.stopall)
-        patch("services.asset_qa_ai.configured", return_value=False).start()
         self.name = "review_test_asset_" + uuid4().hex
         self.admin = create_engine(os.environ["POSTGRES_TEST_ADMIN_URL"], isolation_level="AUTOCOMMIT", hide_parameters=True)
         with self.admin.connect() as connection:

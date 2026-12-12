@@ -10,8 +10,7 @@ from sqlalchemy import select
 from db.models import ReviewRun
 from db.schema import require_current_schema
 from db.session import SessionLocal, engine
-from services.asset_index import ensure_indexes
-from services.asset_qa_service import begin_asset_write
+from services.asset_index import begin_asset_write, ensure_indexes
 from services.asset_runtime import retry_failed_indexes
 
 

@@ -261,12 +261,11 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
                 with self.Session() as db:
                     self.assertEqual(db.get(ReviewTask, task.id).status, "running")
 
-    def test_report_redaction_and_evidence_round_trip_without_input_mutation(self):
+    def test_original_report_and_evidence_round_trip_without_input_mutation(self):
         original = copy.deepcopy(self.report)
         task = self._task()
         result = self._result()
-        with patch.object(store, "MATERIAL_PRIVACY_REDACTION_ENABLED", True):
-            run_id, _run_no, _system_id = runner._persist_result(self.Session, task, result)
+        run_id, _run_no, _system_id = runner._persist_result(self.Session, task, result)
         self.assertEqual(result["report"], original)
         self.assertEqual(self.report, original)
         with self.Session() as db:
@@ -274,7 +273,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
             report = json.loads(run.merged_report_json)
             self.assertEqual(run.raw_report_json, run.merged_report_json)
             self.assertNotIn("extracted_information", report)
-            self.assertNotIn("10.20.30.40", run.merged_report_json)
+            self.assertIn("10.20.30.40", run.merged_report_json)
             self.assertEqual(report["check_results"][1]["reason"], original["check_results"][1]["reason"])
             for item, stored in zip(report["check_results"], db.scalars(select(ReviewItem).where(ReviewItem.run_id == run_id).order_by(ReviewItem.id))):
                 self.assertEqual(item["evidence_run_id"], run_id)
@@ -314,7 +313,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
 
     def test_old_save_interface_matches_prepared_report_with_redaction_disabled(self):
         original = copy.deepcopy(self.report)
-        with patch.object(store, "MATERIAL_PRIVACY_REDACTION_ENABLED", False), self.Session() as db:
+        with self.Session() as db:
             saved = store.save_full_review(db, self.report, "fixture.zip", 3)
             run = db.get(ReviewRun, saved["run"]["id"])
             expected = copy.deepcopy(original)

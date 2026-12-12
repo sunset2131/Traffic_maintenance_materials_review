@@ -494,7 +494,7 @@
                 :disabled="Boolean(busy) || (testMode === 'draft' && !testableDirty)"
                 @click="runTest"
               >
-                <Sparkles v-if="groupKey === 'review_ai' || groupKey === 'asset_qa'" :size="14" class="text-[#2563eb]" />
+                <Sparkles v-if="groupKey === 'review_ai'" :size="14" class="text-[#2563eb]" />
                 <FlaskConical v-else :size="14" class="text-[#2563eb]" />
                 <span>{{ busy === 'test' ? '测试中…' : TEST_LABELS[groupKey] }}</span>
               </button>
@@ -735,7 +735,7 @@ import { computed, nextTick, onMounted, ref, toRef, watch } from 'vue'
 import {
   AlertCircle,
   Bell,
-  Bot,
+  Database,
   CheckCircle2,
   ChevronRight,
   FileText,
@@ -771,7 +771,7 @@ const {
 
 const GROUP_ICONS = {
   review_ai: Sparkles,
-  asset_qa: Bot,
+  asset_qa: Database,
   mail: Mail,
   notifications: Bell,
   document_tools: FileText,
@@ -781,27 +781,26 @@ const GROUP_ICONS = {
 
 const GROUP_SHORT_DESC = {
   review_ai: '模型连接与密钥',
-  asset_qa: '台账检索与问答模型',
+  asset_qa: '资产查询与索引',
   mail: 'SMTP 与认证配置',
   notifications: '审后邮件提醒开关',
   document_tools: '解析服务地址与凭证',
-  review: '并发、限流与脱敏',
+  review: '并发、限流与材料分类',
   deployment: '端口、目录与数据库',
 }
 
 const GROUP_FULL_DESC = {
   review_ai: '用于材料提取、语义核查与报告摘要，保存后立即生效。',
-  asset_qa: '用于资产检索与智能问答的独立模型与并发预算配置。',
+  asset_qa: '控制资产检索、后台索引和页面入口。隐藏入口不会停用查询接口。',
   mail: '配置发信 SMTP 服务器、端口加密方式与登录凭据。',
   notifications: '控制审核完成或人工确认通过后的邮件通知投递策略。',
   document_tools: '配置通用文档解析服务的内网地址与访问 Token，保存后立即生效；仅切换协议且目标不变时可沿用已保存的 Token。',
-  review: '控制单任务并发、上传体积上限、ZIP 文件名编码、敏感信息脱敏与超时保护。',
+  review: '控制单任务并发、上传体积上限、ZIP 文件名编码与超时保护。',
   deployment: '管理服务监听地址、数据存储目录与 PostgreSQL 连接参数。',
 }
 
 const TEST_LABELS = {
   review_ai: '测试 AI 连接',
-  asset_qa: '测试问答 AI 连接',
   mail: '测试 SMTP 连接',
 }
 const ACTION_LABELS = {
@@ -980,7 +979,7 @@ watch(settings, (value) => {
   const backendEnabled = Boolean(assetGroup.fields.find((f) => f.key === 'ASSET_QA_ENABLED')?.value)
   const pageField = assetGroup.fields.find((f) => f.key === 'ASSET_QA_PAGE_ENABLED')
   const pageEnabled = pageField ? Boolean(pageField.value) : true
-  emit('features-change', { assetQaVisible: backendEnabled && pageEnabled })
+  emit('features-change', { assetSearchVisible: backendEnabled && pageEnabled })
 })
 onMounted(load)
 

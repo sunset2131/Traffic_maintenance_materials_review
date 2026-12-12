@@ -19,7 +19,7 @@ from sqlalchemy import JSON, Text, case, cast, func, select
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, aliased, defer, load_only
 
-from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, MATERIAL_PRIVACY_REDACTION_ENABLED, setting, settings_scope
+from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, setting, settings_scope
 from db.models import K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
 from db.transactions import begin_write
 from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook_bytes
@@ -1031,8 +1031,7 @@ def process_summary(session_factory, extraction_id: int) -> None:
         device_summary = row.workbook_type == "devices"
         context = next((section for section in _loads_json(source, []) if section.get("section") == "summary_context"), {})
         source = _scrub_summary_credentials(source)
-        if setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED):
-            source = _redacted_summary_input(source)
+        source = _redacted_summary_input(source)
     try:
         if not configured:
             raise RuntimeError("AI 未配置")

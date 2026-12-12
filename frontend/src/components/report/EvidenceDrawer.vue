@@ -73,6 +73,14 @@
                     <blockquote class="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-700">{{ row.evidence }}</blockquote>
                   </div>
                   <button
+                    v-if="row.markdown_status === 'available'"
+                    type="button"
+                    class="btn btn-soft mt-2.5 mr-2 h-7.5 px-3 text-xs text-blue-700"
+                    :aria-label="`阅读正文：${row.field_name}`"
+                    :aria-pressed="readingRow?.id === row.id"
+                    @click="openReading(row)"
+                  >阅读正文</button>
+                  <button
                     v-if="row.status === 'ready'"
                     type="button"
                     class="btn btn-soft mt-2.5 h-7.5 px-3 text-xs"
@@ -82,6 +90,8 @@
                   >
                     {{ previewLoading && activeRow?.id === row.id ? '加载中…' : '在源文件中定位' }}
                   </button>
+                  <p v-if="row.markdown_status === 'sensitive_source'" class="mt-2 text-xs text-slate-500">账号与口令清单不提供正文下载</p>
+                  <p v-else-if="row.markdown_status === 'source_ambiguous'" class="mt-2 text-xs text-slate-500">来源轮次无法唯一核实，正文不可用</p>
                 </article>
               </div>
             </div>
@@ -96,7 +106,15 @@
                 </div>
               </div>
 
-              <div v-if="previewFailure" class="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6" role="alert">
+              <MarkdownReader
+                v-if="readingRow && open"
+                :key="JSON.stringify([runId, itemId(), readingRow.id])"
+                :run-id="runId"
+                :item-id="itemId()"
+                :row="readingRow"
+                @preview="loadPreview(readingRow)"
+              />
+              <div v-else-if="previewFailure" class="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6" role="alert">
                 <div class="mx-auto w-full max-w-xl rounded-[var(--radius-ctl)] border border-rose-200/70 bg-rose-50/80 p-4">
                   <p class="text-sm font-semibold text-rose-800">无法预览该证据</p>
                   <p class="mt-1.5 break-words text-xs leading-5 text-rose-700">{{ previewFailure.message }}</p>
@@ -134,10 +152,13 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 import { fetchEvidencePreview, fetchItemEvidence } from '../../api'
 import { evidenceStatusText, readBlobErrorInfo, readError } from '../../lib/format'
+
+const MarkdownReader = defineAsyncComponent(() => import('./EvidenceMarkdown.vue'))
+const readingRow = ref(null)
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -176,7 +197,7 @@ const PREVIEW_NOTES = {
 }
 
 const PREVIEW_FAILURE_HINTS = {
-  privacy_redacted: { hint: '当前环境启用了材料脱敏，无法展示源文件原文。', retryable: false },
+  privacy_redacted: { hint: '该版本的服务未开放原文。', retryable: false },
   archive_missing: { hint: '该轮次的原始材料压缩包已不存在，历史原文无法在此预览。', retryable: false },
   source_missing: { hint: '压缩包内找不到保存的原件，可能已被替换或删除。', retryable: false },
   source_ambiguous: { hint: '压缩包内有多份同名文件且无法用原句唯一确定，已停止定位以免展示错误来源。', retryable: false },
@@ -295,6 +316,7 @@ function releasePreviewUrl() {
 
 // 只保留当前证据的状态：切换行/检查项/轮次、关闭和卸载都走同一个清理入口。
 function resetPreview() {
+  readingRow.value = null
   previewSeq += 1
   previewController?.abort()
   previewController = null
@@ -388,7 +410,16 @@ async function describePreviewFailure(err) {
   }
 }
 
+function openReading(row) {
+  if (!props.open || !row?.id || readingRow.value?.id === row.id) return
+  resetPreview()
+  activeRow.value = row
+  readingRow.value = row
+  revealPreviewOnNarrowScreen()
+}
+
 async function loadPreview(row) {
+  readingRow.value = null
   if (!props.open || !row?.id) return
   // 同一行加载中重复点击不再发请求；按钮保持可用，键盘焦点也就不会丢到 body。
   if (previewLoading.value && activeRow.value?.id === row.id) return

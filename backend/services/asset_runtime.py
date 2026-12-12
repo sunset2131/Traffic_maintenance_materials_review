@@ -1,4 +1,4 @@
-"""Independent background consumers with bounded resource ownership."""
+"""Background consumer for asset index publication."""
 from __future__ import annotations
 
 import json
@@ -8,31 +8,27 @@ import shutil
 import subprocess
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextvars import copy_context
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import select, update
 from config import (
-    ASSET_INDEX_TIMEOUT_SECONDS, ASSET_QA_ANSWER_TIMEOUT_SECONDS, REVIEW_FILE_TIMEOUT, UPLOAD_DIR,
+    ASSET_INDEX_TIMEOUT_SECONDS, REVIEW_FILE_TIMEOUT, UPLOAD_DIR,
     ZIP_FILENAME_ENCODING, document_service_settings, setting, settings_scope, settings_values,
 )
-from db.models import AssetIndex, AssetQuestion, ReviewRun, System
-from services.asset_answer import answer_question
+from db.models import AssetIndex, ReviewRun
 from services.asset_common import decode, encode
 from services.asset_documents import source_archives
 from services.asset_index import (
-    DOCUMENT_BLOCK_LIMIT, DOCUMENTS_READABLE, INDEX_VERSION, build_assets, document_snapshot_status,
-    prepare_documents, replace_documents,
+    DOCUMENT_BLOCK_LIMIT, DOCUMENTS_READABLE, INDEX_VERSION, begin_asset_write, build_assets,
+    document_snapshot_status, prepare_documents, replace_documents,
 )
 from services.review_domain_lock import lock_domain
-from services.asset_qa_service import RUNNING, begin_asset_write, claim_question, finish_question, maintain_questions, question_concurrency, recover_questions
 from services.process_control import OwnedProcess, holds_coordinator_lock, process_runtime_stopping
 
 logger = logging.getLogger(__name__)
 
-MAX_QUESTION_WORKERS = 32
 INDEX_HEARTBEAT_SECONDS = 5
 MAX_DOCUMENT_RESULT_BYTES = 96 * 1024 * 1024
 _RELEASE_LEASE = {"lease_token": None, "lease_timeout_seconds": None, "heartbeat_at": None}
@@ -159,7 +155,6 @@ class AssetRuntime:
         self.guard = threading.Lock()
 
     def start(self):
-        recover_questions(self.factory)
         with self.factory() as db:
             coordinator_replaced = holds_coordinator_lock(db)
             recovered = recover_index_claims(
@@ -177,9 +172,8 @@ class AssetRuntime:
                 logger.warning("asset_index_workspace_scan_failed error_type=%s", type(exc).__name__)
         for token in recovered:
             _cleanup_workspace(token)
-        self.executor = ThreadPoolExecutor(max_workers=MAX_QUESTION_WORKERS + 2, thread_name_prefix="asset-only")
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asset-index")
         self.executor.submit(self.index_loop)
-        self.executor.submit(self.question_loop)
 
     def stop(self, wait=False):
         self.stopping.set()
@@ -192,95 +186,6 @@ class AssetRuntime:
 
     def wake(self):
         return None
-
-    def question_loop(self):
-        active = {}
-        failed = {}
-        next_maintenance = 0
-        while not self.stopping.is_set():
-            try:
-                for future in tuple(active):
-                    if future.done():
-                        token, deadline = active.pop(future)
-                        try:
-                            future.result()
-                        except Exception as exc:
-                            failed[token] = deadline
-                            logger.warning("asset_question_worker_failed error_type=%s", type(exc).__name__)
-                now = time.monotonic()
-                if now >= next_maintenance:
-                    expired = {token for token, deadline in active.values() if now >= deadline}
-                    expired.update(token for token, deadline in failed.items() if now >= deadline)
-                    maintain_questions(self.factory, expired_tokens=expired)
-                    for token in expired:
-                        failed.pop(token, None)
-                    next_maintenance = now + 1
-                with settings_scope():
-                    capacity = min(MAX_QUESTION_WORKERS, question_concurrency())
-                    claimed = claim_question(self.factory) if len(active) < capacity else None
-                    if claimed:
-                        question_id, token, request = claimed
-                        deadline = time.monotonic() + setting("ASSET_QA_ANSWER_TIMEOUT_SECONDS", ASSET_QA_ANSWER_TIMEOUT_SECONDS)
-                        with self.guard:
-                            if not self.stopping.is_set():
-                                future = self.executor.submit(copy_context().run, self.run_question, question_id, token, request, deadline=deadline)
-                                active[future] = (token, deadline)
-                                continue
-                        finish_question(self.factory, question_id, token, {}, {}, "failed", "ASSET_QA_INTERRUPTED")
-                if active:
-                    wait(active, timeout=0.5, return_when=FIRST_COMPLETED)
-                else:
-                    self.stopping.wait(0.5)
-            except Exception as exc:
-                logger.warning("asset_question_poll_failed error_type=%s", type(exc).__name__)
-                self.stopping.wait(1)
-
-    @settings_scope()
-    def run_question(self, question_id, token, request, *, deadline=None):
-        started = time.monotonic()
-        if deadline is None:
-            deadline = started + setting("ASSET_QA_ANSWER_TIMEOUT_SECONDS", ASSET_QA_ANSWER_TIMEOUT_SECONDS)
-        last_checked = [0.0, False]
-
-        def cancelled():
-            if self.stopping.is_set():
-                return True
-            if time.monotonic() - last_checked[0] > 0.5:
-                with self.factory() as db:
-                    question = db.get(AssetQuestion, question_id)
-                    last_checked[1] = question is None or question.status not in RUNNING or question.execution_token != token
-                    if question and not last_checked[1]:
-                        question.heartbeat_at = datetime.utcnow()
-                        db.commit()
-                last_checked[0] = time.monotonic()
-            return last_checked[1]
-
-        logger.info("asset_question_started question_id=%s", question_id)
-        try:
-            with self.factory() as db:
-                context = dict(request.get("context", {}))
-                if context.get("system_id") and db.get(System, context["system_id"]) is None:
-                    request["context"] = {}
-                elif context.get("run_ids"):
-                    existing = set(db.scalars(select(ReviewRun.id).where(ReviewRun.id.in_(context["run_ids"]))))
-                    if existing != set(context["run_ids"]):
-                        request["context"] = {}
-            from services.asset_progress import ProgressPublisher
-            request["_publish_progress"] = ProgressPublisher(self.factory, question_id, token)
-            request["_publish_progress"]("started")
-            result, context, status = answer_question(self.factory, request, request.get("context", {}), deadline, cancelled)
-            if time.monotonic() > deadline:
-                raise TimeoutError()
-            if not cancelled():
-                request["_publish_progress"]("assembling")
-                finish_question(self.factory, question_id, token, result, context, status)
-        except Exception as exc:
-            code = "ASSET_QA_TIMEOUT" if isinstance(exc, TimeoutError) else "ASSET_QA_UNAVAILABLE"
-            if getattr(exc, "detail", None) and isinstance(exc.detail, dict):
-                code = exc.detail.get("code", code)
-            finish_question(self.factory, question_id, token, {"answer": "暂时无法完成查询，请稍后重试。", "answer_status": "unavailable", "tables": [], "sources": []}, {}, "failed", code)
-            logger.warning("asset_question_failed question_id=%s error_type=%s", question_id, type(exc).__name__)
-        logger.info("asset_question_finished question_id=%s elapsed_ms=%s", question_id, round((time.monotonic() - started) * 1000))
 
     def index_loop(self):
         while not self.stopping.is_set():

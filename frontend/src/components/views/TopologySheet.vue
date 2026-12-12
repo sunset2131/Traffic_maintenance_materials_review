@@ -1,6 +1,6 @@
 <template>
   <div class="bg-slate-50/60 px-5 py-5">
-    <p v-if="restricted" class="py-8 text-center text-sm text-slate-500">当前已启用材料脱敏，拓扑原图不可预览。</p>
+    <p v-if="restricted" class="py-8 text-center text-sm text-slate-500">此版本的服务未开放拓扑原图。</p>
     <p v-else-if="entries.length === 0" class="py-8 text-center text-sm text-slate-500">该范围暂无可预览的系统拓扑图。</p>
     <div v-else class="flex flex-col gap-4">
       <figure v-for="entry in entries" :key="`${entry.source_run_id}:${entry.id}`" class="rounded-xl border border-slate-200 bg-white p-3">

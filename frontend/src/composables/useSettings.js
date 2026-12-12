@@ -3,7 +3,7 @@ import { fetchSettings, fetchSettingsHistory, reloadSettingsEnv, saveSettingsGro
 
 export const SETTINGS_GROUPS = {
   review_ai: '审核 AI',
-  asset_qa: '资产问答 AI',
+  asset_qa: '资产检索',
   mail: '邮件通道',
   notifications: '通知策略',
   document_tools: '通用文档解析服务',
@@ -86,21 +86,11 @@ const THINKING_TYPE_OPTIONS = [
   { value: 'auto', label: '自动判断（auto）' },
 ]
 
-const ASSET_QA_THINKING_TYPE_OPTIONS = [
-  ...THINKING_TYPE_OPTIONS,
-  { value: '', label: '留空（使用服务端默认）' },
-]
-
 const REASONING_EFFORT_OPTIONS = [
   { value: 'low', label: '低强度（low · 推荐/省时）' },
   { value: 'medium', label: '中强度（medium）' },
   { value: 'high', label: '高强度（high）' },
   { value: 'max', label: '最高强度（max）' },
-]
-
-const ASSET_QA_REASONING_EFFORT_OPTIONS = [
-  ...REASONING_EFFORT_OPTIONS,
-  { value: '', label: '留空（使用服务端默认）' },
 ]
 
 export const SETTINGS_FIELD_SELECTS = {
@@ -123,27 +113,6 @@ export const SETTINGS_FIELD_SELECTS = {
       { value: '3', label: '3 次（默认）' },
       { value: '4', label: '4 次' },
       { value: '5', label: '5 次' },
-    ],
-  },
-  ASSET_QA_AI_THINKING_TYPE: {
-    allowCustom: true,
-    customPlaceholder: '输入自定义思考模式，留空则由服务端决定',
-    options: ASSET_QA_THINKING_TYPE_OPTIONS,
-  },
-  ASSET_QA_AI_REASONING_EFFORT: {
-    allowCustom: true,
-    customPlaceholder: '输入自定义推理强度，留空则由服务端决定',
-    options: ASSET_QA_REASONING_EFFORT_OPTIONS,
-  },
-  ASSET_QA_MAX_MODEL_CALLS: {
-    allowCustom: false,
-    options: [
-      { value: '1', label: '1 次' },
-      { value: '2', label: '2 次' },
-      { value: '3', label: '3 次（默认）' },
-      { value: '4', label: '4 次' },
-      { value: '5', label: '5 次' },
-      { value: '6', label: '6 次（上限）' },
     ],
   },
   SMTP_PORT: {

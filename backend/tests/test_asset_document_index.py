@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config
 from db.models import AssetDocumentBlock, AssetDocumentTerm, AssetFact, AssetIndex, Base, ReviewRun, ReviewTask, System
 from db.schema import upgrade_schema
-from services import asset_answer, asset_documents, asset_index, asset_runtime, parse_subprocess
+from services import asset_search, asset_documents, asset_index, asset_runtime, parse_subprocess
 from services.asset_common import decode
 from services.process_control import start_process_runtime
 from test_document_service_client import REQUEST_ID, error, response, service, values
@@ -466,7 +466,7 @@ def test_failed_write_rolls_back_blocks_terms_and_published_coverage(postgres, u
         assert asset_index.index_states(db, run_ids=[run])[0]["documents_status"] == "ready"
 
 
-def test_reader_sees_same_snapshot_during_replacement(postgres, uploads, monkeypatch):
+def test_reader_sees_same_snapshot_during_replacement(postgres, uploads):
     system, run, index = previous_snapshot(postgres, uploads)
     _, old_records, old_terms = state(postgres, index)
     runtime = asset_runtime.AssetRuntime(postgres)
@@ -487,21 +487,6 @@ def test_reader_sees_same_snapshot_during_replacement(postgres, uploads, monkeyp
 
     engine = postgres.kw["bind"]
     event.listen(engine, "after_cursor_execute", wait_after_delete)
-    request = {"question": "host-a 启动命令", "scope": {"system_id": system, "run_ids": [run]}, "_intent": {"intent": "details"}}
-    evidence_seen = []
-
-    def model(_instructions, payload, *_args):
-        evidence_seen.extend(item["text"] for item in payload["evidence"])
-        return {"entries": []}
-
-    def candidates(db, row, requested):
-        commit_allowed.set()
-        publisher.result(timeout=10)
-        return original(db, row, requested)
-
-    original = asset_answer.document_candidates
-    monkeypatch.setattr(asset_answer, "document_candidates", candidates)
-    monkeypatch.setattr(asset_answer.asset_qa_ai, "request_json", model)
     try:
         with ThreadPoolExecutor() as executor:
             publisher = executor.submit(runtime._publish_index, identifier, token, chain, new_blocks, coverage, None, time.monotonic() + 30)
@@ -509,15 +494,15 @@ def test_reader_sees_same_snapshot_during_replacement(postgres, uploads, monkeyp
             try:
                 before, records, terms = state(postgres, index)
                 assert before.documents_status == "ready" and records == old_records and terms == old_terms
-                result, _, status = asset_answer.execute_query(postgres, request, {}, time.monotonic() + 10, lambda: False)
-                assert status == "succeeded" and result["index_state"][0]["review_run_id"] == run
+                with postgres() as db:
+                    result = asset_search.search_assets(db, scope={"system_id": system, "run_ids": [run]})
+                assert result["index_state"][0]["review_run_id"] == run
                 state_through_query = result["index_state"][0]["coverage"]["documents"]
                 assert state_through_query["bytes"] != coverage["bytes"]
             finally:
                 commit_allowed.set()
     finally:
         event.remove(engine, "after_cursor_execute", wait_after_delete)
-    assert evidence_seen == ["host-a 启动 previous-marker"]
     after, records, terms = state(postgres, index)
     assert after.status == "ready" and after.lease_token is None
     assert "newer-marker" in terms and "previous-marker" not in terms and records != old_records

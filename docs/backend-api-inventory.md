@@ -15,15 +15,9 @@
 本次没有新增写入口、依赖或预设数据库迁移；不实现历史UI、回滚、导出、record_label或操作级分页。业务错误detail对象、参数错误detail数组保留；台账未迁移/非PostgreSQL仍为明确503。性能实测和专项测试结论见台账手册。
 
 
-资产问答语义升级不新增HTTP路径：模型读取真实字段目录、按字段编号查询，支持自然段落引用及按需表格；内部新增vendor精确匹配真实厂商/维保字段。全局交维按各域最新审核分通过/未通过，不依赖资产索引；原作用域限制保留。正式台账新增 `/api/asset-ledger` 查询、同步状态、历史、版本控制写入接口，详见 `docs/asset-ledger-integration.md`。数据库 revision为 `20261023_01`。
+平台内的[资产检索](asset-search-api-guide.md)只调用检索和索引接口，不创建对话或轮询问题。外部助手使用独立的[纳管审核数据只读集成接口](review-data-integration.md)。正式台账见[资产台账接口](asset-ledger-integration.md)。
 
-2026-10-21 资产问答：原问题/轮询接口不变；result.answer 按语义说明，tables 可为空，新增可选 presentation（mode=text|text_and_tables、values_verified=true）；GET `/api/asset-search` 的 kind 增加 system。系统基本信息从已有工作簿快照进入投影版本4，后台重建，无新增 schema revision或依赖。详见资产检索 API 指南。
-
-资产检索与有据问答接口、返回结构、部署/迁移步骤及前端注意事项见 [资产检索 API 接入](asset-search-api-guide.md)。该功能默认关闭、要求 PostgreSQL；当前前端已接入单窗口资产助手，原确定性查询接口继续兼容，不改变原审核/信息提取接口。
-
-共享历史新增 GET `/api/asset-qa/conversations`（分页元数据）及 DELETE `/api/asset-qa/conversations/{id}`（整段人工删除，204；活动问题为409）。会话 GET 支持 `metadata_only=true`。所有人共享查看、续聊与删除，不要求令牌、不自动过期；历史回答含 `source_state`，来源变化/删除不隐藏快照。共享会话由历史迁移 `20261020_02` 引入。部署时按上述指南升级至发布包的迁移头。
-
-更新时间：2026-10-25
+更新时间：2026-12-12
 
 数据库升级补充：现支持 PostgreSQL 15 / SQLite，接口 URL、请求参数、响应字段和前端轮询方式均不变，前端无需为数据库切换修改调用。PostgreSQL 需停服、显式 schema 初始化及历史导入，详见 [PostgreSQL 部署与迁移](postgresql-migration.md)。仍保持单 API 协调器及单审核任务，不因换库增加 Uvicorn workers。下文 SQLite WAL 自动补列描述仅适用于 SQLite；PostgreSQL 启动校验 Alembic revision，不自动补列。
 
@@ -452,7 +446,7 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 返回 `{"run_id":101,"run_no":3,"item_id":10,"item_name":"资产配置管理","evidences":[{"id":"服务端生成的证据标识","field_name":"主机信息","value":"app01","source_file_name":"资产清单.xlsx","evidence":"主机名 app01","evidence_run_id":77,"evidence_run_no":2,"status":"ready"}]}`。
 
-顶层 `run_no` 是检查项在该系统的审核轮次，`evidence_run_no` 是核实后的来源轮次。无法确认来源时，`evidence_run_id` 与 `evidence_run_no` 均为 `null`。来源已确认但档案缺失时仍保留编号。预览请求沿用检查项的 `run_id`、`item_id` 和原样返回的证据标识。状态也可能是 `privacy_redacted`、`unsupported_format` 等。轮次或检查项不存在时返回 `404`，错误码为 `run_missing` 或 `item_missing`。
+顶层 `run_no` 是检查项在该系统的审核轮次，`evidence_run_no` 是核实后的来源轮次。无法确认来源时，`evidence_run_id` 与 `evidence_run_no` 均为 `null`。来源已确认但档案缺失时仍保留编号。预览请求沿用检查项的 `run_id`、`item_id` 和原样返回的证据标识。状态也可能是 `unsupported_format` 等。轮次或检查项不存在时返回 `404`，错误码为 `run_missing` 或 `item_missing`。
 
 ### `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/preview.pdf`
 
@@ -465,21 +459,31 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 | HTTP | code |
 | --- | --- |
 | `404` | 证据、检查项或轮次不存在 |
-| `409` | `privacy_redacted`、`archive_missing`、`source_missing`、`source_ambiguous`（多个同名候选无法唯一对应）、`unsupported_format`（含旧版 Office，提示另存为 `.docx`/`.xlsx`）、`conversion_failed`、`evidence_missing`、`processing_timeout`（源文件处理超时，需调整文件或处理时限后再试） |
+| `409` | `archive_missing`、`source_missing`、`source_ambiguous`（多个同名候选无法唯一对应）、`unsupported_format`（含旧版 Office，提示另存为 `.docx`/`.xlsx`）、`conversion_failed`、`evidence_missing`、`processing_timeout`（源文件处理超时，需调整文件或处理时限后再试） |
 | `502` | `preview_worker_failed`（预览工作进程失败）、`service_response_invalid`（文档服务响应不符合契约） |
 | `503` | `service_unavailable`（文档服务暂不可用，恢复后可重试）、`service_configuration_error`（检查服务地址与 Token） |
 
 平台 401/403 继续走登录处理；平台 429 `HEAVY_REQUEST_BUSY` 沿 `Retry-After` 提示。Office 原件经独立文档服务统一生成 `preview_pdf`，原 PDF 仍由平台读取原件标注；旧版 `.doc`/`.xls` 无法重新生成预览，提示另存为新格式。
 
+### `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown`
+
+使用检查项所属记录和列表中的证据 ID。要求已完成改密的登录会话。服务端按实际基准链核验来源，仅读取唯一对应的 ZIP 成员。列表的 `markdown_status=available` 表示可以尝试，与 PDF 的 `status` 独立。关闭 `EVIDENCE_MARKDOWN_ENABLED` 后列表省略该字段。
+
+成功返回 `200` JSON，含 `run_id`、`item_id`、`evidence_id`、`evidence_run_id`、`evidence_run_no`、`file_name`、`format`、`markdown`、`warnings` 和文档服务 `request_id`。响应带 `Cache-Control: no-store`。只在点击阅读时调用一次解析服务，客户端从同一响应下载。UTF-8 正文上限 2 MiB。
+
+- `401/403` 会话失效或受限。`404` 功能关闭或记录不存在。
+- `409` 包括 `sensitive_source`、档案或来源缺失、歧义、格式不支持、`markdown_empty`、`markdown_too_large`、`document_limit_exceeded`、`processing_timeout` 和 `document_unreadable`。
+- `429` 平台或服务忙，按 `Retry-After` 手动重试。`502/503` 表示工作进程、响应、服务配置或可用性异常。读取失败不写入审核报告。
+
 ### `GET /api/review-runs/{run_id}/report.pdf` / `GET /api/review-runs/{run_id}/report.xlsx`
 
-返回脱敏后的 PDF (`application/pdf`) 或 XLSX (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`)，`Content-Disposition:attachment`、`Cache-Control:no-store`。建议使用服务端文件名。`404` 记录不存在、`501` 缺少导出依赖、`500` 导出超限或其他导出失败，错误 detail 为字符串。现有导出聚焦审核与整改，不导出实体列表；本次没有修改该行为。
+返回审核报告 PDF (`application/pdf`) 或 XLSX (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`)，`Content-Disposition:attachment`、`Cache-Control:no-store`。建议使用服务端文件名。`404` 记录不存在、`501` 缺少导出依赖、`500` 导出超限或其他导出失败，错误 detail 为字符串。现有导出聚焦审核与整改，不导出实体列表；本次没有修改该行为。
 
 ### `POST /api/systems/{system_id}/force-pass`
 
 查询参数 `review_domain=B|M|S|S-OS` 指定人工确认的材料域；仅追加该域轮次、保留其他域结论，不支持 `all` 批量确认。新调用方必须明确选择域；不传仅兼容全局最近单轮。响应 `run` 同时包含全局 `run_no` 与域内 `domain_run_no`。
 
-无需请求体。成功 `200 {"system":System,"run":{"id":2,"system_id":1,"run_no":2,"review_type":"force_pass","status":"passed","result_message":"人工确认通过","domain":"S","review_domain":"S-OS","system_type":"OS纳管"},"report":Report,"message":"已人工确认通过。"}`。精简 run 及报告使用被确认轮次的业务域、审核类别和类型。报告脱敏、JSON 编码和台账继承准备在写锁外完成；保存时锁内再次校验最新轮次和活动上传/任务，避免并发确认生成重复轮次或覆盖新提交。`400` 当前状态不允许、`404` 系统不存在、`409` 存在活动审核/上传或最新轮次已改变、`429 HEAVY_REQUEST_BUSY` 处理槽繁忙、`500` 持久化错误。进度说明进入 ready 或 failed 终态后，后台发送本轮审核通知；邮件和 PDF 含进度段落，发送状态不在此响应中返回。
+无需请求体。成功 `200 {"system":System,"run":{"id":2,"system_id":1,"run_no":2,"review_type":"force_pass","status":"passed","result_message":"人工确认通过","domain":"S","review_domain":"S-OS","system_type":"OS纳管"},"report":Report,"message":"已人工确认通过。"}`。精简 run 及报告使用被确认轮次的业务域、审核类别和类型。报告整理、JSON 编码和台账继承准备在写锁外完成；保存时锁内再次校验最新轮次和活动上传/任务，避免并发确认生成重复轮次或覆盖新提交。`400` 当前状态不允许、`404` 系统不存在、`409` 存在活动审核/上传或最新轮次已改变、`429 HEAVY_REQUEST_BUSY` 处理槽繁忙、`500` 持久化错误。进度说明进入 ready 或 failed 终态后，后台发送本轮审核通知；邮件和 PDF 含进度段落，发送状态不在此响应中返回。
 
 ## 运行设置接口
 
@@ -558,7 +562,7 @@ SavedContact 完整返回示例（时间为 UTC ISO 8601）：
 
 审核字段可包含 `source_block_id`、`source_location`。主机信息、接口资料、账号权限等仍可作为审核检查项的必需字段，但不会生成独立实体列表。
 
-审核材料分类使用 `MATERIAL_CLASSIFICATION_ENABLED`、`MATERIAL_CLASSIFICATION_CONCURRENCY`、`MATERIAL_CLASSIFICATION_CHUNK_SIZE`、`MATERIAL_CLASSIFICATION_MAX_CHUNKS`，默认开启 AI 预览分类。原 `ENTITY_*` 配置已删除，不再生效。`MATERIAL_PRIVACY_REDACTION_ENABLED` 继续控制审核材料敏感值脱敏。
+审核材料分类使用 `MATERIAL_CLASSIFICATION_ENABLED`、`MATERIAL_CLASSIFICATION_CONCURRENCY`、`MATERIAL_CLASSIFICATION_CHUNK_SIZE`、`MATERIAL_CLASSIFICATION_MAX_CHUNKS`，默认开启 AI 预览分类。原 `ENTITY_*` 配置已删除，不再生效。原材料脱敏开关已移除。
 
 正式审核子进程整体默认时限 `REVIEW_TASK_TIMEOUT=3600` 秒，单个材料解析子进程默认 `REVIEW_FILE_TIMEOUT=300` 秒（含发往文档服务的单文件调用，其自身总时限 135 秒）。任务整体超时以 `failed` / `REVIEW_TASK_TIMEOUT` 返回；服务停止或重启后的活动任务以 `REVIEW_TASK_INTERRUPTED` 失败，需重新提交。子进程退出但未提交结果时可返回 `REVIEW_WORKER_EXITED`，启动/执行异常可返回 `REVIEW_WORKER_FAILED`。单文件解析失败/超时记入解析错误，继续处理其他文件，由审核规则决定结果。
 

@@ -54,7 +54,7 @@ class Field:
 
 GROUPS = {
     "review_ai": "审核 AI",
-    "asset_qa": "资产问答 AI",
+    "asset_qa": "资产检索",
     "mail": "邮件通道",
     "notifications": "通知策略",
     "document_tools": "通用文档解析服务",
@@ -86,27 +86,9 @@ _define("review_ai", (
     ("AI_TOTAL_TIMEOUT", "请求整体超时（秒）", 600, 1),
     ("AI_MAX_RETRIES", "最多请求次数", 3, 1),
 ), advanced=True)
-_define("asset_qa", (
-    ("ASSET_QA_PAGE_ENABLED", "页面显示资产检索与问答功能", True),
-    ("ASSET_QA_AI_BASE_URL", "服务地址", ""),
-    ("ASSET_QA_AI_MODEL", "模型", ""),
-    ("ASSET_QA_AI_API_KEY", "API Key", ""),
-    ("ASSET_QA_AI_THINKING_TYPE", "思考模式", "enabled"),
-    ("ASSET_QA_AI_REASONING_EFFORT", "推理强度", "low"),
-))
-_define("asset_qa", (
-    ("ASSET_QA_AI_CONCURRENCY", "问答并发", 8, 1, 32),
-    ("ASSET_QA_MAX_QUEUED", "问答排队上限", 32, 1),
-    ("ASSET_QA_QUEUE_TIMEOUT_SECONDS", "排队超时（秒）", 30, 1),
-    ("ASSET_QA_ANSWER_TIMEOUT_SECONDS", "回答超时（秒）", 120, 1),
-    ("ASSET_QA_AI_REQUEST_TIMEOUT_SECONDS", "模型请求超时（秒）", 60, 1),
-    ("ASSET_QA_MAX_MODEL_CALLS", "单次问答模型调用上限", 3, 1, 6),
-), advanced=True)
-_define("asset_qa", (("ASSET_QA_ENABLED", "启用资产问答", False),), action="restart")
-_define("asset_qa", (
-    ("ASSET_QA_SESSION_TTL_SECONDS", "历史会话有效期（秒）", 86400, 60),
-    ("ASSET_QA_RETENTION_DAYS", "会话保留（天）", 7, 1),
-), action="restart", advanced=True, status="deprecated")
+# Keep the persisted group and both search switches compatible with existing deployments.
+_define("asset_qa", (("ASSET_QA_PAGE_ENABLED", "显示资产检索入口", True),))
+_define("asset_qa", (("ASSET_QA_ENABLED", "启用资产检索与索引", False),), action="restart")
 _define("mail", (
     ("SMTP_HOST", "SMTP 服务器", ""),
     ("SMTP_PORT", "端口", 465, 1, 65535),
@@ -133,7 +115,6 @@ _define("review", (
     ("MATERIAL_CLASSIFICATION_CONCURRENCY", "材料分类并发", 4, 1, 8),
     ("MATERIAL_CLASSIFICATION_CHUNK_SIZE", "分类批次目标长度", 6000, 500, 20000),
     ("MATERIAL_CLASSIFICATION_MAX_CHUNKS", "分类最大批次", 200, 1, 1000),
-    ("MATERIAL_PRIVACY_REDACTION_ENABLED", "敏感信息脱敏", True),
     ("ASSET_INDEX_TIMEOUT_SECONDS", "资产索引超时（秒）", 1800, 30),
     ("UPLOAD_CREATED_TTL", "待上传会话时限（秒）", 900, 30),
     ("UPLOAD_VALIDATING_TTL", "ZIP 校验时限（秒）", 300, 30),
@@ -145,6 +126,7 @@ _define("review", (
     ("DEBUG_REVIEW_ENDPOINTS_ENABLED", "启用调试接口", False),
 ), action="restart", advanced=True)
 _define("deployment", (
+    ("EVIDENCE_MARKDOWN_ENABLED", "启用证据正文阅读和下载", True),
     ("BACKEND_HOST", "后端监听地址", "127.0.0.1"),
     ("BACKEND_PORT", "后端端口", 8000, 1, 65535),
     ("BACKEND_RELOAD", "后端自动重载", False),

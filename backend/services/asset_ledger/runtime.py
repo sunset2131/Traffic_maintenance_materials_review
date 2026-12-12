@@ -1,4 +1,4 @@
-"""Single bounded ledger consumer independent of review and question workers."""
+"""Single bounded ledger consumer independent of review and index workers."""
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor

@@ -75,8 +75,8 @@
     <template v-if="data">
       <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
         <span>共 <strong class="num font-semibold text-slate-700">{{ data.total ?? 0 }}</strong> 条登记</span>
-        <span class="text-slate-300">·</span>
-        <span>第 {{ pageStart + 1 }}—{{ pageStart + rows.length }} 条</span>
+        <span v-if="rows.length" class="text-slate-300">·</span>
+        <span v-if="rows.length">第 {{ pageStart + 1 }}—{{ pageStart + rows.length }} 条</span>
       </div>
 
       <div v-if="data.truncated" class="rounded-[var(--radius-ctl)] border border-amber-200/70 bg-amber-50/60 px-3 py-2 text-xs text-amber-800">
@@ -115,12 +115,9 @@
                 <span class="text-slate-300">·</span>
                 <span>{{ reviewDomainLabel(item.review_domain) }}</span>
                 <span class="text-slate-300">·</span>
-                <span>轮次 #{{ item.review_run_id }}</span>
+                <span>来源记录 ID #{{ item.review_run_id }}</span>
               </p>
             </div>
-            <button type="button" class="btn btn-soft h-8 shrink-0 px-2.5 text-xs" @click="$emit('ask', item)">
-              <MessageSquareText :size="13" /> 追问
-            </button>
           </div>
 
           <dl v-if="valueEntries(item).length" class="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-2 xl:grid-cols-3">
@@ -145,15 +142,15 @@
       </div>
     </template>
 
-    <div v-else-if="!loading" class="card px-5 py-10 text-center text-sm text-slate-400">
-      输入 IP 或名称开始检索；留空并点「检索」可按类型浏览当前有效台账。
+    <div v-else-if="!loading && !error && !disabledCode" class="card px-5 py-10 text-center text-sm text-slate-400">
+      输入 IP 或名称开始检索，也可以留空，按类型浏览已登记的资产。
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { Copy, MessageSquareText, Search } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Copy, Search } from 'lucide-vue-next'
 import { fetchAssetSearch, fetchSystemRuns } from '../../api'
 import {
   ASSET_KIND_OPTIONS,
@@ -172,15 +169,13 @@ defineProps({
   systems: { type: Array, default: () => [] },
 })
 
-defineEmits(['ask'])
-
 const PAGE_SIZE = 50
 const query = ref('')
 const systemId = ref('')
 const reviewDomain = ref('all')
 const kind = ref('')
 const runId = ref(null)
-const offset = ref(0)
+let pendingSearch
 const loading = ref(false)
 const error = ref('')
 const disabledCode = ref('')
@@ -197,36 +192,50 @@ const runOptions = computed(() => {
   return runs.value.filter((run) => (run.review_domain || run.domain) === reviewDomain.value)
 })
 
-watch(systemId, () => {
+function clearSearch() {
+  pendingSearch?.abort()
+  pendingSearch = null
+  loading.value = false
+  data.value = null
+  error.value = ''
+}
+
+watch([query, systemId, reviewDomain, kind, runId], clearSearch)
+onBeforeUnmount(clearSearch)
+
+watch(systemId, (_, __, onCleanup) => {
   runId.value = null
-  loadRuns()
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  loadRuns(controller.signal)
 })
 watch(reviewDomain, () => {
   if (runId.value && !runOptions.value.some((run) => run.id === runId.value)) runId.value = null
 })
 
-async function loadRuns() {
+async function loadRuns(signal) {
+  runsLoading.value = false
   runs.value = []
   if (!systemId.value) return
   runsLoading.value = true
   try {
-    const result = await fetchSystemRuns(Number(systemId.value), { review_domain: 'all' })
-    runs.value = result.runs || []
+    const result = await fetchSystemRuns(Number(systemId.value), { review_domain: 'all' }, signal)
+    if (!signal.aborted) runs.value = result.runs || []
   } catch (_err) {
-    runs.value = []
+    if (!signal.aborted) runs.value = []
   } finally {
-    runsLoading.value = false
+    if (!signal.aborted) runsLoading.value = false
   }
 }
 
 async function search(reset, pageStep = 0) {
   if (loading.value) return
-  if (reset) offset.value = 0
-  else offset.value = Math.max(0, offset.value + pageStep * PAGE_SIZE)
+  const controller = new AbortController()
+  pendingSearch = controller
   const params = {
     query: query.value.trim(),
     review_domain: reviewDomain.value,
-    offset: offset.value,
+    offset: reset ? 0 : Math.max(0, pageStart.value + pageStep * PAGE_SIZE),
     limit: PAGE_SIZE,
   }
   if (systemId.value) params.system_id = Number(systemId.value)
@@ -235,8 +244,10 @@ async function search(reset, pageStep = 0) {
   loading.value = true
   error.value = ''
   try {
-    data.value = await fetchAssetSearch(params)
+    const result = await fetchAssetSearch(params, controller.signal)
+    if (!controller.signal.aborted) data.value = result
   } catch (err) {
+    if (controller.signal.aborted) return
     const info = readErrorInfo(err, '检索失败，请稍后重试。')
     if (['ASSET_QA_DISABLED', 'ASSET_QA_POSTGRESQL_REQUIRED', 'ASSET_QA_NOT_READY'].includes(info.code)) {
       disabledCode.value = info.code
@@ -245,7 +256,10 @@ async function search(reset, pageStep = 0) {
       error.value = info.retryAfter ? `${info.message}（请等待 ${info.retryAfter} 秒后重试）` : info.message
     }
   } finally {
-    loading.value = false
+    if (pendingSearch === controller) {
+      pendingSearch = null
+      loading.value = false
+    }
   }
 }
 

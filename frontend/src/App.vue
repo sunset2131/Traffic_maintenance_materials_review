@@ -80,16 +80,13 @@
       </div>
 
       <main class="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        <!-- 资产检索是整屏工作台：撑满可用高度，滚动只发生在页面内部，外层不出现整页滚动条 -->
         <div
           class="mx-auto w-full max-w-[1600px] min-w-0 px-3 py-4 sm:px-4 sm:py-5 lg:px-7"
-          :class="activeNav === 'assets' ? 'flex h-full min-h-0 flex-col' : ''"
         >
         <Transition :name="transitionName" mode="out-in">
           <div
             :key="activeNav + (activeNav === 'system' ? `-${systemId || 'none'}` : '')"
             class="flex min-w-0 flex-col gap-5"
-            :class="activeNav === 'assets' ? 'min-h-0 flex-1' : ''"
           >
             <!-- 概览 -->
             <template v-if="activeNav === 'overview'">
@@ -158,9 +155,9 @@
               />
             </template>
 
-            <!-- 资产检索与有据问答（材料登记，只读） -->
-            <template v-else-if="activeNav === 'assets' && assetQaVisible">
-              <AssetQaView :systems="systems" />
+            <!-- 只读资产检索 -->
+            <template v-else-if="activeNav === 'assets' && assetSearchVisible">
+              <AssetSearchPanel :systems="systems" />
             </template>
 
             <!-- 负责人列表 -->
@@ -438,7 +435,7 @@
     <CommandPalette
       :open="paletteOpen"
       :systems="systems"
-      :asset-qa-visible="assetQaVisible"
+      :asset-search-visible="assetSearchVisible"
       @close="paletteOpen = false"
       @open-system="openSystem"
       @quick-view="openQuickDrawer"
@@ -520,7 +517,7 @@ import MilestoneView from './components/views/MilestoneView.vue'
 import TasksView from './components/views/TasksView.vue'
 import AddressBookView from './components/views/AddressBookView.vue'
 import WorkloadView from './components/views/WorkloadView.vue'
-import AssetQaView from './components/assets/AssetQaView.vue'
+import AssetSearchPanel from './components/assets/AssetSearchPanel.vue'
 import UploadModal from './components/system/UploadModal.vue'
 import UploadChecklistModal from './components/system/UploadChecklistModal.vue'
 import MaterialTemplateModal from './components/system/MaterialTemplateModal.vue'
@@ -590,7 +587,7 @@ const activeNav = ref(isSettingsPath(window.location.pathname) ? 'settings' : 'o
 const settingsGroup = ref(readSettingsGroup())
 const settingsDirty = ref(false)
 const settingsPending = ref(false)
-const assetQaVisible = ref(false)
+const assetSearchVisible = ref(false)
 let navigationIndex = window.history.state?.settingsNavigation?.index ?? 0
 let navigationUrl = window.location.href
 let restoringNavigation = false
@@ -687,7 +684,7 @@ const navGroups = computed(() => [
       { key: 'systems', label: '系统登记簿', icon: Boxes, count: systems.value.length },
       { key: 'milestones', label: '交维总进度', icon: Clock3 },
       { key: 'tasks', label: '审核任务', icon: ListChecks, count: activeReviewTasks.value.length },
-      ...(assetQaVisible.value ? [{ key: 'assets', label: '资产检索', icon: Database }] : []),
+      ...(assetSearchVisible.value ? [{ key: 'assets', label: '资产检索', icon: Database }] : []),
       { key: 'contacts_book', label: '负责人列表', icon: BookUser },
       { key: 'workload', label: '纳管工作量', icon: Calculator },
     ],
@@ -1114,32 +1111,32 @@ function handleLocationChange(event) {
   if (!inSettings && !nextInSettings && !entry) return
   if (inSettings !== nextInSettings || (inSettings && nextGroup !== settingsGroup.value)) settingsDirty.value = false
   const targetNav = nextInSettings ? 'settings' : entry?.nav || 'overview'
-  activeNav.value = targetNav === 'assets' && !assetQaVisible.value ? 'overview' : targetNav
+  activeNav.value = targetNav === 'assets' && !assetSearchVisible.value ? 'overview' : targetNav
   if (nextInSettings) settingsGroup.value = nextGroup
 }
 
-function applyFeaturesChange({ assetQaVisible: visible } = {}) {
-  if (typeof visible === 'boolean') assetQaVisible.value = visible
+function applyFeaturesChange({ assetSearchVisible: visible } = {}) {
+  if (typeof visible === 'boolean') assetSearchVisible.value = visible
 }
 
 async function loadAppFeatures() {
   try {
     const data = await fetchAppFeatures()
     if (typeof data?.asset_qa_visible === 'boolean') {
-      assetQaVisible.value = data.asset_qa_visible
+      assetSearchVisible.value = data.asset_qa_visible
     }
   } catch {
     // 保持当前状态，避免偶发网络波动误闪烁导航栏
   }
 }
 
-watch(assetQaVisible, (visible) => {
+watch(assetSearchVisible, (visible) => {
   if (!visible && activeNav.value === 'assets') activeNav.value = 'overview'
 })
 
 function navigateTo(key) {
   if (restoringNavigation) return false
-  if (key === 'assets' && !assetQaVisible.value) return false
+  if (key === 'assets' && !assetSearchVisible.value) return false
   const previous = activeNav.value
   if (previous !== key && previous !== 'system' && key === 'system') {
     lastNonSystemNav.value = previous === 'settings' ? 'systems' : previous

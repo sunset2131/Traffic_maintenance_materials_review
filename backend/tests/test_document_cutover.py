@@ -30,7 +30,7 @@ def _transition(connection, down=False):
 
 
 def test_new_catalog():
-    assert FIELDS.keys().isdisjoint(RETIRED)
+    assert FIELDS.keys().isdisjoint(RETIRED | {"MATERIAL_PRIVACY_REDACTION_ENABLED"})
     assert {key for key, field in FIELDS.items() if field.group == "document_tools"} == {URL_FIELD, TOKEN_FIELD}
     assert FIELDS[ENCODING].group == "review"
 

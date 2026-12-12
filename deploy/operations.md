@@ -108,7 +108,7 @@ sudo chmod 640 "$TLS_DIR/server.key"
 - 同一数据库只运行一个协调器。多套环境应分开项目名、网段、端口、数据库和私有配置。保持原部署的 Compose 项目名以复用卷，默认名为 `regulatory-review`。
 - PostgreSQL 保存审核结果、台账和网页凭证密文。保留 `uploads`、`outputs`、`logs`、`data`、`settings` 五个卷。网页部署设置位于 `/app/settings/.env`，文件日志位于 `/app/logs`。升级不要使用 `down -v`。
 - 文档服务默认 2 vCPU、2 GiB，单文件 40 MiB，PDF 300 页。服务故障时历史报告和原 PDF 仍可查看，Office 预览可能返回 503。服务恢复、连接测试通过后再提交失败的审核。
-- Compose 默认启用 `ASSET_QA_ENABLED`。索引重建失败时旧快照仍可读。需要重新排队时，先用实际轮次记录 ID 预检，再对确认的失败项执行第二条命令。
+- Compose 默认启用资产检索与索引，沿用开关名 `ASSET_QA_ENABLED`。内置问答已移除，旧模型凭据不再读取。外部助手的数据接口配置不受影响。索引重建失败时旧快照仍可读。需要重新排队时，先用实际轮次记录 ID 预检，再对确认的失败项执行第二条命令。
 
 ```bash
 review_compose exec backend python scripts/backfill_asset_indexes.py --run-id "${RUN_ID:?请先指定轮次记录 ID}"

@@ -26,7 +26,6 @@ _MIN_INTERVAL = 5
 _MAX_AI_RESPONSE_BYTES = 64 * 1024
 _AI_FIELDS = {
     "review_ai": ("AI_", ("AI_TIMEOUT", "AI_TOTAL_TIMEOUT")),
-    "asset_qa": ("ASSET_QA_AI_", ("ASSET_QA_AI_REQUEST_TIMEOUT_SECONDS", "ASSET_QA_ANSWER_TIMEOUT_SECONDS")),
 }
 _SMTP_GROUPS = {"mail", "notifications"}
 _lock = threading.Lock()

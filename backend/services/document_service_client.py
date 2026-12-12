@@ -194,7 +194,8 @@ for _name in ("httpcore.connection", "httpcore.http11"):
 
 
 class _Call:
-    def __init__(self, operation: str, kind: str = "-"):
+    def __init__(self, operation: str, kind: str = "-", *, fail_fast: bool = False):
+        self.fail_fast = fail_fast
         self.operation = operation
         self.kind = kind
         self.upload_bytes = 0
@@ -272,6 +273,8 @@ class _Call:
                 lock = resources.enter_context(path.open("a+b", buffering=0))
                 lock.seek(0)
                 while not _try_request_lock(lock.fileno()):
+                    if self.fail_fast:
+                        raise DocumentServiceError("DOCUMENT_SERVICE_ADMISSION_BUSY", 429)
                     self.queued = True
                     await asyncio.sleep(_REQUEST_LOCK_POLL)
             except OSError:
@@ -379,7 +382,7 @@ class _Call:
             if (not isinstance(code, str) or (self.status, code) not in UPSTREAM_ERRORS
                     or not isinstance(payload.get("message"), str) or type(retryable) is not bool):
                 raise self._invalid()
-            if attempt == 0 and retryable and (self.status, code) in RETRYABLE_BUSY:
+            if not self.fail_fast and attempt == 0 and retryable and (self.status, code) in RETRYABLE_BUSY:
                 delay = random.uniform(0.5, 1.5)
                 if delay < self._remaining():
                     await asyncio.sleep(delay)
@@ -421,14 +424,15 @@ def _file_values_and_budget(values, remaining_budget):
 
 
 def parse_document(path: Path | str, *, values: Mapping | None = None, include_markdown: bool = False,
-                   parse_attachments: bool = False, remaining_budget: float | None = None) -> dict:
+                   parse_attachments: bool = False, remaining_budget: float | None = None,
+                   fail_fast: bool = False) -> dict:
     """Return the validated parse payload, including its request ID."""
     source = Path(path)
     kind = source.suffix.lower().removeprefix(".")
     if kind not in MEDIA_TYPES:
         raise DocumentServiceError("UNSUPPORTED_FORMAT", 415)
     snapshot, budget = _file_values_and_budget(values, remaining_budget)
-    return asyncio.run(_Call("parse", kind).run(snapshot, budget, lambda call: call.parse(
+    return asyncio.run(_Call("parse", kind, fail_fast=fail_fast).run(snapshot, budget, lambda call: call.parse(
         source, include_markdown=include_markdown, parse_attachments=parse_attachments,
     )))
 

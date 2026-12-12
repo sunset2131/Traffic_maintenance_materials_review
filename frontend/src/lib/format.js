@@ -13,27 +13,13 @@ export const ASSET_KIND_OPTIONS = [
   { value: 'interface', label: '接口' },
   { value: 'container', label: '容器' },
   { value: 'asset', label: '资产' },
+  { value: 'user', label: '用户' },
+  { value: 'system', label: '系统' },
   { value: 'owner', label: '负责人（系统级）' },
 ]
 
 export function assetKindLabel(value) {
   return ASSET_KIND_OPTIONS.find((option) => option.value === value)?.label || value || '—'
-}
-
-// 问答状态：生成中没有百分比，只能展示后端给的阶段。
-const ASSET_QUESTION_STATUS = {
-  queued: { text: '排队中', tone: 'warn' },
-  retrieving: { text: '检索材料登记', tone: 'info' },
-  generating: { text: '整理回答', tone: 'info' },
-  succeeded: { text: '已完成', tone: 'ok' },
-  needs_clarification: { text: '需要确认', tone: 'warn' },
-  failed: { text: '问答失败', tone: 'bad' },
-  cancelled: { text: '已取消', tone: 'neutral' },
-  expired: { text: '已过期', tone: 'neutral' },
-}
-
-export function assetQuestionStatusMeta(status) {
-  return ASSET_QUESTION_STATUS[status] || { text: status || '未知', tone: 'neutral' }
 }
 
 // 台账/文档索引状态：pending 不能显示成「最新可用」。
@@ -53,20 +39,8 @@ export function assetIndexTone(entry) {
 
 // 后端提示码的中文说明；有 message 时优先用 message。
 const ASSET_WARNINGS = {
-  ASSET_TOOL_INVALID: '部分查询参数无法执行，已保留有效结果。',
-  QUERY_BUDGET_EXHAUSTED: '已返回完成的查询结果；达到查询预算，未继续扩展。',
-  ASSET_PLAN_UNAVAILABLE: 'AI问题理解暂不可用，当前按明确的台账问题查询。',
-  ASSET_PRESENTATION_UNAVAILABLE: 'AI摘要暂不可用，已保留台账表格和来源。',
   HOST_BINDING_LIMIT: '主机名关联候选过多，仅返回直接 IP 登记，请限定系统或域。',
   AMBIGUOUS_HOSTNAME: '同一系统内主机名对应多个地址，本次未做关联。',
-  ASSET_COVERAGE_INCOMPLETE: '部分台账未就绪、缺失或解析失败，不能据此确认材料中没有该信息。',
-  DOCUMENT_INDEX_NOT_READY: '文档索引尚未就绪，暂不能补查手册。',
-  DOCUMENT_COVERAGE_INCOMPLETE: '文档索引不完整，手册补查可能遗漏。',
-  DOCUMENT_AI_UNAVAILABLE: '手册补查暂不可用，已保留台账结果。',
-  RESULT_LIMIT: '结果超过单次问答上限，请缩小范围或使用资产检索分页。',
-  MATERIAL_UPDATED: '材料轮次已更新，本次按新的有效台账重新查询。',
-  SYSTEM_LEVEL_OWNERS: '另附资产表系统级运维负责人，不等同于已明确绑定该主机的主管。',
-  SOURCE_EXPIRED: '部分来源已删除，引用与补查结果可能不完整。',
 }
 
 export function assetWarningText(warning) {
@@ -74,27 +48,14 @@ export function assetWarningText(warning) {
   return warning.message || ASSET_WARNINGS[warning.code] || warning.code || '未知提示'
 }
 
-// 后台失败以 200 + status=failed 返回，错误码在这里翻译成人话。
 const ASSET_ERRORS = {
-  ASSET_QA_UNAVAILABLE: '本次查询暂不可用，请稍后重试。',
-  ASSET_QA_TIMEOUT: '问答处理超时，请缩小查询范围后重试。',
-  ASSET_QA_QUEUE_TIMEOUT: '排队超时未开始处理，请稍后重试。',
-  ASSET_QA_INTERRUPTED: '问答被中断，请重新提问。',
-  ASSET_QUESTION_EMPTY: '请输入需要查询的问题。',
-  UNSUPPORTED_ASSET_QUESTION: '请明确需要查询的系统、IP、中间件、主机或交维进度。',
-  ASSET_INTENT_UNGROUNDED: '无法从问题中确认该 IP，请明确输入目标地址。',
-  ASSET_QA_AI_UNAVAILABLE: '问答模型不可用，台账与进度查询也可能受限。',
   ASSET_QA_DISABLED: '资产检索功能未启用。',
   ASSET_QA_POSTGRESQL_REQUIRED: '资产检索需要 PostgreSQL，当前后端仍使用 SQLite。',
   ASSET_QA_NOT_READY: '资产检索服务尚未就绪，请稍后再试。',
-  ASSET_CONVERSATION_EXPIRED: '会话已过期，请重新提问。',
-  ASSET_RESULT_EXPIRED: '结果已过期，旧引用不可再用，请重新提问。',
-  ASSET_SOURCE_EXPIRED: '引用的来源已删除，请重新查询。',
-  ASSET_CANDIDATE_EXPIRED: '材料已更新，旧候选已失效，请重新提问。',
 }
 
 export function assetErrorText(code) {
-  return ASSET_ERRORS[code] || code || '问答失败，请稍后重试。'
+  return ASSET_ERRORS[code] || code || '查询失败，请稍后重试。'
 }
 
 // 投递时的四选一：B/M/S 是应用系统，S-OS 是 S 域下的 OS 纳管。
@@ -249,7 +210,7 @@ const EVIDENCE_STATUS = {
   scanned_pdf_unsupported: '扫描件不可定位',
   conversion_failed: '转换失败',
   evidence_not_found: '原句未命中',
-  privacy_redacted: '脱敏环境不可预览',
+  privacy_redacted: '未开放原文',
   processing_timeout: '文件处理超时',
   service_unavailable: '文档服务暂不可用',
   service_configuration_error: '文档服务配置异常',

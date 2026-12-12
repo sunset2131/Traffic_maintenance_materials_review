@@ -103,7 +103,7 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
         self.assertEqual(result["status"], "timeout")
         self.assertNotIn("test-secret", result["message"])
 
-    def test_each_ai_group_uses_its_own_model_prompt_credentials_and_limits(self):
+    def test_only_review_ai_has_a_model_probe(self):
         requests = []
 
         def reply(request):
@@ -112,37 +112,20 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
                 200, stream=httpx.ByteStream(b'{"choices":[{"message":{"content":"OK"}}]}')
             )
 
-        client = self.fake_ai_client(reply)
-        asset_values = {
-            "ASSET_QA_AI_BASE_URL": "https://assets.example.test/v1",
-            "ASSET_QA_AI_API_KEY": "asset-test-key",
-            "ASSET_QA_AI_MODEL": "asset-test-model",
-            "ASSET_QA_AI_THINKING_TYPE": "disabled",
-            "ASSET_QA_AI_REQUEST_TIMEOUT_SECONDS": 12,
-        }
+        self.fake_ai_client(reply)
+        self.assertEqual(probes.probe("asset_qa", {})["status"], "unsupported")
         self.assertEqual(probes.probe("review_ai", self.review_values)["status"], "ok")
-        self.assertEqual(probes.probe("asset_qa", {**self.review_values, **asset_values})["status"], "ok")
 
-        review, asset = requests
+        review, = requests
         self.assertEqual(str(review.url), "https://review.example.test/v1/chat/completions")
-        self.assertEqual(str(asset.url), "https://assets.example.test/v1/chat/completions")
         self.assertEqual(review.headers["Authorization"], "Bearer review-test-key")
-        self.assertEqual(asset.headers["Authorization"], "Bearer asset-test-key")
         self.assertNotIn("x-opencode-session", review.headers)
-        self.assertNotIn("x-opencode-session", asset.headers)
         review_body = json.loads(review.content)
-        asset_body = json.loads(asset.content)
         self.assertEqual(review_body["messages"], [{"role": "user", "content": "Reply with OK."}])
-        self.assertEqual(asset_body["messages"], review_body["messages"])
         self.assertEqual(review_body["model"], "review-test-model")
-        self.assertEqual(asset_body["model"], "asset-test-model")
         self.assertEqual(review_body["thinking"], {"type": "enabled"})
         self.assertEqual(review_body["reasoning_effort"], "low")
-        self.assertEqual(asset_body["thinking"], {"type": "disabled"})
-        self.assertNotIn("reasoning_effort", asset_body)
         self.assertEqual(review.extensions["timeout"]["read"], 3)
-        self.assertEqual(asset.extensions["timeout"]["read"], 10)
-        self.assertEqual(client.call_args.args[0], boundary.Endpoint("assets.example.test", 443, "192.0.2.2"))
 
     def test_opencode_go_probe_sends_session_and_reports_payment_required(self):
         def reply(request):

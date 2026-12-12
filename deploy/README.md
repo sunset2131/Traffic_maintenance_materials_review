@@ -78,6 +78,12 @@ review_compose exec backend python scripts/manage_admin.py activate
 
 ## 可选设置
 
+### 材料阅读与下载
+
+新版默认允许已完成改密的管理员查看普通材料并下载 Markdown。升级后新报告直接显示姓名、联系方式和 IP。旧材料脱敏开关失效，请在开放局域网访问前确认管理员范围。
+
+如需隐藏「阅读正文」并关闭对应接口，在部署用的私有 env 文件中设置 `EVIDENCE_MARKDOWN_ENABLED=false`，用第 3 步的同一套 Compose 参数重建 backend 容器。此项只关闭正文阅读和下载，报告、PDF 预览和拓扑图仍可查看。
+
 ### 局域网访问
 
 第 2 步已填内网地址时，无需再改配置。如果从本机切换到局域网访问，例如服务器 IP 为 `192.168.1.100`，在 `review.env` 中改这两行，并只向需要的网段开放 8080 端口。

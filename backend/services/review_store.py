@@ -9,10 +9,9 @@ from typing import Any
 from sqlalchemy import JSON, case, cast, func, select
 from sqlalchemy.orm import Session, defer
 
-from config import MATERIAL_PRIVACY_REDACTION_ENABLED, setting
 from db.models import ReviewItem, ReviewRun, System
 
-from .material_privacy import redact_material_payload, redact_material_report
+from .material_privacy import redact_material_report
 from .milestone_summary_service import ensure_milestone_summary
 from .workbook_extraction_service import stage_inherited_extractions, stage_run_extractions
 
@@ -637,10 +636,7 @@ def get_review_run_detail(db: Session, run_id: int, *, include_items: bool = Tru
         },
         "report": report,
         **({"items": [
-            redact_material_payload(
-                item_to_dict(item),
-                redact_sensitive_values=setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED),
-            )
+            item_to_dict(item)
             for item in items
         ]} if include_items else {}),
     }
@@ -721,7 +717,7 @@ def list_system_review_items(db: Session, system_id: int, review_domain: str | N
         "offset": offset,
         "limit": limit,
         "items": [
-            {**redact_material_payload(item_to_dict(item), redact_sensitive_values=setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED)), **category_fields(stored_review_domain(run.review_domain, run.domain)), "run_no": run.run_no, "domain_run_no": run.domain_run_no or run.run_no}
+            {**item_to_dict(item), **category_fields(stored_review_domain(run.review_domain, run.domain)), "run_no": run.run_no, "domain_run_no": run.domain_run_no or run.run_no}
             for item, run in rows
         ],
     }
@@ -756,7 +752,7 @@ def _report_with_category(run: ReviewRun, report: dict) -> dict:
 def _report_for_display(report: dict) -> dict:
     return redact_material_report(
         report,
-        redact_sensitive_values=setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED),
+        redact_sensitive_values=False,
     )
 
 
@@ -963,7 +959,7 @@ def _full_review_result(system: System, run: ReviewRun, report: dict) -> dict:
 def _report_for_storage(report: dict) -> dict:
     return redact_material_report(
         report,
-        redact_sensitive_values=setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED),
+        redact_sensitive_values=False,
     )
 
 

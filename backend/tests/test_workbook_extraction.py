@@ -908,8 +908,7 @@ class WorkbookExtractionTest(unittest.TestCase):
 
     def test_summary_input_redaction_uses_asset_column_names(self):
         raw = json.dumps([{"sheet": "用户规划", "headers": ["帐号名", "用户ID", "用途"], "rows": [["root", 1000, "运维联系 user@example.com"]]}, {"section": "system", "headers": ["系统名称"], "rows": [["订单"]]}], ensure_ascii=False)
-        with patch.object(extraction, "MATERIAL_PRIVACY_REDACTION_ENABLED", True):
-            safe = json.loads(extraction._redacted_summary_input(raw))
+        safe = json.loads(extraction._redacted_summary_input(raw))
         self.assertNotEqual(safe[0]["rows"][0][0], "root")
         self.assertEqual(safe[0]["rows"][0][1], 1000)
         self.assertNotIn("user@example.com", safe[0]["rows"][0][2])

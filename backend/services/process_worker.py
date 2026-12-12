@@ -43,7 +43,7 @@ def _configure_worker_targets(bootstrap_targets):
 
     configure_bootstrap_targets({
         field: STARTUP_ENV.get(field, FIELDS[field].default)
-        for field in ("AI_BASE_URL", "ASSET_QA_AI_BASE_URL", "HANDOVER_PROFILE_AI_BASE_URL")
+        for field in ("AI_BASE_URL", "HANDOVER_PROFILE_AI_BASE_URL")
     })
 
 
@@ -81,27 +81,16 @@ def _run(operation, *arguments):
         with temporary.open("w", encoding="utf-8") as stream:
             json.dump(result, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         temporary.replace(output)
+    elif operation == "evidence-markdown":
+        from services.evidence_markdown import run_markdown_worker
+
+        workspace, deadline = arguments
+        run_markdown_worker(Path(workspace), float(deadline))
     elif operation == "evidence-preview":
         from services.source_evidence import run_evidence_preview_worker
 
         workspace, deadline = arguments
         run_evidence_preview_worker(Path(workspace), float(deadline))
-    elif operation == "asset-qa-ai":
-        from config import ASSET_QA_AI_API_KEY, ASSET_QA_AI_BASE_URL, ASSET_QA_AI_MODEL, setting
-        from pipeline.ai_client import build_openai_client
-        source, output = arguments
-        kwargs = json.loads(Path(source).read_text(encoding="utf-8"))
-        try:
-            key = setting("ASSET_QA_AI_API_KEY", ASSET_QA_AI_API_KEY)
-            url = setting("ASSET_QA_AI_BASE_URL", ASSET_QA_AI_BASE_URL)
-            if not key or not url or kwargs.get("model") != setting("ASSET_QA_AI_MODEL", ASSET_QA_AI_MODEL):
-                raise RuntimeError("ASSET_QA_AI_NOT_CONFIGURED")
-            with build_openai_client("ASSET_QA_AI_BASE_URL", key, url, float(os.environ["ASSET_QA_WORKER_TIMEOUT"])) as client:
-                response = client.chat.completions.create(**kwargs)
-            result = {"content": response.choices[0].message.content or ""}
-        except Exception as exc:
-            result = {"error_type": type(exc).__name__, "status_code": getattr(exc, "status_code", None)}
-        Path(output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     elif operation == "ai":
         from config import AI_API_KEY, AI_BASE_URL, AI_TIMEOUT, setting
         from pipeline.ai_client import build_openai_client

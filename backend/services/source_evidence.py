@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import tempfile
+import unicodedata
 import time
 import zipfile
 import zlib
@@ -25,14 +26,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from config import (
-    MATERIAL_PRIVACY_REDACTION_ENABLED, REVIEW_FILE_TIMEOUT, REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR,
+    EVIDENCE_MARKDOWN_ENABLED, REVIEW_FILE_TIMEOUT, REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR,
     document_service_settings, setting, settings_scope, settings_values,
 )
 from db.models import ReviewItem, ReviewRun, ReviewTask
 from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook_bytes
 from services import document_service_client
 from services.domain_catalog import stored_review_domain
-from services.material_privacy import redact_material_payload
 from services.material_workbooks import account_filename
 from services.runtime_settings.document_service_settings import DOCUMENT_SERVICE_FIELDS, SNAPSHOT_KEYS
 from pipeline.office_signature import legacy_office_suffix
@@ -46,12 +46,11 @@ OFFICE_SUFFIXES = {".doc", ".docx", ".xls", ".xlsx"}
 LEGACY_OFFICE_SUFFIXES = {".doc", ".xls"}
 SUPPORTED_PREVIEW_SUFFIXES = OFFICE_SUFFIXES | {".pdf"}
 PREVIEW_SETTINGS = {
-    "MATERIAL_PRIVACY_REDACTION_ENABLED",
     "REVIEW_FILE_TIMEOUT", "REVIEW_MAX_UPLOAD_BYTES", "ZIP_FILENAME_ENCODING",
 }
 READABLE_STATUSES = {"ready", "evidence_not_found", "scanned_pdf_unsupported"}
 WORKER_ERROR_STATUSES = {
-    "archive_missing": 409, "conversion_failed": 409, "evidence_missing": 409, "privacy_redacted": 409,
+    "archive_missing": 409, "conversion_failed": 409, "evidence_missing": 409,
     "processing_timeout": 409, "source_ambiguous": 409, "source_missing": 409, "unsupported_format": 409,
     "preview_worker_failed": 502, "service_response_invalid": 502,
     "service_configuration_error": 503, "service_unavailable": 503,
@@ -88,11 +87,11 @@ class EvidenceRun:
     run_no: int
     task: ReviewTask | None
     fields: dict
+    full: bool = False
 
 
 @settings_scope()
 def list_item_evidence(db: Session, run_id: int, item_id: int) -> dict:
-    redact = setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED)
     run, item = _load_run_item(db, run_id, item_id)
     item_data = _item_data(item)
     history = _evidence_history(db, run, item, item_data) if item_data["fields"] else []
@@ -105,9 +104,7 @@ def list_item_evidence(db: Session, run_id: int, item_id: int) -> dict:
         path = _relative_source(_clean_text(entry.get("source")))
         resolved = _resolve_origin(history, item_data.get("evidence_run_id"), field, entry, path) if quote and path else None
         origin, _, _ = resolved or (None, None, False)
-        if redact:
-            status = "privacy_redacted"
-        elif not quote:
+        if not quote:
             status = "evidence_missing"
         elif path is None:
             status = "source_missing"
@@ -123,16 +120,18 @@ def list_item_evidence(db: Session, run_id: int, item_id: int) -> dict:
                 except EvidencePreviewError as error:
                     archive_status[origin.id] = error.status
             status = archive_status[origin.id]
-        display = redact_material_payload({field: entry}, redact_sensitive_values=redact)[field]
         evidences.append({
             "id": _evidence_id(item.id, field, quote),
-            "field_name": redact_material_payload(field, redact_sensitive_values=redact),
-            "value": _clean_text(display.get("value")),
-            "source_file_name": PurePosixPath(_clean_text(display.get("source")).replace("\\", "/")).name,
-            "evidence": _clean_text(display.get("evidence")),
+            "field_name": field,
+            "value": _clean_text(entry.get("value")),
+            "source_file_name": PurePosixPath(_clean_text(entry.get("source")).replace("\\", "/")).name,
+            "evidence": _clean_text(entry.get("evidence")),
             "evidence_run_id": origin.id if origin else None,
             "evidence_run_no": origin.run_no if origin else None,
             "status": status,
+            **({"markdown_status": _markdown_source(
+                history, item_data.get("evidence_run_id"), field, entry, archive_status,
+            )[0]} if EVIDENCE_MARKDOWN_ENABLED else {}),
         })
     return {"run_id": run.id, "run_no": run.run_no, "item_id": item.id, "item_name": item.item_name, "evidences": evidences}
 
@@ -147,7 +146,6 @@ def resolve_evidence_preview(db: Session, run_id: int, item_id: int, evidence_id
         quote = _clean_text(entry.get("evidence"))
         if _evidence_id(item.id, field, quote) != evidence_id:
             continue
-        _require_preview_privacy()
         if not quote:
             raise EvidencePreviewError("evidence_missing", "该字段没有已保存的证据原句。")
         path = _relative_source(_clean_text(entry.get("source")))
@@ -162,9 +160,59 @@ def resolve_evidence_preview(db: Session, run_id: int, item_id: int, evidence_id
     raise EvidencePreviewError("evidence_missing", "找不到该条检查项证据。", 404)
 
 
-def _require_preview_privacy() -> None:
-    if setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED):
-        raise EvidencePreviewError("privacy_redacted", "当前环境已启用材料脱敏，无法展示源文件原文。")
+def sensitive_member(name: str) -> bool:
+    return account_filename(name) or bool(re.search(r"账号|账户|口令|密码", unicodedata.normalize("NFKC", name)))
+
+
+def _markdown_source(history, explicit, field, entry, archive_status):
+    # PDF may use a historical fallback. Full-text export requires a unique origin.
+    quote = _clean_text(entry.get("evidence"))
+    path = _relative_source(_clean_text(entry.get("source")))
+    if not quote:
+        return "evidence_missing", None
+    if not path:
+        return "source_missing", None
+    if sensitive_member(str(path)):
+        return "sensitive_source", None
+    if path.suffix.lower() not in {".docx", ".xlsx", ".pdf", ".txt"}:
+        return "unsupported_format", None
+    resolved = _resolve_origin(history, explicit, field, entry, path, strict=True)
+    if resolved is None:
+        return "source_ambiguous", None
+    origin, target, exact = resolved
+    if sensitive_member(str(target)):
+        return "sensitive_source", None
+    if origin.id not in archive_status:
+        try:
+            _archive_path(origin.task)
+            archive_status[origin.id] = "ready"
+        except EvidencePreviewError:
+            archive_status[origin.id] = "archive_missing"
+    if archive_status[origin.id] != "ready":
+        return "archive_missing", None
+    return "available", (origin, target, exact)
+
+
+def resolve_markdown(db, run_id, item_id, evidence_id):
+    if not EVIDENCE_MARKDOWN_ENABLED:
+        raise EvidencePreviewError("markdown_disabled", "正文阅读未启用。", 404)
+    run, item = _load_run_item(db, run_id, item_id)
+    data = _item_data(item)
+    for field, entry in data["fields"].items():
+        if not isinstance(entry, dict):
+            continue
+        quote = _clean_text(entry.get("evidence"))
+        if _evidence_id(item.id, field, quote) != evidence_id:
+            continue
+        status, resolved = _markdown_source(
+            _evidence_history(db, run, item, data), data.get("evidence_run_id"), field, entry, {},
+        )
+        if not resolved:
+            raise EvidencePreviewError(status, "材料来源缺失、不唯一或不支持导出正文。")
+        origin, path, exact = resolved
+        source = EvidencePreviewSource(_archive_path(origin.task), path.as_posix(), quote, exact)
+        return source, origin.id, origin.run_no
+    raise EvidencePreviewError("evidence_missing", "找不到该条证据。", 404)
 
 
 def _evidence_id(item_id: int, field: str, quote: str) -> str:
@@ -234,7 +282,7 @@ def _evidence_history(db: Session, run: ReviewRun, item: ReviewItem, item_data: 
             base_id = task.base_run_id if task else None
         elif current.review_type == "full":
             fields = item_data["fields"] if current.id == run.id else _report_fields(current.merged_report_json, item.item_name)
-            history.append(EvidenceRun(current.id, current.run_no, _claimed_task(db, current), fields))
+            history.append(EvidenceRun(current.id, current.run_no, _claimed_task(db, current), fields, full=True))
             break
         else:
             break
@@ -259,11 +307,14 @@ def _report_fields(report_json: str, item_name: str) -> dict:
 
 def _resolve_origin(
     history: list[EvidenceRun], explicit: int | None, field: str, entry: dict, path: PurePosixPath,
+    *, strict: bool = False,
 ) -> tuple[EvidenceRun, PurePosixPath, bool] | None:
     # source_block_id is assigned with the actual parsed path by the extractor.
     block_id = entry.get("source_block_id")
     exact_path = isinstance(block_id, str) and bool(block_id)
     quote = _normalize_quote(entry.get("evidence"))
+    if strict and (not history or not history[-1].full or any(row.task is None for row in history)):
+        return None
     fallback = None
     for origin in history:
         saved = origin.fields.get(field)
@@ -282,8 +333,12 @@ def _resolve_origin(
             match = (origin, path, exact_path)
         if type(explicit) is int and origin.id == explicit:
             return match
+        if strict and fallback is not None and explicit is None:
+            return None
         if fallback is None:
             fallback = match
+    if strict and explicit is not None:
+        return None
     return fallback
 
 
@@ -325,7 +380,6 @@ def build_evidence_preview(db: Session, run_id: int, item_id: int, evidence_id: 
 def render_evidence_preview(
     source: EvidencePreviewSource, *, deadline: float | None = None, workspace: Path | None = None,
 ) -> PreviewResult:
-    _require_preview_privacy()
     deadline = preview_deadline() if deadline is None else deadline
     _remaining(deadline)
     values = document_service_settings()
@@ -550,7 +604,6 @@ def render_evidence_preview_in_worker(
 ) -> PreviewResult | None:
     from services.process_control import OwnedProcess
 
-    _require_preview_privacy()
     if cancelled.is_set():
         return None
     values = {key: value for key, value in settings_values().items() if key in PREVIEW_SETTINGS}

@@ -125,6 +125,18 @@ def docx(tmp_path):
     return file
 
 
+def test_reading_never_queues_or_retries_busy(docx, monkeypatch):
+    with service(error("CALLER_BUSY", 429, retryable=True)) as (url, requests):
+        with pytest.raises(client.DocumentServiceError) as exc:
+            client.parse_document(docx, values=values(url), include_markdown=True, fail_fast=True)
+        assert exc.value.code == "CALLER_BUSY"
+        monkeypatch.setattr(client, "_try_request_lock", lambda fd: False)
+        with pytest.raises(client.DocumentServiceError) as exc:
+            client.parse_document(docx, values=values(url), include_markdown=True, fail_fast=True)
+        assert exc.value.code == "DOCUMENT_SERVICE_ADMISSION_BUSY"
+        assert len(requests) == 1
+
+
 def test_parse_uses_pinned_dns_and_prefix_without_environment_proxy(docx, monkeypatch, caplog):
     result = parsed("docx", "value", [paragraph("value", block_index=2)], markdown="value")
     with service(response(result, media_type="Application/JSON; charset=utf-8")) as (url, requests):

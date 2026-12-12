@@ -56,6 +56,7 @@ services:
       SETTINGS_ALLOWED_CLIENT_CIDRS: ${SETTINGS_ALLOWED_CLIENT_CIDRS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Use the original settings encryption key on upgrade}
       DATABASE_URL: ${DATABASE_URL:?Set external PostgreSQL connection}
+      EVIDENCE_MARKDOWN_ENABLED: ${EVIDENCE_MARKDOWN_ENABLED:-true}
       ASSET_QA_ENABLED: ${ASSET_QA_ENABLED:-true}
       PLATFORM_ENV_FILE: /app/settings/.env
       UPLOAD_DIR: /app/uploads

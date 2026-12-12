@@ -152,9 +152,7 @@ class TopologyTests(unittest.TestCase):
             root_url = f"/api/systems/{system_id}"
             image_url = f"{root_url}/runs/{source_run_id}/extractions/topology/{image_id}"
             with patch.object(api, "SessionLocal", session), patch("services.source_evidence.UPLOAD_DIR", root), TestClient(app) as client:
-                with patch.object(api, "MATERIAL_PRIVACY_REDACTION_ENABLED", True):
-                    self.assertEqual(client.get(image_url).status_code, 403)
-                with patch.object(api, "MATERIAL_PRIVACY_REDACTION_ENABLED", False):
+                with patch.dict("os.environ", {"MATERIAL_PRIVACY_REDACTION_ENABLED": "true"}):
                     response = client.get(f"{root_url}/extractions/metadata", params={"run_id": current_run_id})
                     self.assertEqual(response.status_code, 200, response.text)
                     assets = response.json()["workbooks"]["assets"]

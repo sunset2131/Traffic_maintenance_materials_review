@@ -29,13 +29,9 @@ await api.get('/asset-ledger/history', { params, signal })
 - 业务错误 `detail:{code,message}` 与 FastAPI 参数错误 `detail:[...]` 都需解析。明确处理422、两种503、空数据、加载、重试。系统不存在返回空列表。取消旧请求或忽略过期响应，不持久化历史正文。
 
 
-资产助手字段语义升级：后端向 AI 提供真实字段编号、原名、工作表和样例，允许自然段落带引用；不要求用户使用原字段名称。问答接口及轮询不变，表格可为空，warnings仍需展示。全局交维状态直接来自所选范围各域最新审核，不能解读为完整历史未通过；厂商/维保商按实际字段区分。厂商索引投影自动升至5，无新增 schema revision，详见资产 API 指南文首。
+平台内的[资产检索](asset-search-api-guide.md)只调用检索和索引接口，不创建对话或轮询问题。外部助手使用独立的[纳管审核数据只读集成接口](review-data-integration.md)。正式台账见[资产台账接口](asset-ledger-integration.md)。
 
-2026-10-21 资产问答：AI 按问题语义选择文字说明和表格，接口调用不变；`result.tables=[]` 代表正常纯文字回答，仍展示 answer、sources、warnings，不据此判断“无结果”。可选 `result.presentation.mode=text|text_and_tables`、`values_verified=true` 表示使用引用取值方案。系统基本信息纳入后台投影版本4，不新增数据库 revision；旧回答不自动重写，详见资产 API 指南。
-
-资产检索/有据问答的完整流程、共享会话、轮询、候选确认、分页、引用及异常处理见 [资产检索与问答接入指南](asset-search-api-guide.md)。正式资产展示应优先读取 `/api/asset-ledger`，而不是继续渲染 XLSX 快照；修改前读取 `version`，提交 `expected_version`，409 时重新读取并提示合并。台账为 PostgreSQL 独立模块，完整契约和字段目录见 `docs/asset-ledger-integration.md`。
-
-更新时间：2026-10-25
+更新时间：2026-12-12
 
 2026-10-20 数据库升级说明：后端新增 PostgreSQL 15 支持，不改变接口路径、请求/响应结构、上传及任务轮询方式，前端无需为数据库替换调整调用。部署/历史迁移与并发限制见 [PostgreSQL 部署与迁移](postgresql-migration.md)；下文 SQLite 自动补表说明只适用于旧 SQLite。
 
@@ -665,9 +661,11 @@ const preview = await apiBlob(
 
 抽屉显示检查项所属系统轮次 `run_no` 和每条证据的来源轮次 `evidence_run_no`。缺少轮次时显示“未记录”。用 `evidence_run_id` 与 `run_id` 判断本轮或历史轮次，预览请求始终使用检查项的 `run_id`。切换检查项时一起清空旧轮次与证据。
 
-预览成功返回 `200 application/pdf`。`X-Evidence-Preview-Status` 为 `ready` 时可以定位高亮，`evidence_not_found` 和 `scanned_pdf_unsupported` 时仍可阅读 PDF。隐私模式下预览返回 `409 privacy_redacted`。客户端遇到空文件或非 PDF 内容类型时显示错误并保留报告摘录。
+预览成功返回 `200 application/pdf`。`X-Evidence-Preview-Status` 为 `ready` 时可以定位高亮，`evidence_not_found` 和 `scanned_pdf_unsupported` 时仍可阅读 PDF。客户端遇到空文件或非 PDF 内容类型时显示错误并保留报告摘录。
 
-预览接口的错误正文也是 Blob：`fetchEvidencePreview` 会先把 JSON `detail` 解码出来，再交给统一错误入口，页面才能读到稳定错误码；不要把 Blob 正文当二进制丢弃或假定错误是纯文本。错误码为 `processing_timeout`（文件处理超时）、`service_unavailable`/`service_configuration_error`（文档服务暂不可用/配置异常）、`service_response_invalid`/`preview_worker_failed`（服务响应异常/预览进程失败）、`source_ambiguous`/`source_missing`/`archive_missing`/`privacy_redacted`/`unsupported_format`/`conversion_failed` 等，可附 32 位 `detail.request_id`。排查日志时注意平台与文档服务的请求标识是两个不同的值：平台看 `x-request-id`，文档服务看 `detail.request_id`，二者同时存在时应分别展示。
+列表中仅 `markdown_status=available` 显示「阅读正文」。点击后用检查项所属的 `run_id`、`item_id` 和证据 ID 请求 `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown`。收到后比对请求标识和来源轮次，按文本排版标题、列表与表格，不执行 HTML，不加载外部图片。查找与下载复用当前正文，不再次发请求。旧接口或部署关闭时隐藏入口。切换模式、证据或关闭抽屉时取消旧请求并释放正文。
+
+预览接口的错误正文也是 Blob：`fetchEvidencePreview` 会先把 JSON `detail` 解码出来，再交给统一错误入口，页面才能读到稳定错误码；不要把 Blob 正文当二进制丢弃或假定错误是纯文本。错误码为 `processing_timeout`（文件处理超时）、`service_unavailable`/`service_configuration_error`（文档服务暂不可用/配置异常）、`service_response_invalid`/`preview_worker_failed`（服务响应异常/预览进程失败）、`source_ambiguous`/`source_missing`/`archive_missing`/`unsupported_format`/`conversion_failed` 等，可附 32 位 `detail.request_id`。排查日志时注意平台与文档服务的请求标识是两个不同的值：平台看 `x-request-id`，文档服务看 `detail.request_id`，二者同时存在时应分别展示。
 
 对平台的 `429 HEAVY_REQUEST_BUSY`，客户端依据 `Retry-After` 等待后自动重试一次。最终仍为 `429` 时展示等待提示和手动重试按钮。`503 service_unavailable`、网络异常或传输超时也可手动重试。文件处理超时（`processing_timeout`）时提示检查文件或调整处理时限，配置或响应异常时提示联系管理员。切换证据、检查项或轮次，以及关闭或卸载抽屉时，客户端取消在途请求并释放旧 PDF，仅接受当前 `(run_id, item_id, evidence_id)` 的响应。
 

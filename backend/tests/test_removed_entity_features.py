@@ -66,7 +66,7 @@ class RemovedEntityFeaturesTests(unittest.TestCase):
         with (patch.object(main, "SessionLocal", self.Session),
               patch("auth_router.auth.read_session", return_value=Session("fixture", False))):
             for enabled in (True, False):
-                with self.subTest(redaction=enabled), patch.object(review_store, "MATERIAL_PRIVACY_REDACTION_ENABLED", enabled):
+                with self.subTest(legacy_flag=enabled), patch.dict("os.environ", {"MATERIAL_PRIVACY_REDACTION_ENABLED": str(enabled)}):
                     detail = client.get(f"/api/review-runs/{run_id}")
                     raw = client.get(f"/api/review-runs/{run_id}/raw")
                     self.assertEqual(detail.status_code, 200)

@@ -119,6 +119,8 @@ async (page) => {
     fields: { conclusion: { value: '确认通过', source: 'H-确认单.pdf', evidence: '确认通过' } },
   }
 
+  let markdownReads = 0
+  let readingScenario = 'ok'
   const evidenceOne = {
     run_id: RUN_ONE,
     run_no: ROUND_ONE,
@@ -127,6 +129,7 @@ async (page) => {
     evidences: [
       {
         id: 'ev-a',
+        markdown_status: 'available',
         field_name: '源 IP 地址',
         value: '10.20.30.40',
         source_file_name: 'A-网络配置.docx',
@@ -324,6 +327,19 @@ async (page) => {
       }
     }
 
+    if (path.endsWith('/evidence/ev-a/markdown')) {
+      markdownReads++
+      if (readingScenario === 'busy') {
+        return json(route, { detail: { code: 'HEAVY_REQUEST_BUSY', message: '服务繁忙' } }, 429, { 'Retry-After': '1' })
+      }
+      return json(route, {
+        run_id: RUN_ONE, item_id: ITEM_ONE, evidence_id: 'ev-a',
+        evidence_run_id: readingScenario === 'mismatch' ? RUN_ONE : HISTORIC_RUN,
+        evidence_run_no: ROUND_HISTORIC, file_name: 'A-网络配置.docx', format: 'docx',
+        markdown: '## 概况\n\n| 位置 | 说明 |\n| --- | --- |\n| 甲 | 交接记录 |\n\n## 步骤\n\n- 交接记录\n\n<img src="https://example.invalid/x">', warnings: [],
+      })
+    }
+
     const previewMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/evidence/([^/]+)/preview\\.pdf$`))
     if (previewMatch) {
       const evidenceId = decodeURIComponent(previewMatch[3])
@@ -444,6 +460,26 @@ async (page) => {
   assert(firstText.includes('复制原文'), 'excerpt copy action must stay available')
   assert(firstText.includes('边界访问控制策略缺少默认拒绝说明。'), 'check item reason must stay visible')
 
+  assert(markdownReads === 0, 'should not prefetch markdown')
+  await drawer().getByRole('button', { name: '阅读正文：源 IP 地址' }).click()
+  const reader = drawer().locator('section[aria-label="材料正文"]')
+  await reader.locator('table').waitFor({ timeout: 6000 })
+  assert(await reader.locator('img, a, script').count() === 0, 'no live HTML')
+  await reader.getByRole('button', { name: '目录', exact: true }).click()
+  await reader.getByRole('button', { name: '步骤' }).click()
+  await reader.getByPlaceholder('在正文中查找').fill('交接记录')
+  await reader.locator('table mark').waitFor()
+  await reader.getByRole('button', { name: '下一个搜索结果' }).click()
+  await reader.locator('p mark').waitFor()
+  const downloadReady = page.waitForEvent('download')
+  await reader.getByRole('button', { name: '下载 Markdown' }).click()
+  const download = await downloadReady
+  assert(download.suggestedFilename() === 'A-网络配置.md', 'markdown filename')
+  assert(markdownReads === 1, 'one request including search and download')
+
+  const afterDownload = await urls()
+  assert(afterDownload.created.length === 1 && afterDownload.revoked.includes(afterDownload.created[0]), 'release markdown download URL')
+
   // 2. Fast row switching: a slow success for row A must not replace the current row B preview.
   previews['ev-a'].delay = 800
   previews['ev-b'].delay = 60
@@ -462,8 +498,8 @@ async (page) => {
   assert(title.includes('B-访问控制.xlsx'), 'stale slow success must not update the preview title later')
   assert(src.includes('#page=1&zoom=125,11,22'), 'stale slow success must not replace match points')
   let state = await urls()
-  const staleUrls = state.created.filter((url) => state.revoked.includes(url))
-  assert(state.created.length === 1, `aborted requests must not create object URLs, created ${state.created.length}`)
+  const staleUrls = state.created.slice(afterDownload.created.length).filter((url) => state.revoked.includes(url))
+  assert(state.created.length === afterDownload.created.length + 1, `aborted requests must not create object URLs, created ${state.created.length}`)
   assert(staleUrls.length === 0, 'the displayed object URL must still be alive')
 
   // 3. Switching after a successful preview frees the old PDF immediately.
@@ -581,7 +617,7 @@ async (page) => {
   }
 
   // 10. Non-ready rows keep their own reason and do not start a preview.
-  assert((await bodyText()).includes('脱敏环境不可预览'), 'privacy_redacted row must show its own reason')
+  assert((await bodyText()).includes('未开放原文'), 'privacy_redacted row must show its own reason')
   assert((await page.getByRole('button', { name: '在源文件中定位：运维账号' }).count()) === 0, 'non-ready rows must not offer a preview button')
 
   // 11. Close during a slow preview: the request is cancelled, nothing is applied, focus returns
@@ -648,6 +684,26 @@ async (page) => {
   await quickDrawer.waitFor()
   await quickDrawer.getByRole('button', { name: '源文件', exact: true }).first().click()
   await locate('监听端口').waitFor()
+  const readFirst = drawer().getByRole('button', { name: '阅读正文：源 IP 地址' })
+  readingScenario = 'busy'
+  await readFirst.click()
+  await reader.getByRole('alert').waitFor({ timeout: 4000 })
+  await reader.getByRole('button', { name: '重试读取' }).waitFor({ timeout: 4000 })
+  assert(markdownReads === 2, 'a busy reader must not automatically re-submit')
+  readingScenario = 'ok'
+  await reader.getByRole('button', { name: '重试读取' }).click()
+  await reader.locator('table').waitFor({ timeout: 4000 })
+  assert(markdownReads === 3, 'manual retry must send exactly one request')
+  const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  assert(mobileOverflow <= 1, 'mobile reader must not overflow the viewport')
+  await reader.getByRole('button', { name: '查看版式' }).click()
+  await reader.waitFor({ state: 'detached' })
+  readingScenario = 'mismatch'
+  await readFirst.click()
+  await reader.getByText(/无法核对正文与证据来源/).waitFor({ timeout: 4000 })
+  assert(await reader.locator('table').count() === 0, 'discard a response for another source run')
+  assert(await reader.getByRole('button', { name: '下载 Markdown' }).count() === 0, 'do not download mismatched content')
+  readingScenario = 'ok'
   previews['ev-b'] = { delay: 40, mode: 'down' }
   await locate('监听端口').click()
   await page.getByText('无法预览该证据').waitFor()
@@ -769,8 +825,10 @@ async (page) => {
       'loading round, close and late list response isolation',
       'legacy API without run_no shows 未记录 and record ids only',
       '390px mobile readability and retry',
+      'Markdown reading, search, download, manual retry and source mismatch',
       'recheck/manual-confirmation base-run evidence',
     ],
+    markdownReads,
     previewRequests: previewPaths.length,
   }
 }

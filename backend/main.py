@@ -27,7 +27,6 @@ from config import (
     DEBUG_REVIEW_ENDPOINTS_ENABLED,
     UPLOAD_DIR,
     OUTPUT_DIR,
-    MATERIAL_PRIVACY_REDACTION_ENABLED,
     ASSET_QA_ENABLED,
     STARTUP_ENV,
     configure_settings_provider,
@@ -71,6 +70,7 @@ from services.source_evidence import (
     preview_deadline,
     render_evidence_preview_in_worker,
     resolve_evidence_preview,
+    resolve_markdown,
 )
 from services.system_service import SystemAliasValidationError
 from services.domain_catalog import ReviewDomainError, category_fields, stored_review_domain
@@ -89,7 +89,8 @@ from material_template_router import router as material_template_router
 import asset_router
 import asset_ledger_router
 from settings_router import router as settings_router
-from auth_router import AuthenticationMiddleware, router as auth_router
+from auth_router import COOKIE, AuthenticationMiddleware, router as auth_router
+from services import authentication, evidence_markdown
 from integration_router import router as integration_router
 from services.runtime_settings.runtime import SettingsRuntime
 from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
@@ -332,7 +333,7 @@ async def review_archive(file: UploadFile = File(...)):
 
     return redact_material_report(
         report,
-        redact_sensitive_values=setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED),
+        redact_sensitive_values=False,
     )
 
 
@@ -636,6 +637,49 @@ async def get_review_item_evidence_preview(request: Request, run_id: int, item_i
     )
 
 
+@app.get("/api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown")
+async def get_evidence_markdown(request: Request, run_id: int, item_id: int, evidence_id: str):
+    cancelled = Event()
+    disconnect = asyncio.create_task(_cancel_disconnected_preview(request, cancelled))
+    try:
+        result = await run_heavy(
+            _read_evidence_markdown, run_id, item_id, evidence_id, request.cookies.get(COOKIE),
+            preview_deadline(), cancelled,
+        )
+        return result if result is not None else Response(status_code=204)
+    except EvidencePreviewError as exc:
+        headers = {"Retry-After": "5"} if exc.http_status == 429 else None
+        raise HTTPException(status_code=exc.http_status, detail=exc.detail(), headers=headers) from None
+    finally:
+        cancelled.set()
+        disconnect.cancel()
+        await asyncio.gather(disconnect, return_exceptions=True)
+
+
+def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, cancelled):
+    def authorize():
+        try:
+            session = authentication.read_session(ReadSessionLocal, cookie) if cookie else None
+        except SQLAlchemyError:
+            raise EvidencePreviewError("service_unavailable", "暂时无法核验登录状态。", 503) from None
+        if session is None:
+            raise EvidencePreviewError("AUTH_LOGIN_REQUIRED", "请重新登录。", 401)
+        if session.limited:
+            raise EvidencePreviewError("AUTH_PASSWORD_CHANGE_REQUIRED", "请先修改密码。", 403)
+
+    if cancelled.is_set():
+        return None
+    with read_sessions(SessionLocal)() as db:
+        source, origin_id, run_no = resolve_markdown(db, run_id, item_id, evidence_id)
+    result = evidence_markdown.read_in_worker(source, deadline, cancelled, authorize)
+    if result is None or cancelled.is_set():
+        return None
+    return JSONResponse({
+        "run_id": run_id, "item_id": item_id, "evidence_id": evidence_id,
+        "evidence_run_id": origin_id, "evidence_run_no": run_no, **result,
+    }, headers={"Cache-Control": "no-store"})
+
+
 async def _cancel_disconnected_preview(request: Request, cancelled: Event) -> None:
     while (await request.receive())["type"] != "http.disconnect":
         pass
@@ -729,7 +773,7 @@ def _load_review_export(db, run_id: int) -> tuple[ReviewRun, System | None, dict
     merged_report.update(category_fields(stored_review_domain(getattr(run, "review_domain", None), run.domain)))
     merged_report = redact_material_report(
         merged_report,
-        redact_sensitive_values=setting("MATERIAL_PRIVACY_REDACTION_ENABLED", MATERIAL_PRIVACY_REDACTION_ENABLED),
+        redact_sensitive_values=False,
     )
     return run, db.get(System, run.system_id), merged_report
 
