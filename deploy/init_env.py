@@ -65,6 +65,7 @@ def render(database_url, address):
         "PUBLIC_ORIGIN": origin,
         "SETTINGS_ENCRYPTION_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii"),
         "DOCUMENT_SERVICE_DEFAULT_TOKEN": secrets.token_hex(32),
+        "GOC_AUTH_CLIENT_KEY": secrets.token_hex(32),
     }
     lines = TEMPLATE.read_text(encoding="utf-8").splitlines()
     for i, line in enumerate(lines):
@@ -116,7 +117,7 @@ def main():
     except OSError:
         print("无法创建私有配置。请检查目录、文件权限及文件系统的硬链接支持。", file=sys.stderr)
         return 1
-    print(f"已创建 {path}。启动后访问 {origin}。请妥善备份配置，不要分享文件内容。")
+    print(f"已创建 {path}。启动前请填写 GOC_VERIFY_URL，菜单地址为 {origin}/smc/?isAddShsncToken=true。请妥善备份配置，不要分享文件内容。")
     return 0
 
 

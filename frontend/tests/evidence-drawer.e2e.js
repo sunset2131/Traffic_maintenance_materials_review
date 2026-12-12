@@ -2,10 +2,10 @@
 //
 // Run with a Playwright page (for example the Playwright MCP
 // browser_run_code_unsafe tool, passing this file as `filename`) against
-// http://127.0.0.1:4173/ (build with `npm --prefix frontend run build`, then
+// http://127.0.0.1:4173/smc/ (build with `npm --prefix frontend run build`, then
 // `npm --prefix frontend run preview -- --port 4173`).
 //
-// The script stubs /api itself: no backend, database or document service is needed.
+// The script stubs /smc_api itself: no backend, database or document service is needed.
 // It covers: 审核证据 / 全部材料 tabs, automatic first-native preview, material IDs routed to
 // /materials/..., full relative paths, unreferenced / inherited / restricted labels, list 409s,
 // historical evidence run labels, fast row switching with a slow success and slow failure,
@@ -450,15 +450,15 @@ async (page) => {
   })
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-  await page.route(`${BASE}/api/**`, async (route) => {
+  await page.route(`${BASE}/smc_api/**`, async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     const path = url.pathname
 
-    if (path === '/api/auth/session') return json(route, { state: 'authenticated', username: 'admin' })
-    if (path === '/api/systems') return json(route, { items: [system] })
-    if (path === '/api/review-tasks') return json(route, { items: [] })
-    if (path === `/api/systems/${SYSTEM_ID}/review-summary`) {
+    if (path === '/smc_api/auth/session') return json(route, { state: 'authenticated', username: 'admin' })
+    if (path === '/smc_api/systems') return json(route, { items: [system] })
+    if (path === '/smc_api/review-tasks') return json(route, { items: [] })
+    if (path === `/smc_api/systems/${SYSTEM_ID}/review-summary`) {
       return json(route, {
         average_score: 72.5,
         passed: 5,
@@ -475,17 +475,17 @@ async (page) => {
         }],
       })
     }
-    if (path === `/api/systems/${SYSTEM_ID}/review-items`) {
+    if (path === `/smc_api/systems/${SYSTEM_ID}/review-items`) {
       return json(route, { items: [itemOne, itemTwo, itemThree, itemFour], total: 4 })
     }
     const run = { id: RUN_ONE, run_no: ROUND_ONE, review_domain: 'B', status: 'failed' }
-    if (path === `/api/systems/${SYSTEM_ID}/runs`) return json(route, { runs: [run] })
-    if (path === `/api/review-runs/${RUN_ONE}`) {
+    if (path === `/smc_api/systems/${SYSTEM_ID}/runs`) return json(route, { runs: [run] })
+    if (path === `/smc_api/review-runs/${RUN_ONE}`) {
       const legacy = { item_name: '无来源记录', reason: '仅供查看' }
       return json(route, { run, report: { check_results: [itemOne, legacy] } })
     }
 
-    const evidenceMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/evidence$`))
+    const evidenceMatch = path.match(new RegExp(`^/smc_api/review-runs/(\\d+)/items/(\\d+)/evidence$`))
     if (evidenceMatch) {
       evidencePaths.push(path)
       const runId = Number(evidenceMatch[1])
@@ -506,7 +506,7 @@ async (page) => {
       }
     }
 
-    const materialsMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/materials$`))
+    const materialsMatch = path.match(new RegExp(`^/smc_api/review-runs/(\\d+)/items/(\\d+)/materials$`))
     if (materialsMatch) {
       materialsPaths.push(path)
       const runId = Number(materialsMatch[1])
@@ -543,7 +543,7 @@ async (page) => {
       })
     }
 
-    const materialMarkdownMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/materials/([^/]+)/markdown$`))
+    const materialMarkdownMatch = path.match(new RegExp(`^/smc_api/review-runs/(\\d+)/items/(\\d+)/materials/([^/]+)/markdown$`))
     if (materialMarkdownMatch) {
       materialMarkdownReads++
       const runId = Number(materialMarkdownMatch[1])
@@ -607,7 +607,7 @@ async (page) => {
       }
     }
 
-    const previewMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/(evidence|materials)/([^/]+)/preview\\.pdf$`))
+    const previewMatch = path.match(new RegExp(`^/smc_api/review-runs/(\\d+)/items/(\\d+)/(evidence|materials)/([^/]+)/preview\\.pdf$`))
     if (previewMatch) {
       const kind = previewMatch[3]
       const evidenceId = decodeURIComponent(previewMatch[4])
@@ -697,7 +697,7 @@ async (page) => {
   const drawerText = async () => text(drawer())
 
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${BASE}/?e2e=${Date.now()}`, { waitUntil: 'domcontentloaded' })
+  await page.goto(`${BASE}/smc/?e2e=${Date.now()}`, { waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: '快览' }).first().waitFor()
   await page.getByRole('button', { name: '快览' }).first().click()
   const quickDrawer = page.locator('div[role="dialog"][aria-label$="快速预览"]')
@@ -710,7 +710,7 @@ async (page) => {
   //    uses the item's own run id, and the excerpt/report context stays visible. Displayed rounds
   //    are the system-global run_no values, which differ from both primary keys and domain rounds.
   await locate('源 IP 地址').waitFor()
-  assert(evidencePaths.includes(`/api/review-runs/${RUN_ONE}/items/${ITEM_ONE}/evidence`), 'evidence list must use the item run id')
+  assert(evidencePaths.includes(`/smc_api/review-runs/${RUN_ONE}/items/${ITEM_ONE}/evidence`), 'evidence list must use the item run id')
   const firstText = await drawerText()
   assert(firstText.includes('检查项所属轮次 第 3 轮'), `item round must use the global run_no, got "${firstText}"`)
   assert(!firstText.includes('检查项所属轮次 #101'), 'item round must not fall back to the primary key')
@@ -988,7 +988,7 @@ async (page) => {
   await drawer().waitFor()
   await locate('默认策略').waitFor()
   await page.waitForTimeout(100)
-  assert(evidencePaths.includes(`/api/review-runs/${RUN_TWO}/items/${ITEM_TWO}/evidence`), 'switching items must query the new item run')
+  assert(evidencePaths.includes(`/smc_api/review-runs/${RUN_TWO}/items/${ITEM_TWO}/evidence`), 'switching items must query the new item run')
   assert((await drawerText()).includes('检查项所属轮次 第 4 轮'), 'the drawer must show the current item global run_no')
   assert(!(await drawerText()).includes('第 8 轮'), 'domain_run_no must not replace the global run_no')
   assert(!(await drawerText()).includes('第 3 轮'), 'the previous item round must not survive the switch')
@@ -1062,7 +1062,7 @@ async (page) => {
   await quickDrawer.getByRole('button', { name: '源文件', exact: true }).nth(2).click()
   await drawer().waitFor()
   await locate('确认结论').waitFor()
-  assert(evidencePaths.includes(`/api/review-runs/${RUN_THREE}/items/${ITEM_THREE}/evidence`), 'recheck evidence list must use the recheck run id')
+  assert(evidencePaths.includes(`/smc_api/review-runs/${RUN_THREE}/items/${ITEM_THREE}/evidence`), 'recheck evidence list must use the recheck run id')
   const recheckText = await drawerText()
   assert(recheckText.includes('检查项所属轮次 第 5 轮'), 'recheck item global run_no must be displayed')
   assert(recheckText.includes('证据来源轮次 第 3 轮'), 'recheck evidence must point at its base run global run_no')
@@ -1154,7 +1154,7 @@ async (page) => {
   assert(materialsPaths.length === 0, 'native evidence must not trigger a materials request')
   await drawerTab('全部材料').click()
   await drawer().getByText(materialsOne.materials[0].path, { exact: true }).waitFor()
-  assert(materialsPaths.includes(`/api/review-runs/${RUN_ONE}/items/${ITEM_ONE}/materials`), 'materials tab must request the item materials list')
+  assert(materialsPaths.includes(`/smc_api/review-runs/${RUN_ONE}/items/${ITEM_ONE}/materials`), 'materials tab must request the item materials list')
   assert(await drawerTab('全部材料').getAttribute('aria-selected') === 'true', 'materials tab must be selected')
   const listText = await text(drawer().locator('#source-panel-materials'))
   assert(listText.includes('未引用'), 'unreferenced material must be labelled')
@@ -1244,7 +1244,7 @@ async (page) => {
   await page.getByText('检查项所属轮次 第 6 轮').waitFor()
   await drawer().locator('#source-panel-materials').waitFor({ state: 'visible' })
   await previewFrame().waitFor()
-  assert(materialsPaths.includes(`/api/review-runs/${RUN_FOUR}/items/${ITEM_FOUR}/materials`), 'no native evidence must trigger the materials list')
+  assert(materialsPaths.includes(`/smc_api/review-runs/${RUN_FOUR}/items/${ITEM_FOUR}/materials`), 'no native evidence must trigger the materials list')
   assert(previewPaths.some((entry) => entry.kind === 'materials' && entry.evidenceId === 'mat_four_docx' && entry.itemId === ITEM_FOUR), 'first native material must be auto-previewed')
   assert(await drawerTab('全部材料').getAttribute('aria-selected') === 'true', 'auto material preview must reveal its list tab')
   assert(markdownReads === readsBeforeAutoMaterials, 'no native candidate must not auto-export markdown')
@@ -1364,7 +1364,7 @@ async (page) => {
     const before = evidencePaths.length
     await target.click()
     await locate('源 IP 地址').waitFor()
-    assert(evidencePaths.length === before + 1 && evidencePaths.at(-1) === `/api/review-runs/${RUN_ONE}/items/${ITEM_ONE}/evidence`, 'body must open this item exactly once')
+    assert(evidencePaths.length === before + 1 && evidencePaths.at(-1) === `/smc_api/review-runs/${RUN_ONE}/items/${ITEM_ONE}/evidence`, 'body must open this item exactly once')
     await drawer().getByRole('button', { name: '关闭' }).click()
     await drawer().waitFor({ state: 'detached' })
     assert(await source.evaluate((el) => el === document.activeElement), 'close should restore focus to source button')

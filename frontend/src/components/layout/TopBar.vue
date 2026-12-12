@@ -126,14 +126,14 @@
             type="button"
             class="btn btn-soft h-9 gap-1.5 px-2 text-xs font-medium text-slate-700 xl:px-2.5"
             :class="accountOpen && '!bg-blue-50/90 !text-blue-700'"
-            :aria-label="`${username} 账号操作`"
+            :aria-label="`${username || account || 'GOC 用户'} 账号操作`"
             aria-haspopup="menu"
             :aria-expanded="accountOpen"
             aria-controls="account-actions"
             @click="templatesOpen = false; accountOpen = !accountOpen"
           >
             <UserRound :size="15" aria-hidden="true" />
-            <span class="hidden max-w-20 truncate sm:inline">{{ username }}</span>
+            <span class="hidden max-w-20 truncate sm:inline">{{ username || account || 'GOC 用户' }}</span>
             <ChevronDown
               :size="13"
               class="hidden transition-transform duration-150 sm:block"
@@ -150,19 +150,10 @@
             <div class="mb-1 flex items-center gap-2 border-b border-slate-100 px-2.5 pt-1 pb-2">
               <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
               <div class="min-w-0 flex-1">
-                <p class="truncate text-xs font-semibold text-slate-800">{{ username }}</p>
-                <p class="text-[11px] text-slate-400">管理员已登录</p>
+                <p class="truncate text-xs font-semibold text-slate-800">{{ username || account || 'GOC 用户' }}</p>
+                <p class="truncate text-[11px] text-slate-400">{{ account ? `@${account}` : 'GOC 用户已登录' }}</p>
               </div>
             </div>
-            <button
-              type="button"
-              role="menuitem"
-              class="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] font-medium text-slate-700 transition-colors hover:bg-blue-50/75 hover:text-blue-700"
-              @click="accountAction('change-password')"
-            >
-              <KeyRound :size="14" class="shrink-0" aria-hidden="true" />
-              <span>修改密码</span>
-            </button>
             <button
               type="button"
               role="menuitem"
@@ -170,7 +161,7 @@
               @click="accountAction('logout')"
             >
               <LogOut :size="14" class="shrink-0" aria-hidden="true" />
-              <span>退出登录</span>
+              <span>退出本平台</span>
             </button>
           </div>
         </div>
@@ -183,21 +174,22 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   ArrowLeft, ChevronDown, ChevronRight, Download, FileArchive, LoaderCircle,
-  KeyRound, LogOut, Menu, Plus, RefreshCw, Search, UserRound,
+  LogOut, Menu, Plus, RefreshCw, Search, UserRound,
 } from 'lucide-vue-next'
 import IconChip from '../ui/IconChip.vue'
 import { useMaterialTemplates } from '../../composables/useMaterialTemplates'
 
 defineProps({
   loading: { type: Boolean, default: false },
-  username: { type: String, default: 'admin' },
+  username: { type: String, default: '' },
+  account: { type: String, default: '' },
   breadcrumbs: { type: Array, default: () => [{ label: '工作台' }] },
   canGoBack: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
   'upload', 'refresh', 'toggle-nav', 'go-back', 'crumb-click',
-  'open-palette', 'notify', 'change-password', 'logout',
+  'open-palette', 'notify', 'logout',
 ])
 
 const accountWrap = ref(null)

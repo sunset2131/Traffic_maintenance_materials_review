@@ -310,8 +310,8 @@ class MilestoneSummaryTest(unittest.TestCase):
         with self.Session.begin() as db:
             for run_id in (first, second):
                 db.get(ReviewRun, run_id).created_at = datetime(2026, 1, 1)
-        client = TestClient(main_module.app, base_url="https://test", cookies={"review_session": "fixture"})
-        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", False)):
+        client = TestClient(main_module.app, base_url="https://test", cookies={"goc_review_session": "fixture"})
+        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", "101", "alice", "Alice")):
             params = {"view": "feed", "limit": 1, "q": "接口清单"}
             initial = client.get("/api/milestones", params=params).json()
             self.assertEqual(initial["total"], 2)
@@ -351,8 +351,8 @@ class MilestoneSummaryTest(unittest.TestCase):
             task.review_run_id = run_id
             task.system_id = self.system_id
             task.status = "succeeded"
-        client = TestClient(main_module.app, base_url="https://test", cookies={"review_session": "fixture"})
-        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", False)):
+        client = TestClient(main_module.app, base_url="https://test", cookies={"goc_review_session": "fixture"})
+        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", "101", "alice", "Alice")):
             response = client.get("/api/milestones", params=[("view", "feed"), ("event_id", f"task:{task_id}"), ("event_id", "run:99999")])
             self.assertEqual(response.status_code, 200, response.text)
             body = response.json()

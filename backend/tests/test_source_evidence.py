@@ -284,11 +284,11 @@ class SourceEvidenceTest(unittest.TestCase):
         with (
             patch.object(main, "SessionLocal", self.Session),
             patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
-            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", "101", "alice", "Alice")),
             settings_scope({**REMOTE_SETTINGS, "_DOCUMENT_SERVICE_CONFIG_INVALID": True}),
         ):
             self.assertEqual(client.get(url + "/invalid/preview.pdf").status_code, 401)
-            client.cookies.set("review_session", "fixture-session")
+            client.cookies.set("goc_review_session", "fixture-session")
             listing = client.get(url).json()
             row = listing["evidences"][0]
             self.assertEqual((listing["run_no"], row["evidence_run_no"]), (1, 1))
@@ -699,7 +699,7 @@ class SourceEvidenceTest(unittest.TestCase):
             "origin": "original", "line_number": 1,
         }}], markdown=text)
         path = f"/api/review-runs/{run_id}/items/{item_id}/evidence"
-        auth = Session("fixture", False)
+        auth = Session("fixture", "101", "alice", "Alice")
         with (
             service(response(payload), response(payload)) as (endpoint, requests),
             contextlib.closing(TestClient(main.app)) as client,
@@ -709,7 +709,7 @@ class SourceEvidenceTest(unittest.TestCase):
             patch("auth_router.auth.read_session", return_value=auth) as read_session,
         ):
             self.assertEqual(client.get(path + "/test/markdown").status_code, 401)
-            client.cookies.set("review_session", "fixture")
+            client.cookies.set("goc_review_session", "fixture")
             row = client.get(path).json()["evidences"][0]
             self.assertEqual(row["status"], "unsupported_format")
             self.assertEqual(row["markdown_status"], "available")
@@ -833,7 +833,7 @@ class SourceEvidenceTest(unittest.TestCase):
             db.add(item)
             db.commit()
         path = f"/api/review-runs/104/items/{item.id}/evidence"
-        auth = Session("fixture", False)
+        auth = Session("fixture", "101", "alice", "Alice")
         with (
             service(reply("old"), reply("new"), reply("old")) as (endpoint, requests),
             contextlib.closing(TestClient(main.app)) as client,
@@ -842,7 +842,7 @@ class SourceEvidenceTest(unittest.TestCase):
             patch.object(main, "SessionLocal", self.Session),
             patch("auth_router.auth.read_session", return_value=auth) as read_session,
         ):
-            client.cookies.set("review_session", "fixture")
+            client.cookies.set("goc_review_session", "fixture")
             listing = client.get(path).json()
             self.assertTrue(listing["can_compare"])
             url = path + "/" + listing["evidences"][0]["id"] + "/comparison"
@@ -940,10 +940,10 @@ class SourceEvidenceTest(unittest.TestCase):
             contextlib.closing(TestClient(main.app)) as client,
             patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
             patch.object(main, "SessionLocal", self.Session),
-            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", "101", "alice", "Alice")),
         ):
             self.assertEqual(client.get(url).status_code, 401)
-            client.cookies.set("review_session", "fixture")
+            client.cookies.set("goc_review_session", "fixture")
             with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("unexpected body read")):
                 listing = client.get(url)
             self.assertEqual(listing.status_code, 200, listing.text)
@@ -1017,9 +1017,9 @@ class SourceEvidenceTest(unittest.TestCase):
             contextlib.closing(TestClient(main.app)) as client, settings_scope(values(endpoint)),
             patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
             patch.object(main, "SessionLocal", self.Session),
-            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", "101", "alice", "Alice")),
         ):
-            client.cookies.set("review_session", "fixture")
+            client.cookies.set("goc_review_session", "fixture")
             rows = {r["path"].split("/", 2)[2]: r for r in client.get(url).json()["materials"]}
             self.assertEqual(set(rows), {"a/read.txt", "b/read.txt", "only2.txt", "scan.pdf"})
             self.assertTrue(rows["b/read.txt"]["inherited"])
@@ -1085,9 +1085,9 @@ class SourceEvidenceTest(unittest.TestCase):
             contextlib.closing(TestClient(main.app)) as client, settings_scope(values(endpoint, token)),
             patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
             patch.object(main, "SessionLocal", self.Session),
-            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", "101", "alice", "Alice")),
         ):
-            client.cookies.set("review_session", "fixture")
+            client.cookies.set("goc_review_session", "fixture")
             rows = client.get(url).json()["materials"]
             self.assertEqual(len(rows), 2)
             for row in rows:

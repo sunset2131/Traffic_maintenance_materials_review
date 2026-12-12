@@ -1,7 +1,8 @@
 import axios from 'axios'
+import { API_BASE } from '../lib/basePath.js'
 
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE,
   timeout: 30000,
 })
 
@@ -37,35 +38,35 @@ api.interceptors.response.use(response => response, async (error) => {
   return api.request(config)
 })
 
+// 只有业务接口返回 401 才说明平台会话失效；403 可能是同源/权限校验，不能据此反复恢复会话。
+// /auth/* 自身的失败由登录门禁处理，避免互相触发刷新。
 export function observeBusinessAuthFailure(onFailure) {
-  const interceptor = api.interceptors.response.use(undefined, async (error) => {
+  const interceptor = api.interceptors.response.use(undefined, (error) => {
     const path = error.config?.url || ''
-    const status = error.response?.status
-    if (path.startsWith('/auth/') || (status !== 401 && status !== 403)) throw error
-    let data = error.response.data
-    if (status === 403 && typeof Blob !== 'undefined' && data instanceof Blob && data.size <= 16384) {
-      try { data = JSON.parse(await data.text()) } catch { throw error }
-    }
-    if (status === 401 || data?.detail?.code === 'AUTH_PASSWORD_CHANGE_REQUIRED') onFailure()
+    if (!path.startsWith('/auth/') && error.response?.status === 401) onFailure()
     throw error
   })
   return () => api.interceptors.response.eject(interceptor)
 }
 
 export function fetchAuthSession(signal) {
-  return api.get('/auth/session', { signal }).then((response) => response.data)
+  return api.get('/auth/session', {
+    signal,
+    timeout: 15000,
+    headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+  }).then((response) => response.data)
 }
 
-export function loginAdmin(payload) {
-  return api.post('/auth/login', payload).then((response) => response.data)
+// 仅把 GOC 菜单带回来的 snc_token 交给后端换取平台会话。
+// token 只放在请求体里，不拼网址、不写本地存储、不打印。
+export function exchangeGocToken(sncToken, signal) {
+  return api.post('/auth/goc', { snc_token: sncToken }, { signal, timeout: 30000 }).then((response) => response.data)
 }
 
-export function changeAdminPassword(payload) {
-  return api.post('/auth/password', payload).then((response) => response.data)
-}
-
-export function logoutAdmin() {
-  return api.post('/auth/logout').then((response) => response.data)
+// 退出只请求 /auth/logout，不附带 token 或用户信息；调用方只有在拿到明确的
+// anonymous 会话（或 401）时才认为退出成功，403 等失败一律提示重试。
+export function logoutPlatformSession(signal) {
+  return api.post('/auth/logout', undefined, { signal, timeout: 15000 }).then((response) => response.data)
 }
 
 export function fetchSettings(signal) {

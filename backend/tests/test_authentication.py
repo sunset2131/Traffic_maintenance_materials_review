@@ -19,23 +19,43 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import auth_router
 from auth_router import AuthenticationMiddleware, COOKIE
-from db.auth_models import accounts, sessions
-from db.schema import require_current_schema, upgrade_schema
+from db.auth_models import goc_sessions as sessions
+from db.schema import migration_config, require_current_schema, upgrade_schema
 from frontend_server import create_frontend_app
 from services import authentication as auth
 from services.request_runtime import RequestRuntimeMiddleware
 
 
-class PasswordPolicyTests(unittest.TestCase):
-    def test_length_and_mixed_case_are_required(self):
-        for password in ("Aa任意附加字符", "Abcdefgh", "Aa" + "a" * 126):
-            with self.subTest(password=password):
-                auth.validate_new_password(password, password)
-        for password, code in (("Abcdefg", "AUTH_PASSWORD_LENGTH"), ("Aa" + "a" * 127, "AUTH_PASSWORD_LENGTH"),
-                               ("abcdefgh", "AUTH_PASSWORD_CASE"), ("ABCDEFGH", "AUTH_PASSWORD_CASE")):
-            with self.subTest(password=password), self.assertRaises(auth.AuthError) as raised:
-                auth.validate_new_password(password, password)
-            self.assertEqual(raised.exception.code, code)
+class VerificationClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_verifier_contract(self):
+        key = "k" * 64
+        identity = {"username": "alice", "display_name": "Alice", "user_id": "1"}
+        calls = []
+
+        def respond(request):
+            calls.append(request)
+            return response
+
+        with patch.dict(os.environ, {"GOC_AUTH_CLIENT_KEY": key, "GOC_AUTH_SERVICE_URL": "http://auth:8000"}):
+            transport = httpx.MockTransport(respond)
+            response = httpx.Response(200, json=identity)
+            self.assertEqual(await auth.verify_snc_token("fake", transport=transport), identity)
+            self.assertEqual(str(calls[0].url), "http://auth:8000/v1/auth/verify")
+            self.assertEqual(calls[0].headers["authorization"], "Bearer " + key)
+            for response, status in (
+                (httpx.Response(200, json={**identity, "username": " "}), 502),
+                (httpx.Response(200, json={**identity, "user_id": True}), 502),
+                (httpx.Response(200, json={**identity, "token": "fake"}), 502),
+                (httpx.Response(302, headers={"location": "http://invalid.test"}), 502),
+                (httpx.Response(401, json={"detail": {"code": "CLIENT_UNAUTHORIZED"}}), 503),
+                (httpx.Response(403, json={"detail": {"code": "GOC_TOKEN_INVALID"}}), 401),
+                (httpx.Response(504), 504),
+            ):
+                with self.assertRaises(auth.AuthError) as raised:
+                    await auth.verify_snc_token("fake", transport=transport)
+                self.assertEqual(raised.exception.status, status)
+                self.assertNotIn("fake", str(raised.exception))
+        self.assertEqual(len(calls), 8)
 
 
 @unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
@@ -50,6 +70,13 @@ class AuthenticationTests(unittest.TestCase):
         cls.addClassCleanup(cls.drop_database)
         cls.engine = create_engine(cls.admin.url.set(database=cls.database), hide_parameters=True)
         cls.addClassCleanup(cls.engine.dispose)
+        from alembic import command
+        with cls.engine.begin() as db:
+            config = migration_config()
+            config.attributes["connection"] = db
+            command.upgrade(config, "20261212_03")
+            db.exec_driver_sql("INSERT INTO platform_auth.accounts VALUES ('admin', 'unused', false)")
+            db.exec_driver_sql("INSERT INTO platform_auth.sessions VALUES (repeat('a', 64), 'admin', now() + interval '1 day')")
         upgrade_schema(cls.engine)
         require_current_schema(cls.engine)
 
@@ -61,7 +88,10 @@ class AuthenticationTests(unittest.TestCase):
     def setUp(self):
         self.factory = sessionmaker(self.engine)
         with self.engine.begin() as connection:
-            connection.execute(accounts.delete())
+            connection.execute(sessions.delete())
+        self.enterContext(patch.object(auth_router, "COOKIE_PATH", "/api"))
+        self.verifier = self.enterContext(patch.object(auth, "verify_snc_token"))
+        self.verifier.return_value = {"username": "alice", "display_name": "Alice", "user_id": "101"}
         limiter = patch.object(auth_router, "_attempts", {})
         limiter.start()
         self.addCleanup(limiter.stop)
@@ -86,69 +116,71 @@ class AuthenticationTests(unittest.TestCase):
     def post(self, client, path, data=None, **headers):
         return client.post("/api/auth/" + path, json=data, headers={"Origin": str(client.base_url).rstrip("/"), **headers})
 
-    def login(self, client, password):
-        return self.post(client, "login", {"username": "admin", "password": password})
+    def login(self, client, token="ticket"):
+        return self.post(client, "goc", {"snc_token": token})
 
-    def change(self, client, password, current=None):
-        data = {"new_password": password, "confirm_password": password}
-        if current is not None:
-            data["current_password"] = current
-        return self.post(client, "password", data)
-
-    def test_container_activation_only_changes_a_temporary_password(self):
-        from scripts.manage_admin import activate
-
-        auth.initialize_admin(self.factory)
-        for current, password in (("wrong", "ValidSecret"), ("admin", "bad")):
-            with self.assertRaises(auth.AuthError):
-                activate(self.factory, current, password, password)
-        activate(self.factory, "admin", "ValidSecret", "ValidSecret")
-        with self.assertRaises(auth.AuthError) as raised:
-            activate(self.factory, "ValidSecret", "Unexpected", "Unexpected")
-        self.assertEqual(raised.exception.code, "AUTH_ALREADY_ACTIVATED")
-        with self.factory() as db:
-            self.assertIsNone(db.execute(select(sessions)).first())
-        self.assertEqual(self.login(self.client, "ValidSecret").status_code, 200)
-
-    def test_login_change_expire_logout_and_reset(self):
-        self.assertEqual(self.client.get("/api/health").status_code, 200)
-        self.assertEqual(self.login(self.client, "admin").status_code, 401)
-        self.assertTrue(auth.initialize_admin(self.factory))
-        self.assertFalse(auth.initialize_admin(self.factory))
-        remote = TestClient(self.app, base_url="https://platform.example", client=("192.0.2.4", 8000))
-        self.addCleanup(remote.close)
-        self.assertEqual(self.login(remote, "admin").json()["detail"]["code"], "AUTH_BOOTSTRAP_LOCAL_ONLY")
+    def test_legacy_sessions_are_preserved_but_not_accepted(self):
+        with self.engine.connect() as db:
+            self.assertEqual(db.exec_driver_sql("SELECT username FROM platform_auth.sessions").scalar_one(), "admin")
+        self.client.cookies.set("review_session", "x" * 43)
         self.assertEqual(self.client.get("/api/systems").status_code, 401)
-        initial = self.login(self.client, "admin")
-        self.assertEqual(initial.json()["state"], "password_change_required")
-        self.assertIn("HttpOnly", initial.headers["set-cookie"])
-        for path in ("/api/systems", "/api/settings", "/api/material-templates/sample/download"):
-            self.assertEqual(self.client.get(path).json()["detail"]["code"], "AUTH_PASSWORD_CHANGE_REQUIRED")
-        self.assertEqual(self.client.post("/api/auth/password", json={}, headers={"Origin": "https://other.example"}).status_code, 403)
-        self.assertEqual(self.change(self.client, "admin").status_code, 422)
-        first_password = "Aa初次密码测试"
-        self.assertEqual(self.change(self.client, first_password).json()["state"], "authenticated")
+        self.assertEqual(self.client.get("/api/auth/session").json(), {"state": "anonymous"})
+
+    def test_entry_rejects_ambiguous_json_and_cross_origin(self):
+        self.login(self.client)
+        self.verifier.reset_mock()
+        response = self.post(self.client, "goc", {"snc_token": "test"}, Origin="https://other.test")
+        self.assertEqual(response.status_code, 403)
         self.assertEqual(self.client.get("/api/systems").status_code, 200)
-        self.assertFalse(auth.initialize_admin(self.factory))
-        logged_in = self.login(remote, first_password)
-        self.assertIn("Secure", logged_in.headers["set-cookie"])
-        self.assertEqual(self.post(remote, "logout").json()["state"], "anonymous")
+        headers = {"Content-Type": "application/json", "Origin": self.origin}
+        for data, expected in ((b'{"snc_token":"a","snc_token":"b"}', 400),
+                               (b'{"snc_token":"a","username":"fake"}', 400),
+                               (b"X" * 16385, 413), (b'{"snc_token":true}', 400)):
+            response = self.client.post("/api/auth/goc", headers=headers, content=data)
+            self.assertEqual(response.status_code, expected)
+            self.assertEqual(self.client.get("/api/systems").status_code, 401)
+        self.verifier.assert_not_called()
+
+    def test_goc_only_login_replace_expire_logout(self):
+        self.assertEqual(self.client.get("/api/health").status_code, 200)
+        self.assertEqual(self.client.get("/api/systems").status_code, 401)
+        self.assertEqual(self.post(self.client, "login", {"username": "admin", "password": "admin"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/auth/goc", json={"snc_token": "fake"}).status_code, 403)
+        self.verifier.assert_not_called()
+        logged_in = self.login(self.client)
+        self.assertEqual(logged_in.json(), {"state": "authenticated", **self.verifier.return_value})
+        self.assertIn("HttpOnly", logged_in.headers["set-cookie"])
+        self.assertNotIn("Secure", logged_in.headers["set-cookie"])
+        first = self.client.cookies.get(COOKIE)
+        self.assertEqual(self.post(self.client, "password").status_code, 404)
+        self.assertEqual(self.post(self.client, "login").status_code, 404)
+        self.verifier.return_value = {"username": "bob", "display_name": "Bob", "user_id": None}
+        self.assertEqual(self.login(self.client).json()["username"], "bob")
+        self.assertIsNone(auth.read_session(self.factory, first))
         self.assertEqual(self.client.get("/api/systems").status_code, 200)
-        self.assertEqual(self.login(remote, first_password).status_code, 200)
-        new_password = "Second testing password"
-        self.assertEqual(self.change(self.client, new_password, "wrong").status_code, 422)
-        self.assertEqual(self.change(self.client, new_password, first_password).json()["state"], "anonymous")
-        self.assertEqual(remote.get("/api/systems").status_code, 401)
-        self.assertEqual(self.login(remote, new_password).status_code, 200)
-        token = remote.cookies.get(COOKIE)
-        with self.engine.begin() as connection:
-            self.assertNotEqual(connection.scalar(select(accounts.c.password_hash)), new_password)
-            self.assertNotEqual(connection.scalar(select(sessions.c.digest)), token)
-            connection.execute(update(sessions).values(expires_at=datetime(2000, 1, 1, tzinfo=UTC)))
-        self.assertEqual(remote.get("/api/auth/session").json()["state"], "anonymous")
-        temporary = "Temporary recovery password"
-        auth.reset_admin(self.factory, temporary, temporary)
-        self.assertEqual(self.login(remote, temporary).status_code, 403)
+        second = self.client.cookies.get(COOKIE)
+        self.assertEqual(self.post(self.client, "logout").json()["state"], "anonymous")
+        self.assertIsNone(auth.read_session(self.factory, second))
+        with TestClient(self.app, base_url="https://review.example") as client:
+            self.assertIn("Secure", self.login(client).headers["set-cookie"])
+            with self.engine.begin() as db:
+                row = db.execute(select(sessions)).mappings().one()
+                self.assertNotIn(client.cookies.get(COOKIE), str(row))
+                self.assertNotIn("ticket", str(row))
+                db.execute(update(sessions).values(expires_at=datetime(2000, 1, 1, tzinfo=UTC)))
+            self.assertEqual(client.get("/api/auth/session").json()["state"], "anonymous")
+
+    def test_failed_switch_revokes_previous_even_for_malformed_input(self):
+        for token, expected in (("", 400), ("bad", 401), ("unavailable", 503)):
+            self.verifier.side_effect = None
+            self.assertEqual(self.login(self.client).status_code, 200)
+            previous = self.client.cookies.get(COOKIE)
+            self.verifier.side_effect = auth.AuthError(expected, "GOC_ERROR", "Rejected")
+            response = self.login(self.client, token)
+            self.assertEqual(response.status_code, expected)
+            self.assertNotIn(COOKIE, self.client.cookies)
+            self.assertIsNone(auth.read_session(self.factory, previous))
+            self.assertEqual(self.client.get("/api/systems").status_code, 401)
 
     def test_service_scope_is_opt_in_and_https_only(self):
         client = TestClient(self.app, base_url="https://platform.example", client=("192.0.2.4", 8000))
@@ -164,51 +196,11 @@ class AuthenticationTests(unittest.TestCase):
                 self.assertEqual(client.request(method, path, headers=headers).status_code, 403)
             self.assertEqual(self.client.get("/api/asset-ledger/table-catalog", headers=headers).status_code, 403)
 
-    def test_lan_http_session_uses_same_origin(self):
-        self.assertTrue(auth.initialize_admin(self.factory))
-        address = "http://192.0.2.86:8000"
-        with TestClient(self.app, base_url=address, client=("192.0.2.21", 50123)) as lan:
-            self.assertEqual(lan.get("/api/auth/session").json()["state"], "anonymous")
-            self.assertEqual(self.login(lan, "admin").json()["detail"]["code"], "AUTH_BOOTSTRAP_LOCAL_ONLY")
-            self.login(self.client, "admin")
-            password = "FirstPassword"
-            self.assertEqual(self.change(self.client, password).status_code, 200)
-
-            denied = self.post(lan, "login", {"username": "admin", "password": password}, Origin="http://other.example")
-            self.assertEqual(denied.json()["detail"]["code"], "AUTH_ORIGIN_FORBIDDEN")
-            login = self.login(lan, password)
-            self.assertEqual(login.json()["state"], "authenticated")
-            self.assertIn("HttpOnly", login.headers["set-cookie"])
-            self.assertNotIn("; Secure", login.headers["set-cookie"])
-            self.assertEqual(lan.get("/api/systems").status_code, 200)
-            bearer = lan.get("/api/asset-ledger/table-catalog", headers={"Authorization": "Bearer sample"})
-            self.assertEqual(bearer.json()["detail"]["code"], "AUTH_HTTPS_REQUIRED")
-            self.assertEqual(self.post(lan, "logout").status_code, 200)
-            self.assertEqual(lan.get("/api/systems").status_code, 401)
-
-    def test_password_change_revokes_every_session(self):
-        self.assertTrue(auth.initialize_admin(self.factory))
-        self.login(self.client, "admin")
-        limited = self.client.cookies.get(COOKIE)
-        password = "Initial lengthy passphrase"
-        first = self.change(self.client, password)
-        self.assertEqual(first.json()["state"], "authenticated")
-        self.assertIsNone(auth.read_session(self.factory, limited))
-        second = TestClient(self.app, base_url="https://platform.example", client=("192.0.2.4", 8000))
-        self.addCleanup(second.close)
-        self.assertEqual(self.login(second, password).status_code, 200)
-        self.assertEqual(self.change(self.client, "Replacement passphrase", "incorrect").status_code, 422)
-        replacement = "AaBcDefg"
-        self.assertEqual(self.change(self.client, replacement, password).json()["state"], "anonymous")
-        self.assertEqual(second.get("/api/systems").status_code, 401)
-        self.assertEqual(self.login(second, password).status_code, 401)
-        self.assertEqual(self.login(second, replacement).status_code, 200)
-
     def test_proxied_sessions_and_streamed_upload(self):
         import review_task_router
         from services import review_upload_service
 
-        self.assertTrue(auth.initialize_admin(self.factory))
+        self.enterContext(patch.object(auth_router, "COOKIE_PATH", "/smc_api"))
         self.app.include_router(review_task_router.router, prefix="/api")
 
         class Queue:
@@ -225,39 +217,32 @@ class AuthenticationTests(unittest.TestCase):
             uploads = root / "uploads"
             uploads.mkdir()
             proxy = create_frontend_app(root, "http://127.0.0.1:8005", httpx.ASGITransport(app=self.app, client=("127.0.0.1", 52000)))
-            remote = TestClient(proxy, base_url="https://platform.example", client=("192.0.2.4", 8000))
-            self.addCleanup(remote.close)
             with (
                 patch.object(review_task_router, "SessionLocal", self.factory),
                 patch.object(review_task_router, "UPLOAD_DIR", uploads),
                 patch.object(review_upload_service, "UPLOAD_DIR", uploads),
                 TestClient(proxy, base_url=self.origin, client=("127.0.0.1", 8001)) as client,
-                TestClient(proxy, base_url="http://192.0.2.86:8000", client=("192.0.2.21", 8002)) as lan,
             ):
-                denied = self.post(remote, "login", {"username": "admin", "password": "admin"}, **{
-                    "X-Settings-Client": "127.0.0.1", "X-Forwarded-For": "127.0.0.1", "X-Forwarded-Proto": "https",
-                })
-                self.assertEqual(denied.status_code, 403)
                 origin = {"Origin": self.origin}
-                path = "/api/review-uploads"
+                path = "/smc_api/review-uploads"
                 content = io.BytesIO()
                 with zipfile.ZipFile(content, "w") as archive:
                     archive.writestr("1.统一服务台/material.txt", "联系人：测试")
                 payload = {"task_type": "new_full", "file_name": "materials.zip", "file_size": len(content.getvalue()),
                            "contacts": [{"name": "负责人", "email": "owner@example.com"}]}
                 self.assertEqual(client.post(path, json=payload, headers=origin).status_code, 401)
-                self.assertEqual(self.login(client, "admin").status_code, 200)
-                self.assertEqual(client.post(path, json=payload, headers=origin).status_code, 403)
-                self.assertEqual(self.change(client, "Some strong passphrase").status_code, 200)
-                self.assertEqual(self.login(lan, "Some strong passphrase").status_code, 200)
-                self.assertEqual(lan.get("/api/systems").status_code, 200)
+                login = client.post("/smc_api/auth/goc", json={"snc_token": "alice"}, headers=origin)
+                self.assertEqual(login.status_code, 200, login.text)
+                self.assertIn("Path=/smc_api", login.headers["set-cookie"])
+                self.assertEqual(client.get("/smc_api/systems").status_code, 200)
                 anonymous = TestClient(proxy, base_url=self.origin, client=("127.0.0.1", 8002))
                 try:
-                    self.assertEqual(anonymous.get("/api/systems").status_code, 401)
+                    self.assertEqual(anonymous.get("/smc_api/systems").status_code, 401)
                 finally:
                     anonymous.close()
                 created = client.post(path, json=payload, headers=origin)
                 self.assertEqual(created.status_code, 201, created.text)
+                self.assertTrue(created.headers["location"].startswith("/smc_api/"))
                 completed = client.put(
                     f"{path}/{created.json()['upload']['id']}/content", content=content.getvalue(),
                     headers={**origin, "Content-Type": "application/zip"},

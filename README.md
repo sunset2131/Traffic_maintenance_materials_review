@@ -58,21 +58,24 @@ B 与 M 共用模板，分别保存审核历史。S-OS 对应 S 业务域的 OS 
 
 正式审核仍使用带原始坐标的结构块。Markdown 仅用于阅读、下载和人工核对，详见[离线对照结果](docs/superpowers/plans/2026-12-12-markdown-offline-evaluation.md)。
 
-登录并完成首次改密后，默认可以阅读和保存普通材料。**新审核报告与证据按原值展示**，包括姓名、联系方式和 IP。升级不会恢复历史报告中已被替换的值。账号、口令清单不提供 Markdown，档案缺失或来源无法唯一核实时也无法生成正文。详见[运行设置](docs/runtime-settings.md#材料阅读与下载)。
+登录后，默认可以阅读和保存普通材料。**新审核报告与证据按原值展示**，包括姓名、联系方式和 IP。升级不会恢复历史报告中已被替换的值。账号、口令清单不提供 Markdown，档案缺失或来源无法唯一核实时也无法生成正文。详见[运行设置](docs/runtime-settings.md#材料阅读与下载)。
 
 ## 系统组成
 
 ```mermaid
 flowchart LR
-    UI["浏览器"] --> Web["Vue 3 工作台与同源代理"]
-    Web -->|/api| API["FastAPI 与任务协调器"]
+    Portal["GOC 门户菜单"] --> UI["浏览器 /smc/"]
+    UI --> Web["Vue 3 工作台与同源代理"]
+    Web -->|/smc_api| API["FastAPI 与任务协调器"]
+    API -->|snc-token 校验| Auth["goc-auth-service"]
+    Auth --> GOC["GOC findUserByToken"]
     API --> DB[("PostgreSQL")]
     API --> Files["原始 ZIP、报告与日志"]
     API -->|单文件| Docs["通用文档解析服务"]
     API -->|证据片段| AI["OpenAI 兼容模型"]
 ```
 
-- **平台**负责 ZIP 校验、审核规则、评分、原件存档、下载和证据高亮。账号清单用脱敏副本解析和预览，原始 ZIP 留存时须按敏感档案限制访问。
+- **平台**负责 ZIP 校验、审核规则、评分、原件存档、下载和证据高亮。账号清单用脱敏副本解析和预览，原始 ZIP 留存时须按敏感档案限制访问。登录由 GOC 门户单点完成：从菜单进入 `/smc/`，平台用专用密钥经 `goc-auth-service` 校验 snc-token，会话保存在 PostgreSQL，8 小时有效；所有 GOC 用户同权，退出只退出本平台。
 - **[通用文档解析服务](https://github.com/sunset2131/document-processing-service)** 负责四种格式的通用解析和 Office 转 PDF。审核、复审和材料阅读共用这条链路。平台无需安装 LibreOffice 或 Antiword，服务异常时不会回退到本机解析。
 - **标准清单**由平台直接读取原 ZIP 中的 XLSX，提取结构化字段和拓扑图。轮次快照和正式资产台账各自保存状态。审核完成后仍需核对台账同步。
 
@@ -86,52 +89,19 @@ flowchart LR
 
 ## Linux 容器部署
 
-从 [同机部署指南](deploy/README.md) 开始。新部署在 `deploy` 目录运行 `python3 init_env.py`，输入数据库连接串和服务器 IPv4 即可生成私有配置。IP 留空仅本机访问。脚本自动生成设置加密密钥和文档服务 Token，不覆盖已有文件。
+从 [同机部署指南](deploy/README.md) 开始。新部署在 `deploy` 目录运行 `python3 init_env.py`，输入数据库连接串和服务器 IPv4 即可生成私有配置。IP 留空仅本机访问。脚本自动生成设置加密密钥、文档服务 Token 和 GOC 调用密钥 `GOC_AUTH_CLIENT_KEY`，不覆盖已有文件；启动前请填写现场提供的 `GOC_VERIFY_URL`，并在 GOC 门户把应用地址登记为 `{PUBLIC_ORIGIN}/smc/?isAddShsncToken=true`（真实字段待现场联调）。登录统一从 GOC 菜单进入，平台不提供本地密码登录；详见[登录运维](docs/login-authentication.md)。
 
 | 使用场景 | 入口设置 |
 | --- | --- |
 | 本机使用或内网试用 | `TLS_ENABLED=false`，默认端口 8080。其他电脑访问时，按[局域网访问](deploy/README.md#局域网访问)修改监听地址和浏览器网址。 |
-| 正式使用或对接外部台账 API | `TLS_ENABLED=true`，默认端口 8443。按 [HTTPS 设置](deploy/README.md#启用-https)准备证书和私钥。 |
+| 经外部 Nginx 统一入口对接 GOC 门户 | 保持 `TLS_ENABLED=false`，另设 `FRONTEND_BEHIND_PROXY=true` 和精确的 `NGINX_TRUSTED_CIDRS`，按[外部 Nginx 统一入口](deploy/operations.md#外部-nginx-统一入口)转发 `/smc/` 与 `/smc_api/`。 |
+| 正式使用或对接外部台账 API（直连） | `TLS_ENABLED=true`，默认端口 8443。按 [HTTPS 设置](deploy/README.md#启用-https)准备证书和私钥。 |
 
 旧配置省略 `TLS_ENABLED` 时继续使用 HTTPS。网页入口的协议不影响容器内部的文档服务地址。升级、离线交付和回退见[容器运维手册](deploy/operations.md)。
 
 ## Windows 启动
 
-以下适合从源码首次安装。准备 Python 3.11 及以上版本（建议 3.12）、Node.js 20.19+（20.x）或 22.12+、npm 和 PostgreSQL。离线服务器请按 [Windows 便携包说明](localinstall/README.md) 安装，`project.bat` 会优先使用 `localinstall\runtime\python` 下的解释器。
-
-在仓库根目录打开 PowerShell，创建虚拟环境并保留已有配置。
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-npm.cmd --prefix frontend ci
-if (-not (Test-Path -LiteralPath .env)) {
-    Copy-Item -LiteralPath .env.example -Destination .env
-}
-```
-
-编辑项目根目录的 `.env`，可对照[配置模板](.env.example)。
-
-- `DATABASE_URL` 使用 `postgresql+psycopg://用户名:编码后的密码@主机:5432/库名`，密码中的特殊字符需要 URL 编码。
-- `SETTINGS_ENCRYPTION_KEY` 用于加密网页保存的 API Key、Token 和邮件密码。新部署可在私有终端运行以下命令生成密钥并填入该项。升级时必须沿用原值，否则无法解密已保存的凭证。
-
-```powershell
-.\.venv\Scripts\python.exe -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"
-```
-
-确认数据库地址正确后，初始化空库、构建页面并启动。
-
-```powershell
-.\.venv\Scripts\python.exe backend\scripts\manage_database.py upgrade
-.\.venv\Scripts\python.exe backend\scripts\manage_database.py check
-.\.venv\Scripts\python.exe backend\scripts\manage_admin.py init
-.\project.bat --build-frontend
-.\project.bat --check
-.\project.bat --start
-.\project.bat --status
-```
-
-按根目录模板启动后，在服务器本机打开 [工作台](http://127.0.0.1:8000/)，首次用 `admin` 登录并[修改初始密码](docs/login-authentication.md)。前端代理 `/api` 到 `http://127.0.0.1:8005`。可通过 [平台健康检查](http://127.0.0.1:8000/api/health) 确认 API 和数据库可用。
+本分支只维护 Linux 容器部署，登录已切换为 GOC 单点（含独立 `goc-auth` 容器），不再提供本地 `admin` 密码登录，也未随本分支验证 Windows 启动流程。需要 Windows 源码启动或离线便携包时，请改用 main 分支的「Windows 启动」与 [Windows 便携包说明](localinstall/README.md)。
 
 ## 连接文档服务
 
@@ -162,22 +132,22 @@ if (-not (Test-Path -LiteralPath .env)) {
 | Office 预览返回 503 | 恢复文档服务后重试当前证据。停服期间历史报告和原 PDF 仍可读。因服务故障失败的审核需重新提交，不会产生新的审核轮次。 |
 | 预览提示 `source_ambiguous` 或 `evidence_not_found` | 前者表示无法从同名文件中唯一确定来源，需核对路径和来源轮次。后者表示 PDF 可读但未精确匹配原句，可人工核对。 |
 
-Windows 默认日志目录为 `outputs/logs`。容器内文件日志位于 `/app/logs`。排查时先按 `task_id`、`run_id` 和时间定位，再用平台的 `x-request-id` 与文档服务的 `detail.request_id` 关联两端日志。请勿在工单中粘贴密钥或材料原文。
+容器内文件日志位于 `/app/logs`。排查时先按 `task_id`、`run_id` 和时间定位，再用平台的 `x-request-id` 与文档服务的 `detail.request_id` 关联两端日志；登录问题先用 `X-Request-ID` 关联平台与 goc-auth-service。请勿在工单中粘贴密钥或材料原文。
 
 ## 升级与备份
 
-1. **先停止写入。** 等待审核和台账同步结束，停止旧协调器。Windows 使用 `.\project.bat --stop`。同一数据库只允许一个 API 协调器，保持 `BACKEND_RELOAD=false`。运行期间数据库升级会被拒绝。
-2. **保留同一时点的恢复资料。** 备份 PostgreSQL、原始 ZIP、输出、日志、设置、原加密密钥和旧版程序或镜像。保留 `UPLOAD_DIR` 下的相对路径，历史证据依赖它定位原件。Compose 还需保留相同项目名和持久卷。
-3. **显式升级数据库。** 当前迁移版本为 `20261212_03`。该迁移移除检索缓存表、投影队列和台账触发器中的投影写入，保留正式台账与修改历史。Windows 部署新代码和依赖后运行 `.\project.bat --upgrade-db`，同步完整 `frontend/dist` 或执行 `--build-frontend`，再运行 `--check`、`--start`。Linux 按[部署手册](deploy/README.md)执行升级和检查。
-4. **核验后再开放入口。** 检查登录、历史报告、原件下载、文档服务探针和一轮受控审核。回退前先保护切换后新增的数据，再恢复匹配的数据库、文件、密钥和程序版本。
+1. **先停止写入。** 等待审核和台账同步结束，停止旧协调器。同一数据库只允许一个 API 协调器，保持 `BACKEND_RELOAD=false`。运行期间数据库升级会被拒绝。
+2. **保留同一时点的恢复资料。** 备份 PostgreSQL、原始 ZIP、输出、日志、私有配置与密钥（含 `GOC_AUTH_CLIENT_KEY`）、旧版程序或镜像。保留 `UPLOAD_DIR` 下的相对路径，历史证据依赖它定位原件。Compose 还需保留相同项目名和持久卷。
+3. **显式升级数据库。** 当前迁移版本为 `20261213_01`，仅在 `platform_auth` 模式新建 `goc_sessions` 会话表，旧账号数据不动。更新四个镜像与 `compose.yaml` 后，在 `deploy` 目录运行 `manage_database.py upgrade`、`check`，再 `up --wait`，详见[已有部署升级](deploy/operations.md#已有部署升级)。
+4. **核验后再开放入口。** 检查 GOC 登录（菜单进入、换登、退出）、历史报告、原件下载、文档服务探针和一轮受控审核。回退前先保护切换后新增的数据，再恢复匹配的数据库、文件、密钥和程序版本；本版升级的回滚需先备份数据库。
 
-本次迁移清除旧版 Office 工具配置，并把 ZIP 编码移入「审核与任务」。仅回退程序无法还原已清除的设置。旧 SQLite 数据导入请使用 [PostgreSQL 迁移指南](docs/postgresql-migration.md)。
+从 `20261212_02` 之前的版本升级时，该迁移清除旧版 Office 工具配置，并把 ZIP 编码移入「审核与任务」；仅回退程序无法还原已清除的设置。旧 SQLite 数据导入请使用 [PostgreSQL 迁移指南](docs/postgresql-migration.md)。
 
 ## 接口接入
 
 内置 AI 问答已移除。外部助手使用独立的[纳管数据只读集成接口](docs/review-data-integration.md)，可以按授权范围查询审核评分、历史轮次和正式资产台账。平台已移除内部资产检索及其后台索引，不影响外部助手的只读授权。
 
-浏览器通过同源 `/api` 使用管理员会话。上传接口以会话 ID 跟踪传输，以任务 ID 跟踪处理，以轮次 ID 读取已保存的结论。
+浏览器通过同源 `/smc_api` 使用平台会话（前端代理把 `/smc_api` 改写为内部 `/api`，下表为内部接口路径）。登录会话来自 GOC 单点，上传接口以会话 ID 跟踪传输，以任务 ID 跟踪处理，以轮次 ID 读取已保存的结论。
 
 | 步骤 | 请求 | 客户端处理 |
 | --- | --- | --- |
@@ -188,7 +158,7 @@ Windows 默认日志目录为 `outputs/logs`。容器内文件日志位于 `/app
 | 查询任务 | `GET /api/review-tasks/{task_id}` | 等待终态，成功后读取对应轮次。 |
 | 读取报告 | `GET /api/review-runs/{run_id}` | 可在路径后追加 `/raw`、`/report.pdf` 或 `/report.xlsx`。 |
 
-外部程序读取审核结果请使用[只读集成接口](docs/review-data-integration.md)。正式台账读写使用[资产台账接口](docs/asset-ledger-integration.md)及独立的 HTTPS 凭证。不要向调用方分发管理员密码或文档服务 Token。
+外部程序读取审核结果请使用[只读集成接口](docs/review-data-integration.md)。正式台账读写使用[资产台账接口](docs/asset-ledger-integration.md)及独立的 HTTPS 凭证。不要向调用方分发 GOC 账号、平台会话或文档服务 Token。
 
 ## 开发与测试
 
@@ -225,7 +195,7 @@ npm.cmd --prefix frontend run build
 | 需要解决的问题 | 参考资料 |
 | --- | --- |
 | 系统如何处理上传、审核、复审与证据 | [架构与常见问题](docs/system-architecture-and-faq.md) · [多域审核](docs/multi-domain-api-guide.md) |
-| 如何安装、升级或恢复 | [Linux 容器部署](deploy/README.md) · [Windows 离线安装](localinstall/README.md) · [数据库迁移](docs/postgresql-migration.md) |
-| 如何维护管理员、模型、邮件和设置 | [登录与密码重置](docs/login-authentication.md) · [运行设置](docs/runtime-settings.md) |
+| 如何安装、升级或恢复 | [Linux 容器部署](deploy/README.md) · [Windows 离线安装](localinstall/README.md)（main 分支流程） · [数据库迁移](docs/postgresql-migration.md) |
+| 如何维护登录、模型、邮件和设置 | [GOC 单点登录](docs/login-authentication.md) · [运行设置](docs/runtime-settings.md) |
 | 如何对接上传、报告和预览 | [后端接口清单](docs/backend-api-inventory.md) · [前端调用指南](docs/frontend-api-guide.md) · [文档服务契约](docs/office-service-openapi.yaml) |
 | 如何获取清单、同步资产和查询来源 | [信息提取](docs/workbook-extraction-integration.md) · [正式台账](docs/asset-ledger-integration.md) |

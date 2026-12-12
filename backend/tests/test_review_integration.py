@@ -150,7 +150,7 @@ class ReviewIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(denied_domain.status_code, 404)
 
-    def test_integration_api_never_falls_back_to_admin_session(self):
+    def test_integration_api_never_falls_back_to_browser_session(self):
         with patch("auth_router.auth.read_session") as read_session:
             read_session.return_value = object()
             response = self.client.get("/api/integration/v1/systems")
@@ -175,7 +175,7 @@ class ReviewIntegrationTests(unittest.TestCase):
             response = remote.get("/api/integration/v1/systems", headers=self.headers)
         self.assertEqual(response.status_code, 403)
 
-    def test_docs_require_admin_session_and_unconfigured_integration_is_disabled(self):
+    def test_docs_require_browser_session_and_unconfigured_integration_is_disabled(self):
         with TestClient(self.app, base_url="https://platform.example", client=("10.1.2.3", 50000)) as anonymous:
             docs = anonymous.get("/openapi.json")
             self.assertEqual(docs.status_code, 401)

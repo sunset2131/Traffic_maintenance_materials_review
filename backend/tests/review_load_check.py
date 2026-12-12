@@ -86,7 +86,7 @@ async def exercise(directory, factory, archive):
     def authenticated_client(**options):
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=main.app), base_url="https://load",
-            headers={"Origin": "https://load"}, cookies={"review_session": "fixture"}, **options,
+            headers={"Origin": "https://load"}, cookies={"goc_review_session": "fixture"}, **options,
         )
 
     async def query_client(position):
@@ -143,7 +143,7 @@ async def exercise(directory, factory, archive):
 
     clients = [asyncio.create_task(query_client(position)) for position in range(10)]
     started = time.perf_counter()
-    with patch("auth_router.auth.read_session", return_value=Session("fixture", False)), patch.object(main, "SessionLocal", factory), patch.object(review_task_router, "SessionLocal", factory), patch.object(review_task_router, "UPLOAD_DIR", directory / "uploads"), patch.object(upload_service, "UPLOAD_DIR", directory / "uploads"), patch.dict(os.environ, {"REVIEW_TASK_ID": "isolated-load-check", "REVIEW_WORKSPACE_PARENT": str(directory)}):
+    with patch("auth_router.auth.read_session", return_value=Session("fixture", "101", "alice", "Alice")), patch.object(main, "SessionLocal", factory), patch.object(review_task_router, "SessionLocal", factory), patch.object(review_task_router, "UPLOAD_DIR", directory / "uploads"), patch.object(upload_service, "UPLOAD_DIR", directory / "uploads"), patch.dict(os.environ, {"REVIEW_TASK_ID": "isolated-load-check", "REVIEW_WORKSPACE_PARENT": str(directory)}):
         try:
             docs_and_blocks, _, _, export_status, _ = await asyncio.gather(
                 asyncio.to_thread(parse_archive), upload(1), upload(2), export(allow_overload=True), asyncio.to_thread(simulated_model_wait),

@@ -1,0 +1,208 @@
+"""Exercise the packaged GOC stack in a disposable Linux Compose project."""
+import argparse
+import json
+import os
+import secrets
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from http.cookiejar import CookieJar
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request, build_opener
+
+import init_env
+
+
+HERE = Path(__file__).resolve().parent
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def check(condition, label):
+    if not condition:
+        raise RuntimeError("GOC check failed: " + label)
+
+
+def test_http(origin, mock, cert):
+    jar = CookieJar()
+    browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(jar), NoRedirect(),
+                           HTTPSHandler(context=ssl.create_default_context(cafile=str(cert))))
+
+    def request(path, status=200, body=None, *, headers=None):
+        req = Request(origin + path, headers=headers or {})
+        if body is not None:
+            req.data = json.dumps(body).encode()
+            req.add_header("Content-Type", "application/json")
+            req.add_unredirected_header("Origin", origin)
+        try:
+            result = browser.open(req, timeout=15)
+        except HTTPError as e:
+            result = e
+        with result:
+            check(result.status == status, f"{path.partition('?')[0]} expected {status}, got {result.status}")
+            return result.headers, result.read()
+
+    for attempt in range(30):
+        try:
+            request("/smc_api/health")
+            break
+        except (URLError, RuntimeError):
+            if attempt == 29:
+                raise
+            time.sleep(0.5)
+
+    def launch(scenario, expected=200):
+        try:
+            browser.open(mock + "/launch/" + scenario, timeout=5)
+        except HTTPError as e:
+            with e:
+                check(e.code == 303, "mock redirect")
+                target = e.headers["location"]
+        else:
+            raise RuntimeError("mock did not redirect")
+        check(target.startswith(origin + "/smc/?"), "menu origin")
+        headers, page = request(target[len(origin):])
+        check(headers.get("referrer-policy") == "no-referrer", "referrer")
+        check(b"/smc/assets/" in page, "built index")
+        query = parse_qs(urlsplit(target).query)
+        if scenario == "missing":
+            check("snc-token" not in query, "missing token")
+            return json.loads(request("/smc_api/auth/session")[1])
+        headers, data = request("/smc_api/auth/goc", expected, {"snc_token": query["snc-token"][0]})
+        if expected == 200:
+            cookie = headers.get("set-cookie", "").lower()
+            check(all(s in cookie for s in ("secure", "httponly", "samesite=lax", "path=/smc_api")), "cookie")
+        return json.loads(data)
+
+    def anonymous():
+        check(json.loads(request("/smc_api/auth/session")[1]) == {"state": "anonymous"}, "anonymous session")
+        request("/smc_api/systems", 401)
+
+    anonymous()
+    request("/smc/settings")
+    check(launch("alice")["username"] == "alice", "Alice")
+    old = next(iter(jar)).value
+    request("/smc_api/systems")
+    check(launch("bob")["username"] == "bob", "Bob")
+    check(launch("missing")["username"] == "bob", "restore")
+    request("/smc_api/systems", 401, headers={"Cookie": "goc_review_session=" + old})
+    request("/smc_api/auth/login", 404, {})
+    request("/smc_api/auth/password", 404, {})
+    for scenario, status, code in (("invalid", 401, "GOC_TOKEN_INVALID"), ("expired", 401, "GOC_TOKEN_INVALID"),
+                                   ("malformed", 502, "GOC_BAD_RESPONSE"), ("unavailable", 502, "GOC_UNAVAILABLE"),
+                                   ("timeout", 504, "GOC_TIMEOUT")):
+        check(launch(scenario, status)["detail"]["code"] == code, scenario)
+        anonymous()
+    launch("alice")
+    request("/smc_api/auth/logout", 200, {})
+    anonymous()
+    print("PASS TLS, GOC menu, sessions, user switch, rejection, failure recovery and logout")
+    return old
+
+
+def run(folder, source, args):
+    project = "review-goc-check-" + secrets.token_hex(6)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    origin = f"https://127.0.0.1:{port}"
+    db_password = secrets.token_hex(24)
+    env_file = folder / "check.env"
+    contents, _ = init_env.render(f"postgresql+psycopg://postgres:{db_password}@pg:5432/postgres", "")
+    contents = contents.replace("GOC_VERIFY_URL=", "GOC_VERIFY_URL=http://mock-goc:8000/user/passport/findUserByToken")
+    contents = contents.replace("PUBLIC_ORIGIN=http://127.0.0.1:8080", "PUBLIC_ORIGIN=" + origin)
+    init_env.publish(env_file, contents)
+    cert = folder / "cert.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                    "-keyout", str(folder / "key.pem"), "-out", str(cert)], check=True, stderr=subprocess.DEVNULL)
+    (folder / "edge.conf").write_text(
+        "server { listen 9443 ssl; ssl_certificate /check/cert.pem; ssl_certificate_key /check/key.pem; "
+        "include /etc/nginx/goc.inc; }\n"
+    )
+    overlay = folder / "check.yaml"
+    overlay.write_text(f"""services:
+  pg:
+    image: postgres:15.9
+    environment:
+      POSTGRES_PASSWORD: '{db_password}'
+    tmpfs: [/var/lib/postgresql/data]
+    networks: [goc]
+    healthcheck:
+      test: [CMD, pg_isready, -U, postgres, -h, 127.0.0.1]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  mock-goc:
+    build: '{source / "mock_goc"}'
+    networks: [goc]
+    ports: ['127.0.0.1::8000']
+    environment:
+      MOCK_APP_URL: '{origin}/smc/?isAddShsncToken=true'
+  frontend:
+    ports: ['127.0.0.1:{port}:9443']
+  edge:
+    image: nginx:stable-alpine
+    network_mode: service:frontend
+    volumes:
+      - '{folder / "edge.conf"}:/etc/nginx/conf.d/default.conf:ro'
+      - '{HERE / "nginx-goc.conf"}:/etc/nginx/goc.inc:ro'
+      - '{cert}:/check/cert.pem:ro'
+      - '{folder / "key.pem"}:/check/key.pem:ro'
+""")
+    # Do not inherit a deployment's database URL, service credentials or project settings.
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST", "XDG_RUNTIME_DIR") if k in os.environ}
+    env.update(PLATFORM_BACKEND_IMAGE=args.backend, PLATFORM_FRONTEND_IMAGE=args.frontend,
+               GOC_AUTH_IMAGE=args.auth, DOCUMENT_SERVICE_IMAGE=args.document,
+               FRONTEND_BEHIND_PROXY="true", NGINX_TRUSTED_CIDRS="127.0.0.1/32", PUBLISH_PORT="0",
+               INGRESS_PREFIX=f"172.29.{secrets.randbelow(220) + 10}")
+
+    def compose(*command):
+        result = subprocess.run(["docker", "compose", "-p", project, "--env-file", str(env_file),
+                                 "-f", str(HERE / "compose.yaml"), "-f", str(overlay), *command],
+                                env=env, cwd=folder, capture_output=True, text=True)
+        if result.returncode:
+            # Don't print config, logs, URLs, passwords or credentials from a failing container.
+            raise RuntimeError(f"Compose {command[0]} failed: " + result.stderr.strip().split("\n")[-1].replace(db_password, "***")[:240])
+        return result.stdout
+
+    try:
+        compose("build", "mock-goc")
+        compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "60", "pg", "mock-goc", "goc-auth")
+        compose("run", "--rm", "--no-deps", "backend", "python", "scripts/manage_database.py", "upgrade")
+        compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "100")
+        compose("exec", "-T", "edge", "nginx", "-t")
+        mock = "http://" + compose("port", "mock-goc", "8000").strip()
+        old = test_http(origin, mock, cert)
+        logs = compose("logs", "--no-color").lower()
+        check(all(s not in logs for s in (old.lower(), "snc-token=", "mock+/", "mock%2b%2f",
+                                           db_password, "mock-certification")), "log privacy")
+        print("PASS isolated PostgreSQL migration, Nginx config and log privacy")
+    finally:
+        failed = sys.exc_info()[0] is not None
+        try:
+            compose("down", "--timeout", "8", "--volumes", "--rmi", "local", "--remove-orphans")
+        except (OSError, RuntimeError):
+            if not failed:
+                raise
+            print(f"Cleanup failed for temporary project {project}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--auth-source", type=Path, default=HERE.parents[1] / "10-goc-auth-service")
+    parser.add_argument("--backend", default="regulatory-review-backend:goc")
+    parser.add_argument("--frontend", default="regulatory-review-frontend:goc")
+    parser.add_argument("--document", default="document-processing-service:offline-review-aa57d2e90b5c")
+    parser.add_argument("--auth", default="goc-auth-service:1.0.0")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="review-goc-") as tmp:
+        run(Path(tmp), args.auth_source.resolve(), args)

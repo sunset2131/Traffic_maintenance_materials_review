@@ -84,6 +84,39 @@ class FrontendServerTests(unittest.TestCase):
                     self.assertEqual(client.get("/api/health").status_code, 200)
                 self.assertEqual(received[-1]["x-settings-authority"], f"{scheme}://localhost:{port}")
 
+    def test_smc_assets_and_trusted_external_tls_proxy(self):
+        (self.dist / "index.html").write_text('<script src="/smc/assets/index-abc123.js"></script>', encoding="utf-8")
+        received = []
+
+        async def backend(request):
+            received.append(request)
+            return httpx.Response(200, stream=ProxyBody(b"ok"))
+
+        with patch.dict("os.environ", FRONTEND_PUBLIC_ORIGIN="https://review.test:9443",
+                        FRONTEND_TLS_ENABLED="false", FRONTEND_BEHIND_PROXY="true",
+                        SETTINGS_TRUSTED_PROXY_CIDRS="10.2.0.1/32"):
+            self.assertEqual(_tls_files(), (None, None))
+            app = create_frontend_app(self.dist, "http://backend:8000", httpx.MockTransport(backend))
+            headers = {"x-forwarded-proto": "https", "x-forwarded-for": "192.0.2.2",
+                       "x-settings-client": "127.0.0.1", "x-settings-authority": "http://fake"}
+            for peer in ("10.2.0.1", "10.2.0.2"):
+                with TestClient(app, base_url="http://review.test:9443", client=(peer, 8989)) as client:
+                    for path in ("/smc/", "/smc", "/smc/settings", "/smc/settings/"):
+                        result = client.get(path + "?snc-token=mock")
+                        self.assertEqual(result.status_code, 200)
+                        self.assertEqual(result.headers["referrer-policy"], "no-referrer")
+                        self.assertNotIn("mock", result.text)
+                    self.assertEqual(client.get("/smc/assets/index-abc123.js").status_code, 200)
+                    path = "/smc_api/auth/session"
+                    self.assertEqual(client.get(path).status_code, 400)
+                    self.assertEqual(client.get(path, headers={**headers, "host": "evil.test"}).status_code, 400)
+                    actual = client.get(path, headers=headers)
+                    self.assertEqual(actual.status_code, 200 if peer == "10.2.0.1" else 400)
+            self.assertEqual(len(received), 1)
+            self.assertEqual(received[0].headers["x-settings-authority"], "https://review.test:9443")
+            self.assertEqual(received[0].headers["x-settings-client"], "192.0.2.2")
+            self.assertEqual(received[0].url.path, "/api/auth/session")
+
     def test_http_requires_explicit_opt_in_and_matching_origin(self):
         for invalid in ("http://review.internal", "https://review.internal/path", "https://user@review.internal"):
             with patch.dict("os.environ", FRONTEND_PUBLIC_ORIGIN=invalid), self.assertRaises(ValueError):

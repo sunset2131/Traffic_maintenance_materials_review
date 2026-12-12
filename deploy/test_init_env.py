@@ -46,6 +46,9 @@ class InitEnvTests(unittest.TestCase):
             self.assertEqual(fields["PUBLIC_ORIGIN"], origin)
             key = base64.urlsafe_b64decode(fields["SETTINGS_ENCRYPTION_KEY"])
             token = fields["DOCUMENT_SERVICE_DEFAULT_TOKEN"]
+            goc_key = fields["GOC_AUTH_CLIENT_KEY"]
+            self.assertEqual(len(bytes.fromhex(goc_key)), 32)
+            self.assertNotIn(goc_key, (key.hex(), token))
             self.assertEqual(len(key), 32)
             self.assertEqual(len(bytes.fromhex(token)), 32)
             self.assertNotEqual(key.hex(), token)
@@ -75,6 +78,7 @@ class InitEnvTests(unittest.TestCase):
         if subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
             self.skipTest("Compose plugin not installed")
         content, origin = init_env.render(DSN, "192.168.1.100")
+        content = content.replace("GOC_VERIFY_URL=", "GOC_VERIFY_URL=https://goc.test/findUserByToken")
         variables = re.findall(r"^(?:# )?([A-Z_0-9]+)=", content, re.M)
         env = {k: v for k, v in os.environ.items() if k not in variables and not k.startswith("COMPOSE_")}
         env["PLATFORM_DEPLOYMENT_MODE"] = "native"  # The Compose marker is not a user-selectable setting.
@@ -88,6 +92,12 @@ class InitEnvTests(unittest.TestCase):
         backend = services["backend"]["environment"]
         frontend = services["frontend"]["environment"]
         callers = json.loads(services["document-service"]["environment"]["DOCUMENT_CLIENT_TOKENS"])
+        goc = services["goc-auth"]["environment"]
+        self.assertEqual(json.loads(goc["GOC_CLIENT_TOKENS"])["review"], backend["GOC_AUTH_CLIENT_KEY"])
+        self.assertNotIn("GOC_VERIFY_URL", backend)
+        self.assertFalse(services["goc-auth"].get("ports"))
+        for other in (frontend, services["document-service"]["environment"]):
+            self.assertNotIn(backend["GOC_AUTH_CLIENT_KEY"], json.dumps(other))
         self.assertEqual(frontend["FRONTEND_PUBLIC_ORIGIN"], origin)
         self.assertEqual(backend["PLATFORM_DEPLOYMENT_MODE"], "compose")
         self.assertNotIn("PLATFORM_DEPLOYMENT_MODE", frontend)
@@ -130,7 +140,7 @@ class InitEnvTests(unittest.TestCase):
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
         self.assertNotIn("opaque", capture.getvalue())
-        for key in ("SETTINGS_ENCRYPTION_KEY", "DOCUMENT_SERVICE_DEFAULT_TOKEN"):
+        for key in ("SETTINGS_ENCRYPTION_KEY", "DOCUMENT_SERVICE_DEFAULT_TOKEN", "GOC_AUTH_CLIENT_KEY"):
             value = re.search(r"^" + key + r"=(.+)$", original.decode(), re.M).group(1)
             self.assertNotIn(value, capture.getvalue())
 

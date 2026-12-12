@@ -692,8 +692,6 @@ def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, canc
             raise EvidencePreviewError("service_unavailable", "暂时无法核验登录状态。", 503) from None
         if session is None:
             raise EvidencePreviewError("AUTH_LOGIN_REQUIRED", "请重新登录。", 401)
-        if session.limited:
-            raise EvidencePreviewError("AUTH_PASSWORD_CHANGE_REQUIRED", "请先修改密码。", 403)
 
     if cancelled.is_set():
         return None
@@ -1008,4 +1006,5 @@ def _require_debug_review_endpoints() -> None:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("main:app", host=BACKEND_HOST, port=BACKEND_PORT, reload=BACKEND_RELOAD, proxy_headers=False)
+    uvicorn.run("main:app", host=BACKEND_HOST, port=BACKEND_PORT, reload=BACKEND_RELOAD,
+                proxy_headers=False, access_log=False)

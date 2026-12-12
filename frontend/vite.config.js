@@ -15,6 +15,8 @@ export default defineConfig(({ mode }) => {
   )
 
   return {
+    // 生产与开发统一：页面、静态资源和深链都在 /smc/ 下，接口走同源 /smc_api。
+    base: '/smc/',
     plugins: [
       vue(),
       tailwindcss(),
@@ -42,11 +44,15 @@ export default defineConfig(({ mode }) => {
       host: env.FRONTEND_HOST || '127.0.0.1',
       port: Number(env.FRONTEND_PORT || 5173),
       proxy: {
-        '/api': {
+        // 浏览器只看到 /smc_api；开发代理把它转成内部 /api。
+        // Cookie 也要落到 /smc_api：后端按 /api 下发时，浏览器否则永远不会在 /smc_api 请求里带上会话。
+        '/smc_api': {
           target: env.VITE_API_PROXY_TARGET || 'http://localhost:8000',
           changeOrigin: true,
           timeout: 0,
           proxyTimeout: 0,
+          rewrite: (path) => path.replace(/^\/smc_api/, '/api'),
+          cookiePathRewrite: { '/api': '/smc_api', '/api/': '/smc_api/' },
           configure(proxy) {
             proxy.on('proxyReq', (outgoing, request) => {
               for (const name of ['x-settings-client', 'x-settings-authority', 'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-upload-admission']) {

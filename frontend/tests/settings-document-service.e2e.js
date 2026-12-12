@@ -2,9 +2,9 @@
 //
 // Run with a Playwright page (for example the Playwright MCP
 // browser_run_code_unsafe tool, passing this file as `filename`) against
-// http://127.0.0.1:4173/settings?group=document_tools.
+// http://127.0.0.1:4173/smc/settings?group=document_tools.
 //
-// The script intercepts /api itself: no backend, database, credentials or
+// The script intercepts /smc_api itself: no backend, database, credentials or
 // document service is required. It covers wide and narrow layouts, saved and
 // draft probes, scheme-only Token reuse, Token rotation, paired restore,
 // stale-version recovery, deployment locks, the migration of
@@ -172,7 +172,7 @@ async (page) => {
   if (typeof page.unrouteAll === 'function') await page.unrouteAll({ behavior: 'ignoreErrors' })
   page.removeAllListeners('dialog')
   page.on('dialog', (dialog) => dialog.accept().catch(() => {}))
-  await page.route('http://127.0.0.1:4173/api/**', async (route) => {
+  await page.route('http://127.0.0.1:4173/smc_api/**', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     let payload = null
@@ -190,12 +190,12 @@ async (page) => {
       body: JSON.stringify(data),
     })
 
-    if (path === '/api/auth/session') return json({ state: 'authenticated', username: 'admin' })
-    if (path === '/api/systems') return json({ items: [] })
-    if (path === '/api/review-tasks') return json({ items: [] })
-    if (path === '/api/settings/history') return json({ items: [], total: 0 })
-    if (path === '/api/settings') return json(settingsPayload())
-    if (path === '/api/settings/groups/document_tools' && request.method() === 'PATCH') {
+    if (path === '/smc_api/auth/session') return json({ state: 'authenticated', username: 'admin' })
+    if (path === '/smc_api/systems') return json({ items: [] })
+    if (path === '/smc_api/review-tasks') return json({ items: [] })
+    if (path === '/smc_api/settings/history') return json({ items: [], total: 0 })
+    if (path === '/smc_api/settings') return json(settingsPayload())
+    if (path === '/smc_api/settings/groups/document_tools' && request.method() === 'PATCH') {
       if (state.document.conflictNextPatch) {
         state.document.conflictNextPatch = false
         state.document.version += 1
@@ -214,14 +214,14 @@ async (page) => {
       applyDocumentChanges(payload.changes)
       return json(settingsPayload())
     }
-    if (path === '/api/settings/groups/review' && request.method() === 'PATCH') {
+    if (path === '/smc_api/settings/groups/review' && request.method() === 'PATCH') {
       assert(payload?.group_version === state.review.version, 'review save must use the current group version')
       assert(payload?.effective_version === state.review.effectiveVersion, 'review save must use the current effective version')
       assert(payload?.file_version === state.review.fileVersion, 'review save must use the current file version')
       applyReviewChanges(payload.changes)
       return json(settingsPayload())
     }
-    if (path === '/api/settings/groups/document_tools/test' && request.method() === 'POST') {
+    if (path === '/smc_api/settings/groups/document_tools/test' && request.method() === 'POST') {
       const next = state.testResponses.shift()
       return json(next || { status: 'ok', message: '就绪检查与合成 DOCX 解析通过。', request_id: '0123456789abcdef0123456789abcdef' })
     }
@@ -229,7 +229,7 @@ async (page) => {
   })
 
   async function reloadSettingsPage(group = 'document_tools') {
-    await page.goto(`http://127.0.0.1:4173/settings?group=${group}`, { waitUntil: 'domcontentloaded' })
+    await page.goto(`http://127.0.0.1:4173/smc/settings?group=${group}`, { waitUntil: 'domcontentloaded' })
     if (group === 'review') await revealZip()
     else await field('DOCUMENT_SERVICE_URL').waitFor({ state: 'visible' })
   }

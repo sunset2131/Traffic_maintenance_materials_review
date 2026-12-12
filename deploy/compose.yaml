@@ -27,7 +27,8 @@ services:
       FRONTEND_HOST: 0.0.0.0
       FRONTEND_PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set the browser origin}
       VITE_API_PROXY_TARGET: http://backend:8000
-      SETTINGS_TRUSTED_PROXY_CIDRS: ""
+      FRONTEND_BEHIND_PROXY: ${FRONTEND_BEHIND_PROXY:-false}
+      SETTINGS_TRUSTED_PROXY_CIDRS: ${NGINX_TRUSTED_CIDRS:-}
     networks:
       ingress:
         ipv4_address: ${INGRESS_PREFIX:-172.30.249}.6
@@ -59,6 +60,13 @@ services:
       SETTINGS_ALLOWED_CLIENT_CIDRS: ${SETTINGS_ALLOWED_CLIENT_CIDRS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Use the original settings encryption key on upgrade}
       DATABASE_URL: ${DATABASE_URL:?Set external PostgreSQL connection}
+      GOC_AUTH_SERVICE_URL: http://goc-auth:8000
+      GOC_AUTH_CLIENT_KEY: ${GOC_AUTH_CLIENT_KEY:?Set the dedicated GOC caller key}
+      AUTH_ASSET_LEDGER_TOKEN: ${AUTH_ASSET_LEDGER_TOKEN:-}
+      AUTH_REVIEW_READ_TOKENS: ${AUTH_REVIEW_READ_TOKENS:-}
+      AUTH_REVIEW_READ_SYSTEM_IDS: ${AUTH_REVIEW_READ_SYSTEM_IDS:-}
+      AUTH_REVIEW_READ_DOMAINS: ${AUTH_REVIEW_READ_DOMAINS:-}
+      AUTH_REVIEW_READ_CIDRS: ${AUTH_REVIEW_READ_CIDRS:-}
       EVIDENCE_MARKDOWN_ENABLED: ${EVIDENCE_MARKDOWN_ENABLED:-true}
       PLATFORM_ENV_FILE: /app/settings/.env
       UPLOAD_DIR: /app/uploads
@@ -74,13 +82,22 @@ services:
       - logs:/app/logs
       - data:/app/data
       - settings:/app/settings
-    networks: [ingress, documents]
+    networks: [ingress, documents, goc]
     stop_grace_period: 90s
     healthcheck:
       test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health',timeout=4).close()"]
       start_period: 15s
       interval: 10s
       timeout: 5s
+
+  goc-auth:
+    <<: *platform
+    image: ${GOC_AUTH_IMAGE:-goc-auth-service:1.0.0}
+    networks: [goc]
+    environment:
+      GOC_CLIENT_TOKENS: '{"review":"${GOC_AUTH_CLIENT_KEY:?Set the dedicated GOC caller key}"}'
+      GOC_VERIFY_URL: ${GOC_VERIFY_URL:?Set the full GOC findUserByToken URL}
+      GOC_VERIFY_TIMEOUT: "5"
 
   document-service:
     <<: *platform
@@ -109,6 +126,7 @@ networks:
         - subnet: ${INGRESS_PREFIX:-172.30.249}.0/29
   documents:
     internal: true
+  goc: {}
 volumes:
   uploads:
   outputs:

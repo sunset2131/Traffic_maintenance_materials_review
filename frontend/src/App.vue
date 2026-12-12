@@ -36,6 +36,7 @@
         :can-go-back="canGoBack"
         :loading="systemsLoading"
         :username="username"
+        :account="account"
         @toggle-nav="navOpen = !navOpen"
         @go-back="goBack"
         @crumb-click="handleCrumbClick"
@@ -43,7 +44,6 @@
         @upload="openUpload('new')"
         @refresh="refreshAll"
         @notify="showToast"
-        @change-password="toast = null; emit('change-password')"
         @logout="emit('logout')"
       />
 
@@ -526,12 +526,14 @@ import {
   fetchReviewTask,
 } from './api'
 import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDomainLabel, reviewDomainOf, taskDomainText, toneClass } from './lib/format'
+import { isSettingsPath as isSettingsLocation, withBase } from './lib/basePath.js'
 import { rememberUploadSession, readUploadSession, forgetUploadSession } from './lib/uploadSession'
 
 defineProps({
-  username: { type: String, default: 'admin' },
+  username: { type: String, default: '' },
+  account: { type: String, default: '' },
 })
-const emit = defineEmits(['change-password', 'logout'])
+const emit = defineEmits(['logout'])
 
 // 提取台账引入了 vxe-table，体积较大；按需加载，避免拖慢首屏与其它页签。
 const ExtractedView = defineAsyncComponent(() => import('./components/views/ExtractedView.vue'))
@@ -572,7 +574,7 @@ const tabs = [
   { key: 'progress', label: '交维进度', icon: Clock3 },
 ]
 
-const isSettingsPath = (path) => path === '/settings' || path === '/settings/'
+const isSettingsPath = (path) => isSettingsLocation(path)
 const readSettingsGroup = () => settingsGroupKey(new URLSearchParams(window.location.search).get('group'))
 const activeNav = ref(isSettingsPath(window.location.pathname) ? 'settings' : 'overview')
 const settingsGroup = ref(readSettingsGroup())
@@ -759,10 +761,6 @@ function handlePaletteAction(action) {
   if (action === 'upload') openUpload('new')
   else if (action === 'templates') uploadTemplateOpen.value = true
   else if (action === 'refresh') refreshAll()
-  else if (action === 'change-password') {
-    toast.value = null
-    emit('change-password')
-  }
 }
 
 function drillToSystems(preset = {}) {
@@ -1062,7 +1060,7 @@ function writeNavigation(url, nav, replace = false) {
   navigationUrl = window.location.href
 }
 
-function settingsUrl(group, url = new URL('/settings', window.location.origin)) {
+function settingsUrl(group, url = new URL(withBase('/settings'), window.location.origin)) {
   if (group === 'review_ai') url.searchParams.delete('group')
   else url.searchParams.set('group', group)
   return url
@@ -1115,7 +1113,7 @@ function navigateTo(key) {
   if (previous !== key && (previous === 'settings' || key === 'settings')) {
     if (previous === 'settings' && !allowSettingsNavigation()) return false
     writeNavigation(navigationUrl, previous, true)
-    const url = key === 'settings' ? settingsUrl(settingsGroup.value) : '/'
+    const url = key === 'settings' ? settingsUrl(settingsGroup.value) : withBase('/')
     writeNavigation(url, key)
     settingsDirty.value = false
   }
@@ -1628,6 +1626,13 @@ async function runUpload(attempt, { file, mode, contacts, domain, systemName, sy
 
   attempt.id = session.upload?.id || ''
   if (!attempt.id) throw new Error('服务端未返回上传会话。')
+  if (workbenchUnmounted) {
+    // 登录门禁在身份切换时会卸载工作台；旧身份的上传不能继续登记或入队。
+    attempt.cancelled = true
+    attempt.controller.abort()
+    forgetUploadSession(attempt.id)
+    return
+  }
   rememberUploadSession({
     id: attempt.id,
     mode,
@@ -2494,5 +2499,15 @@ onBeforeUnmount(() => {
   clearTimeout(toastTimer)
   contactsRequest += 1
   contactsController?.abort()
+  // 缓存页面恢复时也会重挂工作台。由 AuthGate 在换人或退出时清理上传恢复记录。
+  if (uploadAttempt) {
+    const attempt = uploadAttempt
+    attempt.cancelRequested = true
+    attempt.cancelled = true
+    attempt.controller.abort()
+    attempt.retryController?.abort()
+    uploadAttempt = null
+    reviewSubmitting.value = false
+  }
 })
 </script>

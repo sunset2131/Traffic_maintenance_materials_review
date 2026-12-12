@@ -164,7 +164,10 @@ def app(sessions, monkeypatch):
     monkeypatch.setattr(settings_router, "_probe_clients", {})
     monkeypatch.setattr(auth_router, "_attempts", {})
     monkeypatch.delenv("SETTINGS_ALLOWED_ORIGINS", raising=False)
-    assert authentication.initialize_admin(sessions)
+    monkeypatch.setattr(auth_router, "COOKIE_PATH", "/api")
+    async def verify(token):
+        return {"username": "alice", "display_name": "Alice", "user_id": "1"}
+    monkeypatch.setattr(authentication, "verify_snc_token", verify)
     app = FastAPI()
     app.state.auth_session_factory = sessions
     app.include_router(auth_router.router, prefix="/api")
@@ -174,11 +177,8 @@ def app(sessions, monkeypatch):
         deny = client.post(f"{GROUP}/test", json={"probe": "document_service", "mode": "saved"}, headers=HEADERS)
         assert deny.status_code == 401
         assert deny.headers["cache-control"] == "no-store"
-        login = client.post("/api/auth/login", json={"username": "admin", "password": "admin"}, headers=HEADERS)
+        login = client.post("/api/auth/goc", json={"snc_token": "test-ticket"}, headers=HEADERS)
         assert login.status_code == 200, login.text
-        password = "DocSettingsTestPassword"
-        change = client.post("/api/auth/password", json={"new_password": password, "confirm_password": password}, headers=HEADERS)
-        assert change.status_code == 200, change.text
         yield app, client
 
 

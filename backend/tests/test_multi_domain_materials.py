@@ -179,8 +179,8 @@ class MultiDomainMaterialsTest(unittest.TestCase):
         self.persist("S", system_id, passed=True)
         with (patch.object(main, "SessionLocal", self.Session),
               patch.object(workbook_extraction_router, "SessionLocal", self.Session),
-              patch("auth_router.auth.read_session", return_value=Session("fixture", False))):
-            client = TestClient(main.app, base_url="https://testserver", cookies={"review_session": "fixture"},
+              patch("auth_router.auth.read_session", return_value=Session("fixture", "101", "alice", "Alice"))):
+            client = TestClient(main.app, base_url="https://testserver", cookies={"goc_review_session": "fixture"},
                                 headers={"Origin": "https://testserver"})
             base = f"/api/systems/{system_id}"
             try:

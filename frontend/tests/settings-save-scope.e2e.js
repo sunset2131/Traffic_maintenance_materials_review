@@ -1,9 +1,9 @@
 // Repeatable browser check for ZIP_FILENAME_ENCODING after it moved to the review group.
 //
 // Run with a Playwright page against
-// http://127.0.0.1:4173/settings?group=review.
+// http://127.0.0.1:4173/smc/settings?group=review.
 //
-// The script intercepts /api itself: no backend or database is needed. It verifies that the
+// The script intercepts /smc_api itself: no backend or database is needed. It verifies that the
 // migrated field is editable, saves as a normal live field, restores the file value, and stays
 // editable after that restore. No local document-tool entries or duplicate service save are
 // expected anywhere on the settings page.
@@ -122,7 +122,7 @@ async (page) => {
   if (typeof page.unrouteAll === 'function') await page.unrouteAll({ behavior: 'ignoreErrors' })
   page.removeAllListeners('dialog')
   page.on('dialog', (dialog) => dialog.accept().catch(() => {}))
-  await page.route('http://127.0.0.1:4173/api/**', async (route) => {
+  await page.route('http://127.0.0.1:4173/smc_api/**', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     let payload = null
@@ -140,12 +140,12 @@ async (page) => {
       body: JSON.stringify(data),
     })
 
-    if (path === '/api/auth/session') return json({ state: 'authenticated', username: 'admin' })
-    if (path === '/api/systems') return json({ items: [] })
-    if (path === '/api/review-tasks') return json({ items: [] })
-    if (path === '/api/settings/history') return json({ items: [], total: 0 })
-    if (path === '/api/settings') return json(settingsPayload())
-    if (path === '/api/settings/groups/review' && request.method() === 'PATCH') {
+    if (path === '/smc_api/auth/session') return json({ state: 'authenticated', username: 'admin' })
+    if (path === '/smc_api/systems') return json({ items: [] })
+    if (path === '/smc_api/review-tasks') return json({ items: [] })
+    if (path === '/smc_api/settings/history') return json({ items: [], total: 0 })
+    if (path === '/smc_api/settings') return json(settingsPayload())
+    if (path === '/smc_api/settings/groups/review' && request.method() === 'PATCH') {
       assert(payload?.group_version === state.version, 'review save must use the current group version')
       assert(payload?.effective_version === state.effectiveVersion, 'review save must use the current effective version')
       assert(payload?.file_version === state.fileVersion, 'review save must use the current file version')
@@ -156,12 +156,12 @@ async (page) => {
   })
 
   async function reloadReviewPage() {
-    await page.goto('http://127.0.0.1:4173/settings?group=review', { waitUntil: 'domcontentloaded' })
+    await page.goto('http://127.0.0.1:4173/smc/settings?group=review', { waitUntil: 'domcontentloaded' })
     await revealZip()
   }
 
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('http://127.0.0.1:4173/settings?group=document_tools', { waitUntil: 'domcontentloaded' })
+  await page.goto('http://127.0.0.1:4173/smc/settings?group=document_tools', { waitUntil: 'domcontentloaded' })
   await field('DOCUMENT_SERVICE_URL').waitFor({ state: 'visible' })
   const documentText = await page.locator('body').innerText()
   assert(!documentText.includes('本机文档工具'), 'legacy local tool card must be gone')

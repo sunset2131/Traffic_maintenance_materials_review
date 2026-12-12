@@ -1,7 +1,7 @@
 // Repeatable browser check for container-managed deployment settings.
 //
-// Run with a Playwright page against http://127.0.0.1:4173/settings?group=deployment.
-// The script intercepts /api itself: no backend, database or container runtime is required.
+// Run with a Playwright page against http://127.0.0.1:4173/smc/settings?group=deployment.
+// The script intercepts /smc_api itself: no backend, database or container runtime is required.
 //
 // It covers: compose/container/native mode banners, the legacy (missing deployment_mode)
 // fallback, read-only managed rows without any edit control or backup/pending value,
@@ -150,7 +150,7 @@ async (page) => {
   if (typeof page.unrouteAll === 'function') await page.unrouteAll({ behavior: 'ignoreErrors' })
   page.removeAllListeners('dialog')
   page.on('dialog', (dialog) => dialog.accept().catch(() => {}))
-  await page.route('http://127.0.0.1:4173/api/**', async (route) => {
+  await page.route('http://127.0.0.1:4173/smc_api/**', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     let payload = null
@@ -168,12 +168,12 @@ async (page) => {
       body: JSON.stringify(data),
     })
 
-    if (path === '/api/auth/session') return json({ state: 'authenticated', username: 'admin' })
-    if (path === '/api/systems') return json({ items: [] })
-    if (path === '/api/review-tasks') return json({ items: [] })
-    if (path === '/api/settings/history') return json({ items: [], total: 0 })
-    if (path === '/api/settings') return json(settingsPayload())
-    if (path === '/api/settings/groups/deployment' && request.method() === 'PATCH') {
+    if (path === '/smc_api/auth/session') return json({ state: 'authenticated', username: 'admin' })
+    if (path === '/smc_api/systems') return json({ items: [] })
+    if (path === '/smc_api/review-tasks') return json({ items: [] })
+    if (path === '/smc_api/settings/history') return json({ items: [], total: 0 })
+    if (path === '/smc_api/settings') return json(settingsPayload())
+    if (path === '/smc_api/settings/groups/deployment' && request.method() === 'PATCH') {
       assert(payload?.group_version === state.deployment.version, 'save must use the current group version')
       assert(payload?.effective_version === state.deployment.effectiveVersion, 'save must use the current effective version')
       assert(payload?.file_version === state.deployment.fileVersion, 'save must use the current file version')
@@ -197,7 +197,7 @@ async (page) => {
   const searchResults = () => page.locator('section[aria-label="搜索结果"]')
 
   async function reloadSettingsPage() {
-    await page.goto('http://127.0.0.1:4173/settings?group=deployment', { waitUntil: 'domcontentloaded' })
+    await page.goto('http://127.0.0.1:4173/smc/settings?group=deployment', { waitUntil: 'domcontentloaded' })
     await modeCard().waitFor({ state: 'visible' })
   }
 
@@ -268,7 +268,7 @@ async (page) => {
   assert(await page.locator('#settings-search').inputValue() === '', 'search should clear after focusing the read-only row')
 
   // Cross-group search also jumps to a managed row in the deployment group.
-  await page.goto('http://127.0.0.1:4173/settings?group=review', { waitUntil: 'domcontentloaded' })
+  await page.goto('http://127.0.0.1:4173/smc/settings?group=review', { waitUntil: 'domcontentloaded' })
   await page.locator('#settings-search').fill('FRONTEND_PORT')
   await searchResults().getByRole('button', { name: /FRONTEND_PORT/ }).click()
   await page.waitForFunction(() => document.activeElement?.id === 'setting-FRONTEND_PORT-field')

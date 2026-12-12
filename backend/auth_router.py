@@ -4,7 +4,7 @@ import os
 import re
 from hashlib import sha256
 from hmac import compare_digest
-from threading import BoundedSemaphore, Lock
+from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -20,8 +20,9 @@ from services.runtime_settings.boundary import request_authority, request_client
 
 
 router = APIRouter(prefix="/auth", tags=["登录认证"])
-COOKIE = "review_session"
-_AUTH_PATHS = {("POST", "/api/auth/login"), ("GET", "/api/auth/session"), ("POST", "/api/auth/logout")}
+COOKIE = "goc_review_session"
+COOKIE_PATH = "/smc_api"
+_AUTH_PATHS = {("POST", "/api/auth/goc"), ("GET", "/api/auth/session"), ("POST", "/api/auth/logout")}
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _LEDGER_TABLES = r"/api/asset-ledger/systems/[^/]+/domains/[^/]+/tables"
 _LEDGER_RECORDS = _LEDGER_TABLES + r"/[^/]+/records"
@@ -35,7 +36,6 @@ _INTEGRATION_ROUTE = re.compile(
     r"/api/integration/v1/(?:systems|systems/\d+|systems/\d+/domains/(?:B|M|S|S-OS)/(?:review-summary|review-runs(?:/\d+(?:/items)?)?|assets/tables(?:/[a-z_]+/records)?))"
 )
 _INTEGRATION_DOC_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
-_password_slots = BoundedSemaphore(2)
 _attempt_lock = Lock()
 _attempts = {}
 _integration_attempts = {}
@@ -48,18 +48,6 @@ def _failure(error):
     return JSONResponse({"detail": {"code": error.code, "message": str(error)}}, status_code=error.status, headers=headers)
 
 
-def _unavailable():
-    return _failure(auth.AuthError(503, "AUTH_UNAVAILABLE", "登录服务暂不可用，请稍后重试。"))
-
-
-def _loopback(address):
-    try:
-        parsed = ipaddress.ip_address(address)
-        return (getattr(parsed, "ipv4_mapped", None) or parsed).is_loopback
-    except ValueError:
-        return False
-
-
 def _request_context(request):
     authority = request_authority(request)
     try:
@@ -67,11 +55,10 @@ def _request_context(request):
         host = url.hostname or ""
         url.port
     except ValueError:
-        return False, False, ""
+        return False, ""
     if url.username or url.password or url.path or url.query or url.fragment or not host:
-        return False, False, ""
-    local = _loopback(request_client_address(request)) and (host == "localhost" or _loopback(host))
-    return local, url.scheme == "https", authority
+        return False, ""
+    return url.scheme == "https", authority
 
 
 def _allow_origin(request, authority):
@@ -100,16 +87,16 @@ class AuthenticationMiddleware:
             else:
                 token = request.cookies.get(COOKIE)
                 session = await run_in_threadpool(auth.read_session, self.session_factory, token) if token else None
-                if (method, path) not in _AUTH_PATHS:
-                    if session is None:
-                        raise auth.login_required()
-                    if session.limited and (method, path) != ("POST", "/api/auth/password"):
-                        raise auth.AuthError(403, "AUTH_PASSWORD_CHANGE_REQUIRED", "请先修改初始或临时密码。")
+                if (method, path) not in _AUTH_PATHS and session is None:
+                    raise auth.login_required()
                 request.state.auth_session = session
         except auth.AuthError as error:
             return await _failure(error)(scope, receive, send)
         except SQLAlchemyError:
-            return await _unavailable()(scope, receive, send)
+            response = _failure(auth.unavailable())
+            if method == "POST" and (method, path) in _AUTH_PATHS:
+                response = _cookie_response(request, error=auth.unavailable())
+            return await response(scope, receive, send)
 
         async def no_cache(message):
             if message["type"] == "http.response.start":
@@ -119,7 +106,7 @@ class AuthenticationMiddleware:
         return await self.app(scope, receive, no_cache)
 
     def _check_transport(self, request, path):
-        _, secure, authority = _request_context(request)
+        secure, authority = _request_context(request)
         service = bool(request.headers.get("authorization"))
         if not secure and service and not path.startswith(_INTEGRATION_ROOT):
             raise auth.AuthError(403, "AUTH_HTTPS_REQUIRED", "台账服务凭证须通过 HTTPS 使用。")
@@ -204,37 +191,42 @@ def _limit_integration_request(token_digest, address):
 def _state(session=None):
     if session is None:
         return {"state": "anonymous"}
-    return {"state": session.state, "username": auth.ADMIN}
+    return {"state": "authenticated", "username": session.username,
+            "display_name": session.display_name, "user_id": session.user_id}
 
 
-def _result(request, issued=None, *, clear=False):
-    response = JSONResponse(_state(issued[0] if issued else None), headers={"Cache-Control": "no-store"})
-    _, secure, _ = _request_context(request)
+def _cookie_response(request, issued=None, error=None):
+    response = _failure(error) if error else JSONResponse(
+        _state(issued[0] if issued else None), headers={"Cache-Control": "no-store"}
+    )
+    secure, _ = _request_context(request)
+    options = dict(path=COOKIE_PATH, httponly=True, secure=secure, samesite="lax")
     if issued:
-        response.set_cookie(COOKIE, issued[1], max_age=issued[2], httponly=True, secure=secure, samesite="strict")
-    elif clear:
-        response.delete_cookie(COOKIE, httponly=True, secure=secure, samesite="strict")
+        response.set_cookie(COOKIE, issued[1], max_age=issued[2], **options)
+    else:
+        response.delete_cookie(COOKIE, **options)
     return response
 
 
-async def _payload(request, required, optional=()):
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+async def _token(request):
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
         raise auth.AuthError(415, "AUTH_INVALID_INPUT", "请求须使用 JSON。")
     content = bytearray()
     async for piece in request.stream():
-        if len(content) + len(piece) > 8192:
+        if len(content) + len(piece) > 16384:
             raise auth.AuthError(413, "AUTH_INVALID_INPUT", "请求内容过长。")
         content.extend(piece)
     try:
-        values = json.loads(content)
-    except (ValueError, UnicodeError, RecursionError):
-        values = None
-    if not isinstance(values, dict) or any(not isinstance(values.get(field), str) for field in required):
-        raise auth.AuthError(422, "AUTH_INVALID_INPUT", "请填写所需字段。")
-    for field in (*required, *optional):
-        if field in values and (not isinstance(values[field], str) or len(values[field]) > auth.MAX_PASSWORD_LENGTH):
-            raise auth.AuthError(422, "AUTH_INVALID_INPUT", "请检查输入长度。")
-    return values
+        values = json.loads(content.decode("utf-8"), object_pairs_hook=auth.unique_object)
+        if not isinstance(values, dict) or set(values) != {"snc_token"}:
+            raise ValueError
+        token = values["snc_token"]
+        if (not isinstance(token, str) or not 1 <= len(token.encode()) <= 8192
+                or not token.isprintable() or any(c.isspace() for c in token)):
+            raise ValueError
+        return token
+    except (ValueError, RecursionError):
+        raise auth.AuthError(400, "AUTH_INVALID_INPUT", "登录参数无效，请从 GOC 菜单重新进入。") from None
 
 
 def _limit_attempt(address):
@@ -244,35 +236,25 @@ def _limit_attempt(address):
             if now - started >= 60:
                 del _attempts[key]
         started, count = _attempts.get(address, (now, 0))
-        if count >= 10 or (address not in _attempts and len(_attempts) >= 1024):
+        if count >= 120 or (address not in _attempts and len(_attempts) >= 1024):
             raise auth.AuthError(429, "AUTH_RATE_LIMITED", "请求过于频繁，请 1 分钟后再试。")
         _attempts[address] = (started, count + 1)
 
 
-async def _password_work(function, *args, **kwargs):
-    if not _password_slots.acquire(blocking=False):
-        raise auth.AuthError(429, "AUTH_RATE_LIMITED", "请求过于频繁，请稍后再试。")
+@router.post("/goc")
+async def goc_login(request: Request):
+    factory = request.app.state.auth_session_factory
     try:
-        return await run_in_threadpool(function, *args, **kwargs)
-    finally:
-        _password_slots.release()
-
-
-@router.post("/login")
-async def login(request: Request):
-    try:
+        # Commit revocation separately: a failed exchange must not restore the old user.
+        await run_in_threadpool(auth.logout, factory, request.state.auth_session)
         _limit_attempt(request_client_address(request))
-        values = await _payload(request, ("username", "password"))
-        local, _, _ = _request_context(request)
-        issued = await _password_work(
-            auth.login, request.app.state.auth_session_factory, values["username"], values["password"],
-            local=local, previous=request.state.auth_session,
-        )
-        return _result(request, issued)
+        identity = await auth.verify_snc_token(await _token(request))
+        issued = await run_in_threadpool(auth.issue, factory, identity)
+        return _cookie_response(request, issued)
     except auth.AuthError as error:
-        return _failure(error)
+        return _cookie_response(request, error=error)
     except SQLAlchemyError:
-        return _unavailable()
+        return _cookie_response(request, error=auth.unavailable())
 
 
 @router.get("/session")
@@ -280,27 +262,10 @@ def session_status(request: Request):
     return JSONResponse(_state(request.state.auth_session), headers={"Cache-Control": "no-store"})
 
 
-@router.post("/password")
-async def password(request: Request):
-    try:
-        _limit_attempt(request_client_address(request))
-        values = await _payload(request, ("new_password", "confirm_password"), ("current_password",))
-        local, _, _ = _request_context(request)
-        issued = await _password_work(
-            auth.change_password, request.app.state.auth_session_factory, request.state.auth_session,
-            values.get("current_password"), values["new_password"], values["confirm_password"], local=local,
-        )
-        return _result(request, issued, clear=True)
-    except auth.AuthError as error:
-        return _failure(error)
-    except SQLAlchemyError:
-        return _unavailable()
-
-
 @router.post("/logout")
 def logout(request: Request):
     try:
         auth.logout(request.app.state.auth_session_factory, request.state.auth_session)
     except SQLAlchemyError:
-        return _unavailable()
-    return _result(request, clear=True)
+        return _cookie_response(request, error=auth.unavailable())
+    return _cookie_response(request)

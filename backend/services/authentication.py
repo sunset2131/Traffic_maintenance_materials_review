@@ -1,24 +1,21 @@
+import asyncio
+import json
+import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from hashlib import scrypt, sha256
-from hmac import compare_digest
-import re
-from secrets import token_bytes, token_urlsafe
+from hashlib import sha256
+from secrets import token_urlsafe
+from urllib.parse import urlsplit
 
-from sqlalchemy import delete, insert, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+import httpx
+from sqlalchemy import delete, insert, select
 
-from db.auth_models import accounts, sessions
+from db.auth_models import goc_sessions as sessions
 
 
-ADMIN = "admin"
-INITIAL_PASSWORD = "admin"
-MIN_PASSWORD_LENGTH = 8
-MAX_PASSWORD_LENGTH = 128
-RESTRICTED_TTL = 10 * 60
 SESSION_TTL = 8 * 60 * 60
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
-_DUMMY_HASH = "scrypt$" + "00" * 16 + "$" + "00" * 32
 
 
 class AuthError(ValueError):
@@ -29,143 +26,108 @@ class AuthError(ValueError):
 
 
 def login_required():
-    return AuthError(401, "AUTH_REQUIRED", "请重新登录。")
+    return AuthError(401, "AUTH_REQUIRED", "请从 GOC 菜单重新进入。")
 
 
-def invalid_credentials():
-    return AuthError(401, "AUTH_INVALID_CREDENTIALS", "账号或密码错误。")
+def unavailable():
+    return AuthError(503, "AUTH_UNAVAILABLE", "登录服务暂不可用，请稍后从 GOC 重新进入。")
 
 
-def validate_new_password(password, confirmation):
-    if password != confirmation:
-        raise AuthError(422, "AUTH_PASSWORD_MISMATCH", "两次输入的新密码不一致。")
-    if (not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH
-            or any(0xD800 <= ord(char) <= 0xDFFF for char in password)):
-        raise AuthError(422, "AUTH_PASSWORD_LENGTH", f"新密码须包含 {MIN_PASSWORD_LENGTH} 至 {MAX_PASSWORD_LENGTH} 个字符。")
-    if not (re.search(r"[A-Z]", password) and re.search(r"[a-z]", password)):
-        raise AuthError(422, "AUTH_PASSWORD_CASE", "新密码须包含至少一个大写和一个小写英文字母。")
+def _bad_response():
+    return AuthError(502, "GOC_BAD_RESPONSE", "鉴权服务响应异常，请联系管理员。")
 
 
-def _derive(password, salt):
-    return scrypt(password.encode("utf-8"), salt=salt, n=2**15, r=8, p=3, maxmem=64 * 1024**2, dklen=32)
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate field")
+    return result
 
 
-def hash_password(password):
-    salt = token_bytes(16)
-    return f"scrypt${salt.hex()}${_derive(password, salt).hex()}"
+def _identity(body):
+    result = json.loads(body.decode("utf-8"), object_pairs_hook=unique_object)
+    if not isinstance(result, dict) or set(result) != {"user_id", "username", "display_name"}:
+        raise _bad_response()
+    for key, value in result.items():
+        if key == "user_id" and value is None:
+            continue
+        if not isinstance(value, str) or not value.strip() or not value.isprintable():
+            raise _bad_response()
+    return result
 
 
-def _matches(password, stored):
-    if len(password) > MAX_PASSWORD_LENGTH or any(0xD800 <= ord(char) <= 0xDFFF for char in password):
-        return False
-    algorithm, salt, digest = stored.split("$", 2)
-    return algorithm == "scrypt" and compare_digest(_derive(password, bytes.fromhex(salt)), bytes.fromhex(digest))
-
-
-def _digest(token):
-    return sha256(token.encode("ascii")).hexdigest() if token and _TOKEN_PATTERN.fullmatch(token) else None
+async def verify_snc_token(token, *, transport=None):
+    base = os.getenv("GOC_AUTH_SERVICE_URL", "http://goc-auth:8000").rstrip("/")
+    key = os.getenv("GOC_AUTH_CLIENT_KEY", "")
+    try:
+        parsed = urlsplit(base)
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.port == 0
+                or parsed.username is not None or parsed.path or parsed.query or parsed.fragment
+                or len(key) < 32 or not all(33 <= ord(c) <= 126 for c in key)):
+            raise unavailable()
+        async with asyncio.timeout(8), httpx.AsyncClient(
+            timeout=8, follow_redirects=False, trust_env=False, transport=transport
+        ) as client:
+            async with client.stream("POST", base + "/v1/auth/verify", json={"snc_token": token},
+                                     headers={"Authorization": "Bearer " + key, "Accept-Encoding": "identity"}) as res:
+                if res.status_code in (401, 503):
+                    raise unavailable()
+                if res.status_code == 504:
+                    raise AuthError(504, "GOC_TIMEOUT", "GOC 验证超时，请重新进入。")
+                if res.status_code not in (200, 403, 502) or res.headers.get("content-encoding", "identity") != "identity":
+                    raise _bad_response()
+                body = bytearray()
+                async for part in res.aiter_bytes():
+                    if len(body) + len(part) > 256 * 1024:
+                        raise _bad_response()
+                    body.extend(part)
+                if res.status_code != 200:
+                    error = json.loads(body, object_pairs_hook=unique_object)
+                    if res.status_code == 403 and error == {"detail": {"code": "GOC_TOKEN_INVALID"}}:
+                        raise AuthError(401, "GOC_TOKEN_INVALID", "GOC 登录已失效，请从菜单重新进入。")
+                    if res.status_code == 502 and error == {"detail": {"code": "GOC_UNAVAILABLE"}}:
+                        raise AuthError(502, "GOC_UNAVAILABLE", "GOC 暂不可用，请稍后重新进入。")
+                    raise _bad_response()
+                return _identity(body)
+    except AuthError:
+        raise
+    except (TimeoutError, httpx.TimeoutException):
+        raise AuthError(504, "GOC_TIMEOUT", "登录服务响应超时，请重新进入。") from None
+    except (OSError, httpx.HTTPError, httpx.InvalidURL):
+        raise unavailable() from None
+    except (ValueError, RecursionError):
+        raise _bad_response() from None
 
 
 @dataclass(frozen=True)
 class Session:
     digest: str
-    limited: bool
-
-    @property
-    def state(self):
-        return "password_change_required" if self.limited else "authenticated"
-
-
-def _issue(db, limited):
-    token = token_urlsafe(32)
-    now = datetime.now(UTC)
-    ttl = RESTRICTED_TTL if limited else SESSION_TTL
-    digest = _digest(token)
-    db.execute(delete(sessions).where(sessions.c.expires_at <= now))
-    db.execute(insert(sessions).values(digest=digest, username=ADMIN, expires_at=now + timedelta(seconds=ttl)))
-    return Session(digest, limited), token, ttl
-
-
-def _account(db):
-    return db.execute(select(accounts).where(accounts.c.username == ADMIN).with_for_update()).mappings().one_or_none()
-
-
-def _read_session(db, digest):
-    if not digest:
-        return None
-    limited = db.execute(
-        select(accounts.c.must_change_password).join(sessions).where(
-            sessions.c.digest == digest, sessions.c.expires_at > datetime.now(UTC),
-        )
-    ).scalar_one_or_none()
-    return Session(digest, limited) if limited is not None else None
+    user_id: str | None
+    username: str
+    display_name: str
 
 
 def read_session(session_factory, token):
-    digest = _digest(token)
-    if not digest:
+    if not token or not _TOKEN_PATTERN.fullmatch(token):
         return None
+    digest = sha256(token.encode("ascii")).hexdigest()
     with session_factory() as db:
-        return _read_session(db, digest)
+        row = db.execute(select(sessions).where(
+            sessions.c.digest == digest, sessions.c.expires_at > datetime.now(UTC),
+        )).mappings().one_or_none()
+        return Session(digest, row["user_id"], row["username"], row["display_name"]) if row else None
 
 
-def initialize_admin(session_factory):
-    statement = pg_insert(accounts).values(
-        username=ADMIN, password_hash=hash_password(INITIAL_PASSWORD), must_change_password=True,
-    ).on_conflict_do_nothing(index_elements=[accounts.c.username]).returning(accounts.c.username)
+def issue(session_factory, identity):
+    token = token_urlsafe(32)
+    digest = sha256(token.encode("ascii")).hexdigest()
+    now = datetime.now(UTC)
     with session_factory.begin() as db:
-        return db.scalar(statement) is not None
-
-
-def _replace_password(db, password, *, temporary):
-    db.execute(update(accounts).where(accounts.c.username == ADMIN).values(
-        password_hash=hash_password(password), must_change_password=temporary,
-    ))
-    db.execute(delete(sessions).where(sessions.c.username == ADMIN))
-
-
-def reset_admin(session_factory, password, confirmation):
-    validate_new_password(password, confirmation)
-    with session_factory.begin() as db:
-        account = _account(db)
-        if account is None:
-            raise AuthError(409, "AUTH_NOT_INITIALIZED", "请先初始化管理员。")
-        if _matches(password, account["password_hash"]):
-            raise AuthError(422, "AUTH_PASSWORD_REUSED", "临时密码须与当前密码不同。")
-        _replace_password(db, password, temporary=True)
-
-
-def login(session_factory, username, password, *, local, previous):
-    with session_factory.begin() as db:
-        account = _account(db)
-        matches = _matches(password, account["password_hash"] if account and username == ADMIN else _DUMMY_HASH)
-        if not account or username != ADMIN or not matches:
-            raise invalid_credentials()
-        limited = account["must_change_password"]
-        if limited and not local:
-            raise AuthError(403, "AUTH_BOOTSTRAP_LOCAL_ONLY", "请在服务器本机登录并修改初始或临时密码。")
-        if previous is not None:
-            db.execute(delete(sessions).where(sessions.c.digest == previous.digest))
-        return _issue(db, limited)
-
-
-def change_password(session_factory, session, current, password, confirmation, *, local):
-    validate_new_password(password, confirmation)
-    with session_factory.begin() as db:
-        account = _account(db)
-        verified = _read_session(db, session.digest)
-        if verified is None:
-            raise login_required()
-        if verified.limited and not local:
-            raise AuthError(403, "AUTH_BOOTSTRAP_LOCAL_ONLY", "请在服务器本机完成首次改密。")
-        if not verified.limited and (current is None or not _matches(current, account["password_hash"])):
-            raise AuthError(422, "AUTH_CURRENT_PASSWORD_INVALID", "当前密码错误。")
-        if _matches(password, account["password_hash"]):
-            raise AuthError(422, "AUTH_PASSWORD_REUSED", "新密码须与当前密码不同。")
-        _replace_password(db, password, temporary=False)
-        if verified.limited:
-            return _issue(db, False)
-    return None
+        db.execute(delete(sessions).where(sessions.c.expires_at <= now))
+        db.execute(insert(sessions).values(
+            digest=digest, expires_at=now + timedelta(seconds=SESSION_TTL), **identity,
+        ))
+    return Session(digest, **identity), token, SESSION_TTL
 
 
 def logout(session_factory, session):

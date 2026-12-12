@@ -1,6 +1,7 @@
 """Serve the built frontend and stream same-origin API requests to the backend."""
 import logging
 import asyncio
+import ipaddress
 import os
 import time
 import uuid
@@ -14,7 +15,7 @@ import httpx
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.requests import ClientDisconnect
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
@@ -52,6 +53,7 @@ class FrontendFiles(StaticFiles):
         response = await super().get_response(path, scope)
         if response.headers.get("content-type", "").startswith("text/html"):
             response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
         elif path.replace("\\", "/").startswith("assets/"):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
@@ -88,7 +90,7 @@ def check_frontend_build(dist_dir=None):
         url = urlsplit(source)
         if url.scheme or url.netloc:
             continue
-        asset = (dist_dir / unquote(url.path).lstrip("/")).resolve()
+        asset = (dist_dir / unquote(url.path).removeprefix("/smc/").lstrip("/")).resolve()
         if not asset.is_relative_to(dist_dir) or not asset.is_file():
             raise RuntimeError(f"Missing or invalid frontend asset {source!r} referenced by {index}")
     return dist_dir
@@ -129,6 +131,11 @@ def _public_origin():
         raise ValueError("TLS_ENABLED must be true or false.")
     scheme = "http" if mode == "false" else "https"
     origin = urlsplit(public_origin)
+    if os.getenv("FRONTEND_BEHIND_PROXY") == "true":
+        if mode != "false" or not os.getenv("SETTINGS_TRUSTED_PROXY_CIDRS", "").strip():
+            raise ValueError("External Nginx requires the HTTP listener and trusted proxy CIDRs.")
+        if origin.scheme in {"http", "https"}:
+            scheme = origin.scheme
     if (origin.scheme != scheme or not origin.hostname or origin.username is not None
             or origin.port == 0 or origin.netloc.endswith(":")
             or any(c.isspace() or c == "\\" for c in public_origin)
@@ -141,9 +148,10 @@ def _tls_files():
     cert = os.environ.get("FRONTEND_TLS_CERT") or None
     key = os.environ.get("FRONTEND_TLS_KEY") or None
     origin = _public_origin()
-    if bool(cert) != bool(key) or (origin.startswith("https://") and not cert):
+    external_tls = os.getenv("FRONTEND_BEHIND_PROXY") == "true"
+    if bool(cert) != bool(key) or (origin.startswith("https://") and not cert and not external_tls):
         raise RuntimeError("Provide the frontend TLS certificate and private key together.")
-    if origin.startswith("http://") and cert:
+    if (origin.startswith("http://") or external_tls) and cert:
         raise RuntimeError("Remove frontend TLS files when TLS_ENABLED=false.")
     return cert, key
 
@@ -151,6 +159,7 @@ def _tls_files():
 def create_frontend_app(dist_dir=None, api_target=None, transport=None):
     dist_dir = check_frontend_build(dist_dir)
     public_origin = _public_origin()
+    behind_proxy = os.getenv("FRONTEND_BEHIND_PROXY") == "true"
     # Container-local setup uses the same listener as the public UI.
     local_origin = f"{urlsplit(public_origin).scheme}://localhost:{os.environ.get('FRONTEND_PORT', '8000')}"
     api_target = (api_target or os.environ.get("VITE_API_PROXY_TARGET") or f"http://127.0.0.1:{BACKEND_PORT}").rstrip("/")
@@ -169,11 +178,37 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
             yield
 
     async def proxy_api(request):
+        peer = request.client.host if request.client else ""
+        host = request.headers.get("host", "").lower()
+        protocol = request.headers.get("x-forwarded-proto", "")
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if behind_proxy:
+            # Only the configured edge may set the original scheme and a single client IP.
+            authority = proxy_authority(peer, "", host, protocol)
+            try:
+                address = str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                return JSONResponse({"detail": "Invalid proxy address"}, status_code=400)
+            if not public_origin or authority != public_origin:
+                return JSONResponse({"detail": "Invalid proxy origin"}, status_code=400)
+        else:
+            if public_origin:
+                forwarded = protocol = ""
+            authority = proxy_authority(peer, request.url.scheme, host, protocol)
+            address = proxy_client_address(peer, forwarded)
+            if protocol and not forwarded and authority.startswith(f"{protocol}://"):
+                address = "unknown"
         if public_origin:
             local = request.client and request.client.host in {"127.0.0.1", "::1"}
-            authority = f"{request.url.scheme}://{request.headers.get('host', '').lower()}"
             if authority != public_origin and not (local and authority == local_origin):
                 return JSONResponse({"detail": "Invalid request host"}, status_code=400)
+        external_api = request.url.path == "/smc_api" or request.url.path.startswith("/smc_api/")
+        if external_api:
+            raw = request.scope["raw_path"]
+            if raw != b"/smc_api" and not raw.startswith(b"/smc_api/"):
+                return JSONResponse({"detail": "Invalid API path"}, status_code=400)
+            request = Request({**request.scope, "path": "/api" + request.scope["path"][8:],
+                               "raw_path": b"/api" + raw[8:]}, receive=request.receive)
         started = time.monotonic()
         request_id = uuid.uuid4().hex
         raw_path = request.scope["raw_path"].decode("ascii")
@@ -215,16 +250,8 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
             content=content,
         )
         for key in ("x-settings-client", "x-settings-authority", "forwarded", "x-forwarded-for",
-                    "x-forwarded-host", "x-forwarded-proto", "x-upload-admission"):
+                    "x-forwarded-host", "x-forwarded-proto", "x-upload-admission", "referer"):
             upstream_request.headers.pop(key, None)
-        peer = request.client.host if request.client else ""
-        # With a fixed public origin, this process is the first trusted hop.
-        forwarded = "" if public_origin else request.headers.get("x-forwarded-for", "")
-        protocol = "" if public_origin else request.headers.get("x-forwarded-proto", "")
-        authority = proxy_authority(peer, request.url.scheme, request.headers.get("host", ""), protocol)
-        address = proxy_client_address(peer, forwarded)
-        if protocol and not forwarded and authority.startswith(f"{protocol}://"):
-            address = "unknown"
         upstream_request.headers["x-settings-client"] = address or "unknown"
         upstream_request.headers["x-settings-authority"] = authority
         admission_headers = {name: upstream_request.headers[name] for name in (
@@ -295,6 +322,9 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
 
         response = StreamingResponse(response_stream(), status_code=upstream.status_code, background=BackgroundTask(upstream.aclose))
         response.raw_headers = _forward_headers(upstream.headers)
+        location = response.headers.get("location", "")
+        if external_api and location.startswith("/api/"):
+            response.headers["location"] = "/smc_api/" + location[5:]
         return response
 
     frontend_files = FrontendFiles(directory=dist_dir, html=True)
@@ -306,6 +336,12 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
     return Starlette(
         lifespan=lifespan,
         routes=[
+            Route("/smc_api", proxy_api, methods=PROXY_METHODS),
+            Route("/smc_api/{path:path}", proxy_api, methods=PROXY_METHODS),
+            Route("/smc", settings_page, methods=["GET", "HEAD"]),
+            Route("/smc/settings", settings_page, methods=["GET", "HEAD"]),
+            Route("/smc/settings/", settings_page, methods=["GET", "HEAD"]),
+            Mount("/smc", app=static_app),
             Route("/api", proxy_api, methods=PROXY_METHODS),
             Route("/api/{path:path}", proxy_api, methods=PROXY_METHODS),
             Route("/settings", settings_page, methods=["GET", "HEAD"]),
@@ -323,6 +359,7 @@ if __name__ == "__main__":
         host=os.environ.get("FRONTEND_HOST", "127.0.0.1"),
         port=int(os.environ.get("FRONTEND_PORT", "8000")),
         proxy_headers=False,
+        access_log=False,
         ssl_certfile=cert,
         ssl_keyfile=key,
     )

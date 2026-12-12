@@ -1,66 +1,90 @@
 <template>
   <App
     v-if="state === 'authenticated'"
-    v-show="!changingPassword"
-    :username="username"
-    @change-password="openPasswordChange"
+    :key="appKey"
+    :username="displayName"
+    :account="username"
     @logout="signOut"
   />
-  <AuthForm
-    v-if="formMode"
-    :key="formMode"
-    :mode="formMode"
-    :username="username"
-    :busy="Boolean(action)"
-    :error="formError"
-    :notice="notice"
-    :notice-tone="noticeTone"
-    @submit="submitForm"
-    @clear-error="clearFormError"
-    @cancel="closePasswordChange"
-    @logout="signOut"
-  />
-  <main v-else-if="state === 'checking'" class="auth-checking flex h-full overflow-y-auto px-4 py-8">
+
+  <main v-else class="auth-checking flex h-full overflow-y-auto px-4 py-8">
     <section
-      class="m-auto w-full max-w-[380px] rounded-[20px] border border-white/90 bg-white/90 p-7 text-center shadow-[0_1px_2px_rgba(15,23,42,0.04),0_20px_44px_-20px_rgba(15,23,42,0.16)] backdrop-blur-md"
-      aria-label="登录状态校验"
+      class="m-auto w-full max-w-[420px] rounded-[20px] border border-white/90 bg-white/90 p-7 text-center shadow-[0_1px_2px_rgba(15,23,42,0.04),0_20px_44px_-20px_rgba(15,23,42,0.16)] backdrop-blur-md"
+      aria-label="GOC 登录状态"
     >
-      <div class="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl border border-blue-200/70 bg-blue-50/90 text-[color:var(--color-primary-dark)] shadow-xs">
-        <AlertCircle v-if="checkError" :size="20" class="text-rose-500" aria-hidden="true" />
+      <div
+        class="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl border shadow-xs"
+        :class="hasProblem
+          ? 'border-rose-200/70 bg-rose-50/90 text-rose-500'
+          : 'border-blue-200/70 bg-blue-50/90 text-[color:var(--color-primary-dark)]'"
+      >
+        <AlertCircle v-if="hasProblem" :size="20" aria-hidden="true" />
         <ShieldCheck v-else :size="20" aria-hidden="true" />
       </div>
+
       <p class="text-[15px] font-bold tracking-tight text-slate-900">纳管材料预审平台</p>
 
-      <template v-if="checkError">
-        <p role="alert" class="mt-3 rounded-[var(--radius-ctl)] border border-rose-200/80 bg-rose-50/85 px-3.5 py-2.5 text-left text-xs leading-5 text-rose-700">
-          {{ checkError }}
+      <p v-if="state === 'checking'" role="status" class="mt-3 inline-flex items-center justify-center gap-2 text-xs font-medium text-slate-500">
+        <LoaderCircle :size="14" class="animate-spin text-blue-500" aria-hidden="true" />
+        正在校验 GOC 登录状态…
+      </p>
+
+      <template v-else>
+        <p class="mt-2 text-[13px] leading-5 text-slate-500">
+          {{ state === 'error' ? '暂时无法确认登录状态。' : '当前未登录本平台。' }}
         </p>
-        <button type="button" class="btn btn-primary mt-4 h-10 w-full justify-center text-sm" @click="refreshSession(true)">
-          <RefreshCw :size="14" aria-hidden="true" />
-          重新检查连接
+
+        <p
+          v-if="errorMessage"
+          role="alert"
+          class="mt-3 rounded-[var(--radius-ctl)] border border-rose-200/80 bg-rose-50/85 px-3.5 py-2.5 text-left text-xs leading-5 text-rose-700"
+        >
+          {{ errorMessage }}
+        </p>
+
+        <p
+          v-else-if="notice"
+          role="status"
+          class="mt-3 rounded-[var(--radius-ctl)] border border-blue-200/80 bg-blue-50/85 px-3.5 py-2.5 text-left text-xs leading-5 text-blue-800"
+        >
+          {{ notice }}
+        </p>
+
+        <p v-if="entryBlocked" class="mt-3 text-xs leading-5 text-slate-500">
+          请关闭本页后，从 GOC 菜单重新进入本平台。
+        </p>
+        <p v-else class="mt-3 text-xs leading-5 text-slate-500">
+          本平台不提供本地密码登录；账号与权限以 GOC 为准。请从 GOC 菜单进入本平台。
+        </p>
+
+        <button
+          v-if="canRetry"
+          type="button"
+          class="btn btn-primary mt-4 h-10 w-full justify-center text-sm"
+          :disabled="busy"
+          @click="retryCheck"
+        >
+          <LoaderCircle v-if="busy" :size="14" class="animate-spin" aria-hidden="true" />
+          <RefreshCw v-else :size="14" aria-hidden="true" />
+          重新检查登录状态
         </button>
       </template>
-
-      <p v-else role="status" class="mt-3 inline-flex items-center justify-center gap-2 text-xs font-medium text-slate-500">
-        <LoaderCircle :size="14" class="animate-spin text-blue-500" aria-hidden="true" />
-        正在校验登录状态…
-      </p>
     </section>
   </main>
 
   <Transition name="fade-up">
     <div
-      v-if="state === 'authenticated' && !changingPassword && formError"
+      v-if="state === 'authenticated' && transientError"
       role="alert"
       class="glass-panel fixed right-5 bottom-5 z-50 flex max-w-md items-center gap-3 rounded-2xl border border-rose-200/80 px-4 py-3 text-sm text-rose-800 shadow-[var(--shadow-pop)]"
     >
       <AlertCircle :size="17" class="shrink-0 text-rose-500" aria-hidden="true" />
-      <span class="min-w-0 flex-1 leading-5">{{ formError }}</span>
+      <span class="min-w-0 flex-1 leading-5">{{ transientError }}</span>
       <button
         type="button"
         class="btn btn-ghost h-7 w-7 shrink-0 p-0 text-slate-400 hover:text-slate-600"
         aria-label="关闭提示"
-        @click="clearFormError"
+        @click="clearTransientError"
       >
         <X :size="15" aria-hidden="true" />
       </button>
@@ -72,225 +96,377 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { AlertCircle, LoaderCircle, RefreshCw, ShieldCheck, X } from 'lucide-vue-next'
 import {
-  changeAdminPassword, fetchAuthSession, loginAdmin, logoutAdmin, observeBusinessAuthFailure,
+  exchangeGocToken, fetchAuthSession, logoutPlatformSession, observeBusinessAuthFailure,
 } from '../../api'
-import AuthForm from './AuthForm.vue'
+import { rescanEntryToken, takeEntryToken } from '../../auth/entryToken.js'
+import {
+  BLOCKED_ENTRY_MESSAGE, ENTRY_CLEANUP_FAILED_MESSAGE, GOC_ENTRY_HINT, authErrorMessage,
+  isCanceledRequest, normalizeSession,
+} from '../../auth/authSession.js'
+import { forgetUploadSession } from '../../lib/uploadSession.js'
 
 const App = defineAsyncComponent(() => import('../../App.vue'))
-const states = ['anonymous', 'password_change_required', 'authenticated']
+const AUTH_EVENT_KEY = 'smc.auth.event.v1'
+const SESSION_POLL_MS = 30000
+
 const state = ref('checking')
-const username = ref('admin')
-const changingPassword = ref(false)
-const formError = ref('')
-const checkError = ref('')
+const username = ref('')
+const displayName = ref('')
+const userId = ref(null)
+const identityKey = ref('')
+const appKey = ref(0)
+const errorMessage = ref('')
 const notice = ref('')
-const noticeTone = ref('info')
 const action = ref('')
-let check = null
+const entryBlocked = ref(false)
+const transientError = ref('')
+
+let requestSeq = 0
+let activeRequest = null
 let timer = null
-let errorToastTimer = null
+let transientTimer = null
+let channel = null
 let unobserve = null
-let stateBeforeCache = null
+let mounted = false
 
-const formMode = computed(() => {
-  if (state.value === 'anonymous') return 'login'
-  if (state.value === 'password_change_required') return 'initial'
-  if (state.value === 'authenticated' && changingPassword.value) return 'change'
-  return ''
-})
+const busy = computed(() => Boolean(action.value))
+const hasProblem = computed(() => state.value !== 'checking'
+  && (Boolean(errorMessage.value) || state.value === 'error' || entryBlocked.value))
+const canRetry = computed(() => !entryBlocked.value && state.value !== 'authenticated' && !busy.value)
 
-function clearErrorToastTimer() {
-  if (errorToastTimer !== null) {
-    window.clearTimeout(errorToastTimer)
-    errorToastTimer = null
+function clearTransientError() {
+  if (transientTimer !== null) {
+    window.clearTimeout(transientTimer)
+    transientTimer = null
+  }
+  transientError.value = ''
+}
+
+function setTransientError(message) {
+  if (!message) return
+  if (transientTimer !== null) window.clearTimeout(transientTimer)
+  transientError.value = message
+  transientTimer = window.setTimeout(() => {
+    transientError.value = ''
+    transientTimer = null
+  }, 8000)
+}
+
+function beginRequest(kind) {
+  activeRequest?.controller.abort()
+  const request = { serial: ++requestSeq, kind, controller: new AbortController() }
+  activeRequest = request
+  return request
+}
+
+function isCurrent(request) {
+  return mounted && request.serial === requestSeq && !request.controller.signal.aborted
+}
+
+function finishRequest(request) {
+  if (request.serial !== requestSeq) return
+  activeRequest = null
+  if (action.value === request.kind) action.value = ''
+}
+
+function cancelActiveRequest() {
+  requestSeq += 1
+  activeRequest?.controller.abort()
+  activeRequest = null
+  action.value = ''
+}
+
+function clearIdentity({ discardUploads = false } = {}) {
+  const hadIdentity = Boolean(identityKey.value) || state.value === 'authenticated'
+  identityKey.value = ''
+  username.value = ''
+  displayName.value = ''
+  userId.value = null
+  if (hadIdentity) {
+    appKey.value += 1
+    // 上一个身份留下的待确认上传记录属于旧会话，不能带到新身份。
+    if (discardUploads) forgetUploadSession()
   }
 }
 
-function clearFormError() {
-  clearErrorToastTimer()
-  formError.value = ''
-}
-
-function setTransientAuthError(message) {
-  clearErrorToastTimer()
-  formError.value = message
-  if (state.value === 'authenticated' && !changingPassword.value && message) {
-    errorToastTimer = window.setTimeout(() => {
-      formError.value = ''
-      errorToastTimer = null
-    }, 6000)
+// 身份只来自后端会话响应。user_id/username 变化都视为换人，重挂整个 App，
+// 避免上一个身份的系统、上传会话或抽屉数据留在页面上。
+function applySession(session) {
+  if (session.state !== 'authenticated') {
+    const hadIdentity = Boolean(identityKey.value) || state.value === 'authenticated'
+    clearIdentity({ discardUploads: hadIdentity })
+    state.value = 'anonymous'
+    errorMessage.value = ''
+    return false
   }
-}
-
-function applySession(session, { previous = state.value, expiredNotice = true, customNotice = '', customTone = 'info' } = {}) {
-  if (!states.includes(session?.state)) throw new Error('Invalid session response')
-  if (session.state !== previous) {
-    changingPassword.value = false
-    clearFormError()
-    if (customNotice) {
-      notice.value = customNotice
-      noticeTone.value = customTone
-    } else if (
-      expiredNotice
-      && session.state === 'anonymous'
-      && (previous === 'authenticated' || previous === 'password_change_required')
-    ) {
-      notice.value = '登录已过期，请重新登录。'
-      noticeTone.value = 'info'
-    } else {
-      notice.value = ''
-      noticeTone.value = 'info'
-    }
-  } else if (customNotice) {
-    notice.value = customNotice
-    noticeTone.value = customTone
+  const previousIdentity = identityKey.value
+  const changed = state.value !== 'authenticated' || previousIdentity !== session.identityKey
+  if (changed) {
+    if (previousIdentity && previousIdentity !== session.identityKey) forgetUploadSession()
+    appKey.value += 1
   }
-  state.value = session.state
-  username.value = session.username || 'admin'
-  checkError.value = ''
+  identityKey.value = session.identityKey
+  username.value = session.username
+  displayName.value = session.displayName
+  userId.value = session.userId
+  state.value = 'authenticated'
+  errorMessage.value = ''
+  return changed
 }
 
-function stopCheck() {
-  check?.controller.abort()
-  check = null
-}
-
-function refreshSession(strict = false) {
-  if (action.value) return
-  if (check) {
-    check.strict ||= strict
-    return
-  }
-  const request = { controller: new AbortController(), strict }
-  check = request
-  checkError.value = ''
-  fetchAuthSession(request.controller.signal).then((session) => {
-    if (check !== request) return
-    applySession(session, { previous: stateBeforeCache ?? state.value })
-    stateBeforeCache = null
-  }).catch((error) => {
-    if (check !== request || (!request.strict && state.value !== 'checking')) return
-    stateBeforeCache ??= state.value
-    state.value = 'checking'
-    checkError.value = error.response?.data?.detail?.code === 'AUTH_HTTPS_REQUIRED'
-      ? '请使用 HTTPS 地址访问平台。首次登录请从服务器本机打开。'
-      : '暂时无法确认登录状态，请检查网络后重试。'
-  }).finally(() => {
-    if (check === request) check = null
-  })
-}
-
-function recheckBusinessSession() {
-  refreshSession(true)
-}
-
-function checkVisibleSession() {
-  if (!document.hidden && state.value !== 'anonymous') refreshSession()
-}
-
-function handlePageHide(event) {
-  if (!event.persisted) return
-  stopCheck()
-  stateBeforeCache = state.value
-  state.value = 'checking'
-  changingPassword.value = false
-  clearFormError()
-}
-
-function handlePageShow(event) {
-  if (event.persisted) refreshSession(true)
-}
-
-function openPasswordChange() {
-  if (action.value) return
-  clearFormError()
-  notice.value = ''
-  changingPassword.value = true
-}
-
-function closePasswordChange() {
-  if (action.value) return
-  changingPassword.value = false
-  clearFormError()
-}
-
-function authError(error, mode) {
-  const status = error.response?.status
-  const detail = error.response?.data?.detail
-  const code = detail?.code
-  if (code === 'AUTH_CURRENT_PASSWORD_INVALID') return '当前密码不正确。'
-  if (code === 'AUTH_BOOTSTRAP_LOCAL_ONLY') return '请在服务器本机登录并修改初始或临时密码。'
-  if (status === 429) return '操作过于频繁，请稍后重试。'
-  if (mode === 'login' && status === 401) return '账号或密码错误。'
-  if (status === 401) return '登录已过期，请重新登录。'
-  if (status === 403) return '当前入口无法执行此操作，请确认使用 HTTPS 和平台页面。'
-  if (code === 'AUTH_PASSWORD_REUSED') return '新密码须与初始密码和当前密码不同。'
-  if (code === 'AUTH_PASSWORD_LENGTH' || code === 'AUTH_PASSWORD_CASE') return detail.message
-  if (status === 400 || status === 422) return mode === 'login' ? '请检查账号和密码。' : '请检查新密码与确认输入。'
-  if (status === 503) return '登录服务暂不可用，请联系服务器管理员。'
-  return mode === 'logout' ? '退出失败，请检查网络后重试。' : '操作暂未完成，请检查网络后重试。'
-}
-
-async function submitForm(payload) {
-  const mode = formMode.value
-  if (!mode || action.value) return
-  stopCheck()
-  action.value = mode
-  clearFormError()
-  notice.value = ''
-  let checkAfterError = false
+function publishAuthChange(kind) {
+  const message = { kind, at: Date.now() }
+  try { channel?.postMessage(message) } catch { /* 频道不可用时靠 focus/轮询兜底 */ }
   try {
-    const session = mode === 'login' ? await loginAdmin(payload) : await changeAdminPassword(payload)
-    applySession(session, {
-      expiredNotice: false,
-      customNotice: mode === 'change' ? '密码已修改，请使用新密码登录。' : '',
-      customTone: mode === 'change' ? 'ok' : 'info',
-    })
+    // 不写 token、不写用户信息；只做一个一次性的跨标签唤醒。
+    window.localStorage.setItem(AUTH_EVENT_KEY, `${kind}:${Date.now()}`)
+    window.localStorage.removeItem(AUTH_EVENT_KEY)
+  } catch { /* 隐私模式下不可用 */ }
+}
+
+async function exchangeEntry(token, { blocked = false, blockedMessage = '' } = {}) {
+  const request = beginRequest('exchange')
+  // 只要本次是 GOC 菜单带 token 进来，就视为一次新的登录事件，丢弃本标签页旧的上传恢复记录。
+  forgetUploadSession()
+  entryBlocked.value = true
+  action.value = 'exchange'
+  state.value = 'checking'
+  errorMessage.value = ''
+  notice.value = ''
+  try {
+    const session = normalizeSession(await exchangeGocToken(token, request.controller.signal))
+    if (!isCurrent(request)) return
+    if (blocked || session.state !== 'authenticated') {
+      entryBlocked.value = true
+      clearIdentity({ discardUploads: true })
+      state.value = 'error'
+      errorMessage.value = blocked ? (blockedMessage || BLOCKED_ENTRY_MESSAGE) : `登录未完成，${GOC_ENTRY_HINT}`
+      return
+    }
+    entryBlocked.value = false
+    applySession(session)
+    notice.value = ''
+    publishAuthChange('login')
   } catch (error) {
-    formError.value = authError(error, mode)
-    checkAfterError = mode !== 'login' && [401, 403].includes(error.response?.status)
+    if (!isCurrent(request) || isCanceledRequest(error)) return
+    // 新 token 换登失败后绝不回退到旧会话/旧用户；必须重新从 GOC 菜单进入。
+    entryBlocked.value = true
+    clearIdentity({ discardUploads: true })
+    state.value = 'error'
+    errorMessage.value = blocked ? (blockedMessage || BLOCKED_ENTRY_MESSAGE) : authErrorMessage(error)
   } finally {
-    action.value = ''
-    if (checkAfterError) refreshSession(true)
+    finishRequest(request)
   }
+}
+
+// 入口只要有凭证参数就一定进入换登/受阻流程，绝不回退到旧会话。
+// 地址栏清理失败时 token 已被替换为空串：用空串请求后端撤销旧会话，并停在该受阻态。
+function handleEntry(entry) {
+  if (!entry?.present) return false
+  const cleanupFailed = Boolean(entry.cleanupFailed)
+  const blocked = cleanupFailed || entry.ambiguous || entry.empty
+  void exchangeEntry(entry.token, {
+    blocked,
+    blockedMessage: cleanupFailed ? ENTRY_CLEANUP_FAILED_MESSAGE : BLOCKED_ENTRY_MESSAGE,
+  })
+  return true
+}
+
+async function runSessionCheck({ initial = false, wasChecking = false } = {}) {
+  const request = beginRequest('session')
+  try {
+    const session = normalizeSession(await fetchAuthSession(request.controller.signal))
+    if (!isCurrent(request)) return
+    if (session.state === 'anonymous') {
+      const wasAuthenticated = state.value === 'authenticated'
+      applySession(session)
+      if (wasAuthenticated) {
+        notice.value = `登录已失效，${GOC_ENTRY_HINT}`
+        publishAuthChange('expired')
+      } else {
+        notice.value = ''
+      }
+      return
+    }
+    applySession(session)
+    notice.value = ''
+  } catch (error) {
+    if (!isCurrent(request) || isCanceledRequest(error)) return
+    if (error?.response?.status === 401) {
+      const wasAuthenticated = state.value === 'authenticated'
+      applySession({ state: 'anonymous' })
+      state.value = 'anonymous'
+      notice.value = `登录已失效，${GOC_ENTRY_HINT}`
+      if (wasAuthenticated) publishAuthChange('expired')
+      return
+    }
+    if (/^Invalid session/.test(String(error?.message || ''))) {
+      // 会话响应结构异常时按失败关闭：不把旧身份继续展示给用户。
+      clearIdentity({ discardUploads: true })
+      state.value = 'error'
+      errorMessage.value = authErrorMessage(error)
+      return
+    }
+    if (state.value === 'authenticated') {
+      setTransientError(authErrorMessage(error))
+      return
+    }
+    if (initial || wasChecking) {
+      state.value = 'error'
+      errorMessage.value = authErrorMessage(error)
+    } else {
+      // 匿名页面的后台轮询失败不覆盖“请从 GOC 菜单进入”的稳定提示。
+      state.value = 'anonymous'
+      errorMessage.value = ''
+    }
+  } finally {
+    finishRequest(request)
+  }
+}
+
+function refreshSession({ force = false, initial = false } = {}) {
+  if (!mounted || entryBlocked.value) return
+  if (activeRequest?.kind === 'exchange' || activeRequest?.kind === 'logout') return
+  if (!force && activeRequest?.kind === 'session') return
+  const wasChecking = state.value === 'checking' || state.value === 'error'
+  if (state.value === 'error') state.value = 'checking'
+  errorMessage.value = ''
+  return runSessionCheck({ initial, wasChecking })
+}
+
+function retryCheck() {
+  if (busy.value || entryBlocked.value) return
+  notice.value = ''
+  state.value = 'checking'
+  refreshSession({ force: true, initial: true })
 }
 
 async function signOut() {
   if (action.value) return
-  stopCheck()
+  const request = beginRequest('logout')
   action.value = 'logout'
-  clearFormError()
-  let checkAfterError = false
+  clearTransientError()
   try {
-    applySession(await logoutAdmin(), { expiredNotice: false })
+    const session = normalizeSession(await logoutPlatformSession(request.controller.signal))
+    if (!isCurrent(request)) return
+    if (session.state !== 'anonymous') {
+      // 后端没给出匿名会话就说明会话可能仍然有效，不能对用户说已经退出。
+      setTransientError('退出未完成，登录状态可能仍然有效，请稍后重试。')
+      return
+    }
+    applySession(session)
+    state.value = 'anonymous'
+    notice.value = ''
+    errorMessage.value = ''
+    publishAuthChange('logout')
   } catch (error) {
-    setTransientAuthError(authError(error, 'logout'))
-    checkAfterError = true
+    if (!isCurrent(request) || isCanceledRequest(error)) return
+    if (error?.response?.status === 401) {
+      // 只有明确的 401 才能认定平台会话已不存在，退出目标已经达成。
+      applySession({ state: 'anonymous' })
+      state.value = 'anonymous'
+      notice.value = ''
+      errorMessage.value = ''
+      publishAuthChange('logout')
+      return
+    }
+    // 403 多半是来源校验未通过，会话可能仍然有效；其他失败也只是退出未完成，提示重试。
+    setTransientError(authErrorMessage(error, { action: 'logout' }))
   } finally {
-    action.value = ''
-    if (checkAfterError) refreshSession(true)
+    finishRequest(request)
   }
 }
 
+function checkVisibleSession() {
+  if (typeof document !== 'undefined' && document.hidden) return
+  if (entryBlocked.value || action.value) return
+  refreshSession()
+}
+
+function handleLocationChange() {
+  const entry = rescanEntryToken()
+  if (handleEntry(entry)) return
+  checkVisibleSession()
+}
+
+function handlePageHide(event) {
+  if (!event.persisted) return
+  const interruptedExchange = activeRequest?.kind === 'exchange'
+  cancelActiveRequest()
+  clearTransientError()
+  if (interruptedExchange) {
+    // 换登被 BFCache 打断时不能丢下旧会话；宁可按失败处理，要求重新从 GOC 菜单进入。
+    entryBlocked.value = true
+    clearIdentity({ discardUploads: true })
+    state.value = 'error'
+    errorMessage.value = `登录未完成，${GOC_ENTRY_HINT}`
+    notice.value = ''
+    return
+  }
+  if (state.value === 'authenticated') {
+    // 只卸下工作台并等待 pageshow 重新校验；保留 identityKey 用于识别回来时是否已经换人。
+    state.value = 'checking'
+    errorMessage.value = ''
+    notice.value = ''
+  }
+}
+
+function handlePageShow(event) {
+  if (!event.persisted) return
+  const entry = rescanEntryToken()
+  if (handleEntry(entry)) return
+  if (entryBlocked.value) return
+  if (state.value === 'error') state.value = 'checking'
+  refreshSession({ force: true, initial: state.value === 'checking' })
+}
+
+function handleOtherTabAuthChange() {
+  if (!mounted || entryBlocked.value || action.value === 'exchange' || action.value === 'logout') return
+  refreshSession({ force: true })
+}
+
+function handleStorage(event) {
+  if (event.key === AUTH_EVENT_KEY && event.newValue) handleOtherTabAuthChange()
+}
+
 onMounted(() => {
-  unobserve = observeBusinessAuthFailure(recheckBusinessSession)
+  mounted = true
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      channel = new BroadcastChannel('smc-auth')
+      channel.onmessage = handleOtherTabAuthChange
+    }
+  } catch {
+    channel = null
+  }
+  unobserve = observeBusinessAuthFailure(() => {
+    if (entryBlocked.value || action.value) return
+    refreshSession({ force: true })
+  })
+  window.addEventListener('storage', handleStorage)
   document.addEventListener('visibilitychange', checkVisibleSession)
   window.addEventListener('focus', checkVisibleSession)
-  window.addEventListener('popstate', checkVisibleSession)
+  window.addEventListener('popstate', handleLocationChange)
   window.addEventListener('pagehide', handlePageHide)
   window.addEventListener('pageshow', handlePageShow)
-  timer = window.setInterval(checkVisibleSession, 30000)
-  refreshSession(true)
+  timer = window.setInterval(checkVisibleSession, SESSION_POLL_MS)
+
+  const entry = takeEntryToken()
+  if (!handleEntry(entry)) refreshSession({ force: true, initial: true })
 })
 
 onBeforeUnmount(() => {
-  stopCheck()
-  clearErrorToastTimer()
+  mounted = false
+  cancelActiveRequest()
+  clearTransientError()
   unobserve?.()
-  window.clearInterval(timer)
+  if (timer !== null) window.clearInterval(timer)
+  try { channel?.close() } catch { /* ignore */ }
+  channel = null
+  window.removeEventListener('storage', handleStorage)
   document.removeEventListener('visibilitychange', checkVisibleSession)
   window.removeEventListener('focus', checkVisibleSession)
-  window.removeEventListener('popstate', checkVisibleSession)
+  window.removeEventListener('popstate', handleLocationChange)
   window.removeEventListener('pagehide', handlePageHide)
   window.removeEventListener('pageshow', handlePageShow)
 })

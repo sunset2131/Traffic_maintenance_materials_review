@@ -110,7 +110,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import {
   BookUser, Boxes, Calculator, CircleCheck, Clock3, Download,
-  KeyRound, LayoutDashboard, ListChecks, PanelRightOpen, Plus, RefreshCw,
+  LayoutDashboard, ListChecks, PanelRightOpen, Plus, RefreshCw,
   Search, Settings, TriangleAlert, X,
 } from 'lucide-vue-next'
 import IconChip from '../ui/IconChip.vue'
@@ -141,7 +141,6 @@ const actionDefinitions = [
   { key: 'upload', label: '投递纳管材料', subtitle: '上传 ZIP 发起新系统或复审任务', icon: Plus, tone: 'primary' },
   { key: 'templates', label: '下载材料模板', subtitle: '打开标准交维模板下载弹窗', icon: Download, tone: 'info' },
   { key: 'refresh', label: '刷新全部数据', subtitle: '重新拉取系统列表、任务与开关状态', icon: RefreshCw, tone: 'neutral' },
-  { key: 'change-password', label: '修改管理员密码', subtitle: '更新当前登录账号密码', icon: KeyRound, tone: 'violet' },
 ]
 
 const sections = computed(() => {

@@ -1,17 +1,13 @@
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, MetaData, String, Table
+from sqlalchemy import Column, DateTime, MetaData, String, Table, Text
 
 
 SCHEMA = "platform_auth"
 metadata = MetaData(schema=SCHEMA)
-accounts = Table(
-    "accounts", metadata,
-    Column("username", String(32), primary_key=True),
-    Column("password_hash", String(128), nullable=False),
-    Column("must_change_password", Boolean, nullable=False),
-)
-sessions = Table(
-    "sessions", metadata,
+goc_sessions = Table(
+    "goc_sessions", metadata,
     Column("digest", String(64), primary_key=True),
-    Column("username", ForeignKey(accounts.c.username, ondelete="CASCADE"), nullable=False),
+    Column("user_id", Text),
+    Column("username", Text, nullable=False),
+    Column("display_name", Text, nullable=False),
     Column("expires_at", DateTime(timezone=True), nullable=False),
 )

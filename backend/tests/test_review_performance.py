@@ -202,7 +202,7 @@ class ReviewPerformanceTest(unittest.TestCase):
 
         async def exercise():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="https://test",
-                                         cookies={"review_session": "fixture"}) as client:
+                                         cookies={"goc_review_session": "fixture"}) as client:
                 pending = [asyncio.create_task(client.get(paths[position % len(paths)])) for position in range(runtime.API_HEAVY_CONCURRENCY)]
                 try:
                     deadline = time.monotonic() + 3
@@ -227,7 +227,7 @@ class ReviewPerformanceTest(unittest.TestCase):
                     self.assertEqual((await client.get(path)).status_code, 200)
 
         with patch.object(main, "SessionLocal", return_value=nullcontext(None)), \
-             patch("auth_router.auth.read_session", return_value=Session("fixture", False)), \
+             patch("auth_router.auth.read_session", return_value=Session("fixture", "101", "alice", "Alice")), \
              patch.object(main, "get_review_run_detail", return_value=large_report), \
              patch.object(main, "get_review_run_raw", return_value=large_report), \
              patch.object(main, "list_milestones", return_value={"items": [], "total": 0}), \
