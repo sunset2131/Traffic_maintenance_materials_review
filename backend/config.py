@@ -11,7 +11,6 @@ from types import MappingProxyType
 from services.runtime_settings.catalog import SettingsError
 from services.runtime_settings.document_service_settings import (
     CONFIG_INVALID,
-    DEPLOYMENT_URL,
     DOCUMENT_SERVICE_FIELDS,
     SNAPSHOT_KEYS,
     TOKEN_FIELD,
@@ -22,6 +21,7 @@ from services.runtime_settings.env_file import read_env_file
 
 # --- 项目根路径 ---
 BASE_DIR = Path(__file__).resolve().parent.parent  # AI-1/
+ENV_FILE = Path(os.environ.get("PLATFORM_ENV_FILE") or BASE_DIR / ".env")
 BACKEND_DIR = Path(__file__).resolve().parent       # AI-1/backend/
 STARTUP_ENV = MappingProxyType(dict(os.environ))
 _settings_provider = None
@@ -65,7 +65,7 @@ def settings_scope(values=None):
 
 def _load_root_env() -> None:
     """Load root .env without overriding real environment variables."""
-    env_path = BASE_DIR / ".env"
+    env_path = ENV_FILE
     if not env_path.exists():
         return
 
@@ -124,9 +124,9 @@ def _database_from_env() -> str:
 _load_root_env()
 
 try:
-    _document_values = resolve_document_settings(STARTUP_ENV, read_env_file(BASE_DIR / ".env").values).snapshot()
+    _document_values = resolve_document_settings(STARTUP_ENV, read_env_file(ENV_FILE).values).snapshot()
 except SettingsError:
-    _document_values = {URL_FIELD: "", TOKEN_FIELD: "", CONFIG_INVALID: True, DEPLOYMENT_URL: ""}
+    _document_values = {URL_FIELD: "", TOKEN_FIELD: "", CONFIG_INVALID: True}
 _deployment_document_settings = MappingProxyType(_document_values)
 
 # --- 上传 & 输出 ---
@@ -252,13 +252,6 @@ HANDOVER_REPLY_TO = os.environ.get("HANDOVER_REPLY_TO", "")
 
 # --- 文本处理 ---
 MAX_TEXT_LENGTH = int(os.environ.get("MAX_TEXT_LENGTH", "8000"))  # 单检查项文本上限（字）
-
-# --- 外部解析工具 ---
-# .doc 旧 Word 格式解析依赖 antiword。为空时自动从 PATH 查找 antiword。
-ANTIWORD_PATH = os.environ.get("ANTIWORD_PATH", "")
-ANTIWORD_MAP = os.environ.get("ANTIWORD_MAP", "UTF-8.txt")
-OFFICE_AUTOMATION_ENABLED = _bool_from_env("OFFICE_AUTOMATION_ENABLED", True)
-OFFICE_AUTOMATION_TIMEOUT = max(10, _int_from_env("OFFICE_AUTOMATION_TIMEOUT", 60))
 
 # --- 域识别 ---
 # BM 域特有目录名（标准化后匹配，命中一个即判为 BM 域）

@@ -19,6 +19,7 @@ from .report_export import get_rectification_items
 PASS_THRESHOLD = 80
 LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 FONT_CANDIDATES = [
+    Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
     Path(r"C:\Windows\Fonts\simhei.ttf"),
     Path(r"C:\Windows\Fonts\NotoSansSC-VF.ttf"),
     Path(r"C:\Windows\Fonts\msyh.ttc"),

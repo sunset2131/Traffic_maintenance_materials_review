@@ -9,9 +9,10 @@ from .document_service_target import normalize_base_url
 URL_FIELD = "DOCUMENT_SERVICE_URL"
 TOKEN_FIELD = "DOCUMENT_SERVICE_TOKEN"
 DOCUMENT_SERVICE_FIELDS = frozenset({URL_FIELD, TOKEN_FIELD})
+COMPOSE_TOKEN_FIELD = "DOCUMENT_SERVICE_DEFAULT_TOKEN"
+COMPOSE_URL = "http://document-service:8000"
 CONFIG_INVALID = "_DOCUMENT_SERVICE_CONFIG_INVALID"
-DEPLOYMENT_URL = "_DOCUMENT_SERVICE_DEPLOYMENT_URL"
-SNAPSHOT_KEYS = frozenset({CONFIG_INVALID, DEPLOYMENT_URL})
+SNAPSHOT_KEYS = frozenset({CONFIG_INVALID})
 
 
 def validate_token(token: str) -> str:
@@ -40,7 +41,6 @@ class DocumentServiceSettings:
     token: str = field(repr=False)
     url_source: str
     token_source: str
-    deployment_url: str
     errors: dict[str, str]
 
     def snapshot(self):
@@ -48,7 +48,6 @@ class DocumentServiceSettings:
             URL_FIELD: self.url,
             TOKEN_FIELD: self.token if not self.errors else "",
             CONFIG_INVALID: bool(self.errors),
-            DEPLOYMENT_URL: self.deployment_url,
         }
 
     def sources(self):
@@ -57,17 +56,19 @@ class DocumentServiceSettings:
 
 def resolve_document_settings(process_env, file_values, overrides=None):
     overrides = overrides if overrides is not None else {}
+    # Treat the bundled service as a file default. Never complete a partial
+    # deployment pair or lock the two fields that administrators can edit.
+    bundled_token = process_env.get(COMPOSE_TOKEN_FIELD)
+    if (bundled_token and DOCUMENT_SERVICE_FIELDS.isdisjoint(process_env)
+            and DOCUMENT_SERVICE_FIELDS.isdisjoint(file_values)):
+        file_values = {URL_FIELD: COMPOSE_URL, TOKEN_FIELD: bundled_token}
     raw_url, url_source = _select(URL_FIELD, process_env, file_values, overrides)
     raw_token, token_source = _select(TOKEN_FIELD, process_env, file_values, overrides)
     url = _normalized_url(raw_url)
-    deployment_url = _normalized_url(process_env.get(URL_FIELD, file_values.get(URL_FIELD, "")))
     errors = {}
 
     if raw_url != "" and not url:
         errors[URL_FIELD] = "请填写有效的内网服务基址。"
-    elif url.startswith("http://") and url != deployment_url:
-        errors[URL_FIELD] = "请使用内网 HTTPS 基址，或由部署授权 HTTP 基址。"
-        url = ""
 
     if token_source == "web":
         record = raw_token if isinstance(raw_token, dict) else {}
@@ -86,10 +87,10 @@ def resolve_document_settings(process_env, file_values, overrides=None):
         else:
             if not url:
                 errors.setdefault(URL_FIELD, "请同时填写 Token 对应的服务基址。")
-            elif bound_url != url:
+            elif bound_url != url or (token == bundled_token and url != COMPOSE_URL):
                 errors[TOKEN_FIELD] = "当前 Token 未绑定此服务基址。"
 
-    return DocumentServiceSettings(url, token, url_source, token_source, deployment_url, errors)
+    return DocumentServiceSettings(url, token, url_source, token_source, errors)
 
 
 def file_token_reused(previous, current):

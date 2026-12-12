@@ -469,7 +469,7 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 | `502` | `preview_worker_failed`（预览工作进程失败）、`service_response_invalid`（文档服务响应不符合契约） |
 | `503` | `service_unavailable`（文档服务暂不可用，恢复后可重试）、`service_configuration_error`（检查服务地址与 Token） |
 
-平台 401/403 继续走登录处理；平台 429 `HEAVY_REQUEST_BUSY` 沿 `Retry-After` 提示。配置文档解析服务后，Office 原件经独立服务统一生成 `preview_pdf`，原 PDF 仍由平台读取原件标注；旧版 `.doc`/`.xls` 无法重新生成预览，提示另存为新格式。
+平台 401/403 继续走登录处理；平台 429 `HEAVY_REQUEST_BUSY` 沿 `Retry-After` 提示。Office 原件经独立文档服务统一生成 `preview_pdf`，原 PDF 仍由平台读取原件标注；旧版 `.doc`/`.xls` 无法重新生成预览，提示另存为新格式。
 
 ### `GET /api/review-runs/{run_id}/report.pdf` / `GET /api/review-runs/{run_id}/report.xlsx`
 
@@ -487,11 +487,13 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 ### 通用文档解析服务字段与测试
 
-`document_tools` 分组在原有本机工具字段之外提供 `DOCUMENT_SERVICE_URL`（服务接口地址）和 `DOCUMENT_SERVICE_TOKEN`（访问 Token，秘密字段）。`GET /api/settings` 中 Token 仅以 `secret_configured`、`next_secret_configured`、`file_secret_configured` 表示配置状态，地址返回经过校验的基址；Token 明文不出现在任何设置响应、历史记录或日志中，历史仅记录字段名。
+通过 [Compose 初始化](../deploy/README.md) 新装时，若进程和后端配置文件都未指定地址或 Token，平台将内部地址 `http://document-service:8000` 和专用凭证作为一对默认值，接口显示 `source="file"`。网页仍可修改这两个字段，成对恢复后重新使用默认值。内部变量 `DOCUMENT_SERVICE_DEFAULT_TOKEN` 不属于网页字段，不能通过设置接口读取或修改。
 
-- 保存（`PATCH /api/settings/groups/document_tools`）：地址与 Token 按规范化基址成对校验。同一基址可只提交新 Token（同址轮换）；更换基址必须同时提交与当前值不同、且与新基址配对的 Token；对基址使用 `restore_file` 会同时移除两个字段的网页覆盖，使用配套的部署配置，仅恢复 Token 时也校验其绑定基址等于当前基址。进程环境提供的字段只读，网页提交改写返回 `422` 及具体字段。仅由进程提供基址时，管理员可为该地址设置或轮换网页 Token。`.env` 文件层凭证仅在其绑定基址等于生效基址时可用。错配、格式无效为 `422`，版本过期为 `409`。保存只校验配置，连通验证由测试触发。
-- 测试（`POST /api/settings/groups/document_tools/test`）：文档服务探针需携带 `"probe":"document_service"`。`{"mode":"saved"}` 读取当前有效配置，`changes` 可为空；`{"mode":"draft"}` 需携带同样的 `group_version`、`effective_version`、`file_version` 和只含这两个字段操作的 `changes`，探针在同一快照上校验版本并模拟保存，拒绝过期草稿。流程为先查 `GET /health/ready`，再用合成 DOCX 验证 Token 与解析契约，结果以 `200` 返回 `{"status":...,"message":...,"code":...?,"request_id":...?}`；`status` 取 `ok`、`not_configured`、`invalid_config`、`unreachable`、`timeout`、`auth_failed`、`unavailable`、`busy`、`protocol_error`。上游 `401` 为 `auth_failed`，平台管理员会话失效仍是平台自身的 `401`。省略 `probe` 时执行原有的本机工具检查。草稿字段错误 `422`、版本冲突 `409`、探针限流 `429`。探针仅在内存使用候选值，不保存修改，也不发送真实材料。
-- 服务与限额：审核与复审材料解析（`.docx`、`.xlsx`、`.pdf`、`.txt`，含解析子进程与懒加载）、Office 证据预览和资产文档索引已接入该服务；仅地址与 Token 都为空且无配置无效标记时走原本机链路，远端失败不回退。正式切换、Linux 部署与本机 Office 参数清理仍属后续任务。平台客户端上传限单文件 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束；独立服务实例的部署限额为单文件 40 MiB、300 页。对同一规范化服务基址的请求经 `UPLOAD_DIR/.document-service-locks` 锁文件串行化，覆盖审核、索引、预览和连接测试；锁按单次 HTTP 请求持有，等待计入调用预算。错误分类、请求 ID 与重试规则见[通用文档解析服务接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)；审核、索引、预览各自失败语义与迁移回填命令见[运行设置接口与部署](runtime-settings.md)。
+`document_tools` 分组只提供 `DOCUMENT_SERVICE_URL`（服务接口地址）和 `DOCUMENT_SERVICE_TOKEN`（访问 Token，秘密字段）两个字段；本机工具字段与 `SETTINGS_TOOL_ROOTS` 已随 2026-12-12 切换删除。网页保存与草稿测试均支持内网 HTTP 和 HTTPS，无需在 `.env` 预设服务地址。`GET /api/settings` 中 Token 仅以 `secret_configured`、`next_secret_configured`、`file_secret_configured` 表示配置状态，地址返回经过校验的基址；Token 明文不出现在任何设置响应、历史记录或日志中，历史仅记录字段名。
+
+- 保存（`PATCH /api/settings/groups/document_tools`）：地址与 Token 按规范化基址成对校验。同一基址可以单独轮换 Token。仅切换 HTTP 和 HTTPS 且规范化主机、实际端口和路径都不变时，草稿测试与保存可省略 Token，后端沿用有效的网页凭证，保存时更新加密绑定。部署凭证不适用该规则。更换目标须提交与当前值不同的新 Token。对基址使用 `restore_file` 会同时移除两个字段的网页覆盖，使用配套的部署配置，仅恢复 Token 时也校验其绑定基址等于当前基址。进程环境提供的字段只读，网页提交改写返回 `422` 及具体字段。仅由进程提供基址时，管理员可为该地址设置或轮换网页 Token。`.env` 文件层凭证仅在其绑定基址等于生效基址时可用。错配、格式无效为 `422`，版本过期为 `409`。保存只校验配置，连通验证由测试触发。
+- 测试（`POST /api/settings/groups/document_tools/test`）：文档服务探针需携带 `"probe":"document_service"`。`{"mode":"saved"}` 读取当前有效配置，`changes` 可为空；`{"mode":"draft"}` 需携带同样的 `group_version`、`effective_version`、`file_version` 和只含这两个字段操作的 `changes`，探针在同一快照上校验版本并模拟保存，拒绝过期草稿。流程为先查 `GET /health/ready`，再用合成 DOCX 验证 Token 与解析契约，结果以 `200` 返回 `{"status":...,"message":...,"code":...?,"request_id":...?}`；`status` 取 `ok`、`not_configured`、`invalid_config`、`unreachable`、`timeout`、`auth_failed`、`unavailable`、`busy`、`protocol_error`。上游 `401` 为 `auth_failed`，平台管理员会话失效仍是平台自身的 `401`。接口仅接受 `probe="document_service"`；省略或其他取值返回 `422`，旧本机工具探针已随切换删除。草稿字段错误 `422`、版本冲突 `409`、探针限流 `429`。探针仅在内存使用候选值，不保存修改，也不发送真实材料。
+- 服务与限额：审核与复审材料解析（`.docx`、`.xlsx`、`.pdf`、`.txt`，含解析子进程与懒加载）、Office 证据预览和资产文档索引均经该服务完成，它是唯一链路；本机解析回退已随 2026-12-12 切换删除，两键均未配置时解析因缺配置失败（`DOCUMENT_SERVICE_NOT_CONFIGURED`），服务故障不回退本机，登录修复与历史读取不受影响。平台客户端上传限单文件 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束；独立服务实例的部署限额为单文件 40 MiB、300 页。对同一规范化服务基址的请求经 `UPLOAD_DIR/.document-service-locks` 锁文件串行化，覆盖审核、索引、预览和连接测试；锁按单次 HTTP 请求持有，等待计入调用预算。错误分类、请求 ID 与重试规则见[通用文档解析服务接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)；审核、索引、预览各自失败语义与迁移回填命令见[运行设置接口与部署](runtime-settings.md)。
 
 ## 负责人接口
 
@@ -558,7 +560,7 @@ SavedContact 完整返回示例（时间为 UTC ISO 8601）：
 
 审核材料分类使用 `MATERIAL_CLASSIFICATION_ENABLED`、`MATERIAL_CLASSIFICATION_CONCURRENCY`、`MATERIAL_CLASSIFICATION_CHUNK_SIZE`、`MATERIAL_CLASSIFICATION_MAX_CHUNKS`，默认开启 AI 预览分类。原 `ENTITY_*` 配置已删除，不再生效。`MATERIAL_PRIVACY_REDACTION_ENABLED` 继续控制审核材料敏感值脱敏。
 
-正式审核子进程整体默认时限 `REVIEW_TASK_TIMEOUT=3600` 秒，单个材料解析子进程默认 `REVIEW_FILE_TIMEOUT=300` 秒，Office 转换默认 `OFFICE_AUTOMATION_TIMEOUT=60` 秒。任务整体超时以 `failed` / `REVIEW_TASK_TIMEOUT` 返回；服务停止或重启后的活动任务以 `REVIEW_TASK_INTERRUPTED` 失败，需重新提交。子进程退出但未提交结果时可返回 `REVIEW_WORKER_EXITED`，启动/执行异常可返回 `REVIEW_WORKER_FAILED`。单文件解析失败/超时记入解析错误，继续处理其他文件，由审核规则决定结果。
+正式审核子进程整体默认时限 `REVIEW_TASK_TIMEOUT=3600` 秒，单个材料解析子进程默认 `REVIEW_FILE_TIMEOUT=300` 秒（含发往文档服务的单文件调用，其自身总时限 135 秒）。任务整体超时以 `failed` / `REVIEW_TASK_TIMEOUT` 返回；服务停止或重启后的活动任务以 `REVIEW_TASK_INTERRUPTED` 失败，需重新提交。子进程退出但未提交结果时可返回 `REVIEW_WORKER_EXITED`，启动/执行异常可返回 `REVIEW_WORKER_FAILED`。单文件解析失败/超时记入解析错误，继续处理其他文件，由审核规则决定结果。
 
 `AI_TIMEOUT` 为 SDK 请求超时，`AI_TOTAL_TIMEOUT` 为单次请求子进程的整体响应时限，未配置时跟随 `AI_TIMEOUT`，默认 600 秒；等待 AI 槽另有同等时限，每次重试单独计时。SDK 自带重试关闭，提取/评分的 `AI_MAX_RETRIES` 默认 3 是包含格式回退在内的实际请求次数预算。审核 AI 固定最多 3 槽，后台摘要单独 1 槽；这不是整轮审核总时限。
 

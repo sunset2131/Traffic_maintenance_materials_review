@@ -381,15 +381,13 @@ def test_lazy_review_keeps_snapshot_when_started_outside_initial_scope(tmp_path)
 
 
 @pytest.mark.parametrize("operation", ["parse", "parse-review"])
-def test_owned_parse_empty_configuration_uses_original_local_path(tmp_path, operation):
+def test_owned_parse_empty_configuration_is_service_failure(tmp_path, operation):
     start_process_runtime()
     source = tmp_path / "digest.txt"
     source.write_text("local evidence", encoding="utf-8")
-    result = parse_subprocess.parse_file_subprocess(source, "材料/正式名.txt", settings=LOCAL,
-                                                   deadline=time.monotonic() + 15, operation=operation)
-    assert result["doc"]["content"] == "local evidence"
-    assert result["doc"]["file_name"] == "正式名.txt"
-    assert result["blocks"][0]["path"] == "材料/正式名.txt"
+    with pytest.raises(DocumentServiceError, match="DOCUMENT_SERVICE_NOT_CONFIGURED"):
+        parse_subprocess.parse_file_subprocess(source, "材料/正式名.txt", settings=LOCAL,
+                                               deadline=time.monotonic() + 15, operation=operation)
 
 
 @pytest.mark.parametrize("exit_code, output", [(1, '{"doc":null,"blocks":[]}'), (0, None), (0, '{"doc":nu'),
@@ -419,10 +417,9 @@ def test_parse_process_rejects_crash_or_incomplete_output(monkeypatch, tmp_path,
         parse_subprocess.parse_file_subprocess(tmp_path / "one.txt", "one.txt", settings=LOCAL, deadline=deadline)
 
 
-def test_office_service_failure_never_reaches_local_fallback(tmp_path, monkeypatch):
+def test_office_service_failure_never_reaches_local_fallback(tmp_path):
     source = tmp_path / "service_down.docx"
     source.write_bytes(b"test")
-    monkeypatch.setattr(doc_parser, "_local_file_bundle", lambda *args: pytest.fail("local fallback"))
     with _text_server() as (url, replies, requests), config.settings_scope(_values(url, "fixture")):
         replies[b"test"] = (503, error_response("SERVICE_UNAVAILABLE", retryable=True))
         with pytest.raises(DocumentServiceError, match="SERVICE_UNAVAILABLE") as raised:

@@ -5,13 +5,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frontend_server import check_frontend_build, create_frontend_app
+from frontend_server import _tls_files, check_frontend_build, create_frontend_app
 
 
 def with_admission(handler):
@@ -51,6 +52,66 @@ class FrontendServerTests(unittest.TestCase):
             'console.log("built asset");' * 200, encoding="utf-8",
         )
         (Path(self.directory.name) / ".env").write_text("SECRET=private", encoding="utf-8")
+
+    def test_public_listener_checks_host_and_replaces_forwarded_headers_in_both_modes(self):
+        received = []
+
+        async def backend(request):
+            received.append(request.headers)
+            return httpx.Response(200, stream=ProxyBody(b"ok"))
+
+        for mode, scheme, port in (("true", "https", "8443"), ("false", "http", "8080")):
+            origin = f"{scheme}://review.internal:9876"
+            with self.subTest(mode=mode), patch.dict(
+                "os.environ", FRONTEND_PUBLIC_ORIGIN=origin, FRONTEND_TLS_ENABLED=mode,
+                FRONTEND_PORT=port, SETTINGS_TRUSTED_PROXY_CIDRS="10.0.0.0/8",
+            ):
+                received.clear()
+                app = create_frontend_app(self.dist, "http://backend:8000", httpx.MockTransport(backend))
+                with TestClient(app, base_url=origin, client=("10.2.0.5", 40000)) as client:
+                    for host in ("review.internal", "other:9876", f"localhost:{port}"):
+                        self.assertEqual(client.get("/api/health", headers={"host": host}).status_code, 400)
+                    result = client.get("/api/health", headers={
+                        "x-settings-client": "127.0.0.1", "x-forwarded-for": "127.0.0.1",
+                        "x-settings-authority": "http://localhost",
+                        "x-forwarded-proto": "https" if scheme == "http" else "http",
+                    })
+                    self.assertEqual(result.status_code, 200)
+                self.assertEqual(len(received), 1)
+                self.assertEqual(received[0]["x-settings-client"], "10.2.0.5")
+                self.assertEqual(received[0]["x-settings-authority"], origin)
+                with TestClient(app, base_url=f"{scheme}://localhost:{port}", client=("127.0.0.1", 40001)) as client:
+                    self.assertEqual(client.get("/api/health").status_code, 200)
+                self.assertEqual(received[-1]["x-settings-authority"], f"{scheme}://localhost:{port}")
+
+    def test_http_requires_explicit_opt_in_and_matching_origin(self):
+        for invalid in ("http://review.internal", "https://review.internal/path", "https://user@review.internal"):
+            with patch.dict("os.environ", FRONTEND_PUBLIC_ORIGIN=invalid), self.assertRaises(ValueError):
+                create_frontend_app(self.dist)
+        for mode, origin in (
+            ("true", "http://review.internal"), ("false", "https://review.internal"),
+            ("off", "http://review.internal"), ("false", ""),
+            ("false", "http://review.internal/path"), ("false", "http://user@review.internal"),
+            ("false", "http://review.internal?debug"), ("false", "http://review.internal:"),
+        ):
+            with self.subTest(origin=origin), patch.dict(
+                "os.environ", FRONTEND_TLS_ENABLED=mode, FRONTEND_PUBLIC_ORIGIN=origin,
+            ), self.assertRaises(ValueError):
+                create_frontend_app(self.dist)
+
+    def test_listener_tls_files_and_legacy_defaults(self):
+        files = {"FRONTEND_TLS_CERT": "/tls/server.crt", "FRONTEND_TLS_KEY": "/tls/server.key"}
+        http = {"FRONTEND_PUBLIC_ORIGIN": "http://review.internal", "FRONTEND_TLS_ENABLED": "false"}
+        https = {"FRONTEND_PUBLIC_ORIGIN": "https://review.internal"}
+        for values in ({}, http):
+            with patch.dict("os.environ", values, clear=True):
+                self.assertEqual(_tls_files(), (None, None))
+        for values in (files, {**https, **files}, {**https, **files, "FRONTEND_TLS_ENABLED": "true"}):
+            with patch.dict("os.environ", values, clear=True):
+                self.assertEqual(_tls_files(), ("/tls/server.crt", "/tls/server.key"))
+        for values in (https, {**http, **files}, {"FRONTEND_TLS_CERT": "only-cert"}, {"FRONTEND_TLS_KEY": "only-key"}):
+            with patch.dict("os.environ", values, clear=True), self.assertRaises(RuntimeError):
+                _tls_files()
 
     def test_static_build_only_and_cache_policy(self):
         with TestClient(create_frontend_app(self.dist, "http://backend:8005")) as client:

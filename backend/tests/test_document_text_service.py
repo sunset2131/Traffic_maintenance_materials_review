@@ -58,7 +58,7 @@ def _text_server():
 
 
 def _values(url, token):
-    return {"DOCUMENT_SERVICE_URL": url, "DOCUMENT_SERVICE_TOKEN": token, "_DOCUMENT_SERVICE_DEPLOYMENT_URL": url}
+    return {"DOCUMENT_SERVICE_URL": url, "DOCUMENT_SERVICE_TOKEN": token}
 
 
 @pytest.fixture

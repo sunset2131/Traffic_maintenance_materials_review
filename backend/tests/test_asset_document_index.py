@@ -415,7 +415,17 @@ def test_real_workers_snapshot_cache_private_upload_and_owned_gap(postgres, uplo
     assert list((uploads / ".asset-index-work").iterdir()) == []
 
 
-def test_service_failure_and_repeated_cli_retry_preserve_history(postgres, uploads):
+@pytest.fixture
+def snapshot_service():
+    from test_document_text_service import _text_server
+
+    text = "host-a 启动 newer-marker"
+    with _text_server() as (url, replies, _requests):
+        replies[text.encode()] = (200, success_response(text))
+        yield url
+
+
+def test_service_failure_and_repeated_cli_retry_preserve_history(postgres, uploads, snapshot_service):
     _, run, index = previous_snapshot(postgres, uploads)
     old, old_blocks, old_terms = state(postgres, index)
     with service(error("UNAUTHORIZED", 401)) as (url, requests), config.settings_scope(values(url)):
@@ -432,7 +442,7 @@ def test_service_failure_and_repeated_cli_retry_preserve_history(postgres, uploa
     identifier, token = claim(postgres)
     subprocess.run(cmd, env=env, check=True, capture_output=True, timeout=20)
     assert state(postgres, index)[0].lease_token == token
-    with config.settings_scope(LOCAL):
+    with config.settings_scope(values(snapshot_service)):
         asset_runtime.AssetRuntime(postgres).run_index(identifier, token)
     rebuilt, rebuilt_blocks, rebuilt_terms = state(postgres, index)
     assert rebuilt.status == rebuilt.documents_status == "ready" and rebuilt.error_code is None
@@ -440,13 +450,13 @@ def test_service_failure_and_repeated_cli_retry_preserve_history(postgres, uploa
     assert rebuilt_blocks != old_blocks and "newer-marker" in rebuilt_terms
 
 
-def test_failed_write_rolls_back_blocks_terms_and_published_coverage(postgres, uploads):
+def test_failed_write_rolls_back_blocks_terms_and_published_coverage(postgres, uploads, snapshot_service):
     _, run, index = previous_snapshot(postgres, uploads)
     old, old_blocks, old_terms = state(postgres, index)
     with postgres() as db:
         db.execute(text("ALTER TABLE asset_document_blocks ADD CONSTRAINT test_rebuild_write CHECK (content NOT LIKE '%newer-marker%')"))
         db.commit()
-    with config.settings_scope(LOCAL):
+    with config.settings_scope(values(snapshot_service)):
         asset_runtime.AssetRuntime(postgres).run_index(*claim(postgres))
     failed, records, terms = state(postgres, index)
     assert failed.error_code == "ASSET_INDEX_WRITE_FAILED" and failed.documents_status == "ready"
@@ -705,11 +715,11 @@ def test_coordinator_exit_reaps_real_parser_and_recovers_lease(postgres, uploads
     assert list((uploads / ".asset-index-work").iterdir()) == []
 
 
-def test_os_process_death_after_delete_rolls_back_publish(postgres, uploads, tmp_path):
+def test_os_process_death_after_delete_rolls_back_publish(postgres, uploads, tmp_path, snapshot_service):
     _, _, index = previous_snapshot(postgres, uploads)
     old, old_blocks, old_terms = state(postgres, index)
     own = claim(postgres)
-    coordinator, marker, _ = _coordinator_process(postgres, "delete", own, tmp_path)
+    coordinator, marker, _ = _coordinator_process(postgres, "delete", own, tmp_path, snapshot_service)
     try:
         _eventually(marker.exists, 40)
         during, blocks, terms = state(postgres, index)
@@ -724,15 +734,15 @@ def test_os_process_death_after_delete_rolls_back_publish(postgres, uploads, tmp
     assert blocks == old_blocks and terms == old_terms
     recovery, _, _ = _coordinator_process(postgres, "recover", own, tmp_path)
     assert recovery.wait(40) == 0
-    with config.settings_scope(LOCAL):
+    with config.settings_scope(values(snapshot_service)):
         asset_runtime.AssetRuntime(postgres).run_index(*claim(postgres))
     rebuilt, _, terms = state(postgres, index)
     assert rebuilt.documents_status == rebuilt.status == "ready" and "newer-marker" in terms
 
 
 def test_live_document_image_indexes_all_supported_formats(postgres, uploads, tmp_path):
-    url = os.environ.get("ASSET_TEST_LIVE_DOCUMENT_URL")
-    token = os.environ.get("ASSET_TEST_LIVE_DOCUMENT_TOKEN")
+    prefix = "ASSET_TEST_LIVE_DOCUMENT" if "ASSET_TEST_LIVE_DOCUMENT_URL" in os.environ else "TEST_DOCUMENT_SERVICE"
+    url, token = os.environ.get(prefix + "_URL"), os.environ.get(prefix + "_TOKEN")
     if not url or not token:
         pytest.skip("未配置独立文档服务镜像")
     from docx import Document

@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from services.document_service_client import DocumentServiceError as TextServiceError
-from services.document_service_client import enabled, parse_document
+from services.document_service_client import parse_document
 
 
 def parse_text(path: Path, *, values: Mapping | None = None, remaining_budget: float | None = None) -> str:

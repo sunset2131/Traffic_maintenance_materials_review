@@ -743,14 +743,14 @@ await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, {
 
 ### 系统设置页 · 通用文档解析服务
 
-设置页（`/settings`）用 `GET /api/settings` 渲染七个分组。`document_tools` 分组现名「通用文档解析服务」，包含服务接口地址、访问 Token（秘密字段，只回显配置状态）和本机工具字段；后端完整契约见[后端接口清单](backend-api-inventory.md)与[运行设置接口与部署](runtime-settings.md)。
+设置页（`/settings`）用 `GET /api/settings` 渲染七个分组。`document_tools` 分组现名「通用文档解析服务」，只包含服务接口地址和访问 Token（秘密字段，只回显配置状态）；本机工具字段已随 2026-12-12 切换删除，`ZIP_FILENAME_ENCODING` 移入「审核与任务」分组。后端完整契约见[后端接口清单](backend-api-inventory.md)与[运行设置接口与部署](runtime-settings.md)。
 
 - 「文档服务连接测试」可测试当前草稿或已保存配置。测试来源默认「已保存设置」，请求 `POST /api/settings/groups/document_tools/test` 带 `probe:"document_service"`、`mode:"saved"`，此时请求可传空的 `changes: {}`；存在服务字段草稿时可选择「当前草稿」，请求改为 `mode:"draft"`、只含 `DOCUMENT_SERVICE_URL`/`DOCUMENT_SERVICE_TOKEN` 的 `changes`，并附 `group_version`、`effective_version`、`file_version` 三个版本字段。测试不保存任何修改，也不发送真实材料。
 - 修改地址、Token 或其恢复动作会清除旧测试结果；载入新版本后同样清除。
-- 「保存服务设置」只提交服务地址与 Token 的草稿（局部保存），同组中未保存的 LibreOffice 路径等本机工具草稿保留在页面，仍由各配置区块的「保存」按钮整区提交。保存成功后测试结果一并清空。
-- 进程环境提供的地址与 Token 在页面标记为部署配置且只读；`.env` 文件层凭证仅在其绑定基址等于生效基址时可用。更换基址时提示重新输入配对 Token 或成对恢复，Token 留空沿用当前值。
+- 使用分组顶部的「保存」提交已编辑的服务地址或 Token。保存成功后清除测试结果。ZIP 编码在「审核与任务」分组单独保存。
+- 进程环境提供的字段只读，`.env` 中的 Token 仍绑定文件中的基址。仅切换 HTTP 和 HTTPS 且规范化主机、实际端口和路径均不变时，已配置的网页 Token 可以留空。草稿测试与保存只需提交地址变更，无需从服务端取回 Token。更换目标时提示输入新 Token 或成对恢复。
 - 探针结果为 `{status,message,code?,request_id?}`；`status` 非 `ok` 时按对应状态提示（未配置、配置无效、无法连接、超时、鉴权被拒、依赖不可用、繁忙、协议不符）。上游 `401` 显示 `auth_failed`，管理员会话失效仍是平台自己的 `401`。
-- 「本机文档工具检查」保留独立入口，不访问通用文档解析服务；正式切换到解析服务前，本机工具与 ZIP 编码设置继续可用。
+- 解析与 Office 预览以独立文档服务为唯一链路，页面不再提供本机工具检查；未配置或服务故障时按探针/预览错误提示处理，ZIP 文件名编码在「审核与任务」分组维护。
 
 ## 12. 不要调用的接口
 

@@ -95,6 +95,21 @@ class AuthenticationTests(unittest.TestCase):
             data["current_password"] = current
         return self.post(client, "password", data)
 
+    def test_container_activation_only_changes_a_temporary_password(self):
+        from scripts.manage_admin import activate
+
+        auth.initialize_admin(self.factory)
+        for current, password in (("wrong", "ValidSecret"), ("admin", "bad")):
+            with self.assertRaises(auth.AuthError):
+                activate(self.factory, current, password, password)
+        activate(self.factory, "admin", "ValidSecret", "ValidSecret")
+        with self.assertRaises(auth.AuthError) as raised:
+            activate(self.factory, "ValidSecret", "Unexpected", "Unexpected")
+        self.assertEqual(raised.exception.code, "AUTH_ALREADY_ACTIVATED")
+        with self.factory() as db:
+            self.assertIsNone(db.execute(select(sessions)).first())
+        self.assertEqual(self.login(self.client, "ValidSecret").status_code, 200)
+
     def test_login_change_expire_logout_and_reset(self):
         self.assertEqual(self.client.get("/api/health").status_code, 200)
         self.assertEqual(self.login(self.client, "admin").status_code, 401)

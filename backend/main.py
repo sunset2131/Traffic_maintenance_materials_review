@@ -22,6 +22,7 @@ from config import (
     BACKEND_PORT,
     BACKEND_RELOAD,
     BASE_DIR,
+    ENV_FILE,
     DATABASE_URL,
     DEBUG_REVIEW_ENDPOINTS_ENABLED,
     UPLOAD_DIR,
@@ -40,7 +41,7 @@ from pipeline.orchestrator import run as run_pipeline
 from pipeline.orchestrator import load_rules, match_check_items
 from pipeline.archive_handler import extract_and_filter
 from pipeline.domain_detector import detect_domain
-from pipeline.doc_parser import parse_directory
+from pipeline.doc_parser import parse_material_directory
 from services.pdf_report import build_review_pdf
 from services.report_export import (
     ReportExportLimitError,
@@ -120,7 +121,7 @@ async def lifespan(app: FastAPI):
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         init_db()
         runtime_settings = SettingsRuntime(
-            SessionLocal, BASE_DIR / ".env", STARTUP_ENV,
+            SessionLocal, ENV_FILE, STARTUP_ENV,
             build_path=BASE_DIR / "frontend" / "dist" / "settings-build.json",
         )
         app.state.runtime_settings = runtime_settings
@@ -765,7 +766,7 @@ async def test_pipeline(file: UploadFile = File(...)):
     - Step 1: ZIP 解压 + 临时文件过滤
     - Step 2: BM/S/OS 域识别 + 目录名标准化
     - Step 3: 规则匹配（rules.json）
-    - Step 4: 文档解析（parse_directory，六格式）
+    - Step 4: 文档解析（parse_material_directory，四格式）
     - Step 5: 完整管道（AI 提取 / 规则预判 / AI 决策 / 报告 → 待实现）
     """
     _require_debug_review_endpoints()
@@ -858,13 +859,13 @@ def _run_test_pipeline_steps(zip_bytes):
         steps["3_rules"] = {"status": "error", "detail": str(e)}
         return {"test": "pipeline", "steps": steps, "summary": "规则匹配失败，管道中止"}
 
-    # ---- Step 4: 文档解析（parse_directory 独立验证，不依赖下游 stub）----
+    # ---- Step 4: 文档解析（parse_material_directory 独立验证，不依赖下游 stub）----
     try:
         parse_results = []
         total_files_parsed = 0
         for item in items:
             check_dir_path = item["dir"]["path"]
-            docs = parse_directory(check_dir_path)
+            docs, _ = parse_material_directory(check_dir_path)
             files_info = [
                 {
                     "file_name": d["file_name"],

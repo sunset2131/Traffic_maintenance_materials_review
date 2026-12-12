@@ -19,12 +19,12 @@ from config import (
     ASSET_INDEX_TIMEOUT_SECONDS, REVIEW_FILE_TIMEOUT, UPLOAD_DIR,
     document_service_settings, setting, settings_scope, settings_values,
 )
-from db.models import ReviewRun, ReviewTask, ReviewUpload
+from db.models import ReviewRun, ReviewTask
 from pipeline.archive_handler import ZIP_METADATA_FILE, _fix_filename, _zip_datetime, is_legacy_office_file
 from pipeline.doc_parser import SUPPORTED_EXTS
 from services.asset_common import scrub, secret_key
 from services.asset_index import DOCUMENT_BLOCK_LIMIT, DOCUMENT_BYTE_LIMIT
-from services.document_service_client import DocumentServiceError, enabled
+from services.document_service_client import DocumentServiceError
 from services.domain_catalog import stored_review_domain
 from services.material_workbooks import account_filename
 from services.review_domain_state import run_domain_condition
@@ -47,7 +47,7 @@ def source_archives(db, run):
     rows = db.execute(
         select(
             ReviewRun.id, ReviewRun.domain_run_no, ReviewRun.review_type, ReviewTask.id.label("task_id"),
-            ReviewTask.source_file_path, ReviewTask.base_run_id, ReviewUpload.preflight_json.is_not(None).label("preflight"),
+            ReviewTask.source_file_path, ReviewTask.base_run_id,
         )
         .outerjoin(ReviewTask, and_(
             ReviewTask.review_run_id == ReviewRun.id,
@@ -58,7 +58,6 @@ def source_archives(db, run):
                 and_(ReviewRun.review_type == "recheck", ReviewTask.task_type == "recheck"),
             ),
         ))
-        .outerjoin(ReviewUpload, ReviewUpload.review_task_id == ReviewTask.id)
         .where(
             ReviewRun.system_id == run.system_id,
             run_domain_condition(category),
@@ -85,7 +84,7 @@ def source_archives(db, run):
         if row.review_type != "force_pass":
             chain.append({
                 "run_id": row.id, "type": row.review_type, "task_id": row.task_id,
-                "path": row.source_file_path, "exclude_legacy_office": bool(row.preflight),
+                "path": row.source_file_path,
             })
         previous = row
     return chain
@@ -151,7 +150,9 @@ def _scan_archive(root, item, deadline):
                 continue
             canonical = canonical_path(member)
             suffix = PurePosixPath(canonical).suffix.lower()
-            if suffix not in SUPPORTED_EXTS or PurePosixPath(member).name.startswith("~$"):
+            if PurePosixPath(member).name.startswith("~$"):
+                continue
+            if suffix not in SUPPORTED_EXTS and not is_legacy_office_file(member):
                 continue
             key = unicodedata.normalize("NFC", canonical).casefold()
             if key in seen:
@@ -161,7 +162,6 @@ def _scan_archive(root, item, deadline):
                 "file": member, "canonical_path": canonical, "suffix": suffix,
                 "source_run_id": item["run_id"], "archive": path, "stamp": stamp, "ordinal": ordinal,
                 "identity": _identity(entry), "modified_at": _zip_datetime(entry),
-                "exclude_legacy_office": item.get("exclude_legacy_office", False),
                 "sensitive": bool(_SENSITIVE_PATH.search(unicodedata.normalize("NFKC", member)) or account_filename(repaired)),
             }
         return additions
@@ -232,7 +232,6 @@ def build_document_payload(chain, *, settings=None, deadline=None, workspace=Non
     if deadline is None:
         deadline = time.monotonic() + setting("ASSET_INDEX_TIMEOUT_SECONDS", ASSET_INDEX_TIMEOUT_SECONDS)
     file_timeout = settings.get("REVIEW_FILE_TIMEOUT", setting("REVIEW_FILE_TIMEOUT", REVIEW_FILE_TIMEOUT))
-    remote = enabled(settings)
     errors, manifest, blocks, outcomes = [], {}, [], []
     root = UPLOAD_DIR.resolve()
     fatal_error = None
@@ -263,7 +262,7 @@ def build_document_payload(chain, *, settings=None, deadline=None, workspace=Non
             outcome["status"] = "material_error"
             errors.append({"file": outcome["file"], "source_run_id": item["source_run_id"], "code": problem})
             continue
-        if is_legacy_office_file(item["file"]) and (remote or item["exclude_legacy_office"]):
+        if is_legacy_office_file(item["file"]):
             outcome["status"] = "legacy_office"
             errors.append({"file": outcome["file"], "source_run_id": item["source_run_id"], "code": "LEGACY_OFFICE_SKIPPED"})
             continue

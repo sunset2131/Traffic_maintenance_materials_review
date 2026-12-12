@@ -22,7 +22,7 @@ from .document_service_settings import (
     resolve_document_settings,
     validate_token,
 )
-from .document_service_target import normalize_base_url
+from .document_service_target import is_protocol_switch, normalize_base_url
 from .env_file import read_env_file, save_env, update_text
 
 
@@ -321,6 +321,14 @@ class SettingsRuntime:
                 })
             return {**edits, TOKEN_FIELD: None}, ""
         if url != document.url and (token is None or token == document.token):
+            # Rebind only an existing web credential on an explicit protocol edit.
+            # Keep restore_file, deployment credentials and passive reloads separate.
+            if (
+                document.token_source == "web" and not document.errors and document.token
+                and (TOKEN_FIELD not in edits or token is not None)
+                and is_protocol_switch(document.url, url)
+            ):
+                return {**edits, TOKEN_FIELD: document.token}, url
             raise SettingsError("更换服务基址时须同时提供新 Token。", fields={
                 TOKEN_FIELD: "请输入与新基址配对的不同 Token。",
             })
@@ -360,15 +368,6 @@ class SettingsRuntime:
                 codecs.lookup(values["ZIP_FILENAME_ENCODING"])
             except LookupError:
                 raise SettingsError("ZIP 编码不可识别。", fields={"ZIP_FILENAME_ENCODING": "不支持此编码。"}) from None
-        document_edits = set(edited) & {"LIBREOFFICE_PATH", "ANTIWORD_PATH", "ANTIWORD_MAP"}
-        if document_edits:
-            from .document_tools import resolve_document_tools
-
-            rejected = document_edits.intersection(resolve_document_tools(values).rejected_settings)
-            if rejected:
-                raise SettingsError("工具须位于认可的服务器安装目录，字符映射须使用文件名。", fields={
-                    key: "工具路径或字符映射不可用。" for key in rejected
-                })
 
     def save(self, group, payload, client):
         edits = self._instructions(group, payload.get("changes"))

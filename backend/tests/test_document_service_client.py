@@ -92,8 +92,7 @@ def service(*replies, receive_upload=True, tls=None):
 
 
 def values(url, token=TOKEN):
-    return {"DOCUMENT_SERVICE_URL": url, "DOCUMENT_SERVICE_TOKEN": token,
-            "_DOCUMENT_SERVICE_DEPLOYMENT_URL": url.rstrip("/")}
+    return {"DOCUMENT_SERVICE_URL": url, "DOCUMENT_SERVICE_TOKEN": token}
 
 
 def response(payload, status=200, *, media_type="application/json", request_id=REQUEST_ID, **headers):
@@ -238,7 +237,7 @@ def test_probe_reports_failure_safely(reply, expected, count, caplog):
 def test_probe_distinguishes_unconfigured_invalid_and_unreachable(monkeypatch):
     assert client.probe_document_service({})["status"] == "not_configured"
     assert client.probe_document_service({"_DOCUMENT_SERVICE_CONFIG_INVALID": True})["status"] == "invalid_config"
-    assert client.probe_document_service({**values("http://127.0.0.1"), "_DOCUMENT_SERVICE_DEPLOYMENT_URL": ""})["status"] == "invalid_config"
+    assert client.probe_document_service(values("http://127.0.0.1", token=""))["status"] == "invalid_config"
 
     def unknown_host(*args, **kwargs):
         raise socket.gaierror("redacted address")
@@ -250,6 +249,7 @@ def test_probe_distinguishes_unconfigured_invalid_and_unreachable(monkeypatch):
         return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("192.0.2.7", port))]
 
     monkeypatch.setattr(socket, "getaddrinfo", public_only)
+    assert client.probe_document_service(values("http://docs.internal"))["status"] == "invalid_config"
     assert client.probe_document_service(values("https://docs.internal"))["status"] == "invalid_config"
 
 

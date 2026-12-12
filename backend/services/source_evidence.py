@@ -8,7 +8,6 @@ import lzma
 import os
 import re
 import stat
-import subprocess
 import tempfile
 import time
 import zipfile
@@ -36,19 +35,18 @@ from services.domain_catalog import stored_review_domain
 from services.material_privacy import redact_material_payload
 from services.material_workbooks import account_filename
 from services.runtime_settings.document_service_settings import DOCUMENT_SERVICE_FIELDS, SNAPSHOT_KEYS
-from services.runtime_settings.document_tools import resolve_document_tools
+from pipeline.office_signature import legacy_office_suffix
 
 
 logger = logging.getLogger(__name__)
 MAX_SOURCE_MEMBERS = 5000
 MAX_SOURCE_MEMBER_BYTES = 100 * 1024 * 1024
 MAX_SOURCE_EXPANDED_BYTES = 500 * 1024 * 1024
-CONVERSION_TIMEOUT_SECONDS = 45
 OFFICE_SUFFIXES = {".doc", ".docx", ".xls", ".xlsx"}
 LEGACY_OFFICE_SUFFIXES = {".doc", ".xls"}
 SUPPORTED_PREVIEW_SUFFIXES = OFFICE_SUFFIXES | {".pdf"}
 PREVIEW_SETTINGS = {
-    "LIBREOFFICE_PATH", "MATERIAL_PRIVACY_REDACTION_ENABLED", "OFFICE_AUTOMATION_TIMEOUT",
+    "MATERIAL_PRIVACY_REDACTION_ENABLED",
     "REVIEW_FILE_TIMEOUT", "REVIEW_MAX_UPLOAD_BYTES", "ZIP_FILENAME_ENCODING",
 }
 READABLE_STATUSES = {"ready", "evidence_not_found", "scanned_pdf_unsupported"}
@@ -416,13 +414,12 @@ def _render_member(zipped, name, info, quote, values, deadline, workspace) -> Pr
     if suffix not in SUPPORTED_PREVIEW_SUFFIXES:
         message = "该格式目前只显示证据文本，不支持版式预览。" if suffix == ".txt" else "该文件格式不支持版式预览。"
         raise EvidencePreviewError("unsupported_format", message)
-    remote = suffix in OFFICE_SUFFIXES and document_service_client.enabled(values)
-    if remote and suffix in LEGACY_OFFICE_SUFFIXES:
+    if suffix in LEGACY_OFFICE_SUFFIXES:
         raise _legacy_format_error(suffix)
     content = _read_source_member(zipped, info, name)
     request_id = None
     if suffix in OFFICE_SUFFIXES:
-        content, request_id = _office_pdf(content, suffix, remote, values, deadline, workspace)
+        content, request_id = _office_pdf(content, suffix, values, deadline, workspace)
     try:
         annotated, matches = _annotate_pdf(content, quote, deadline=deadline)
     except EvidencePreviewError as error:
@@ -443,7 +440,7 @@ def _preview_workspace(prefix: str, parent: Path | None = None):
         directory = ("\\\\?\\UNC\\" + directory[2:]) if directory.startswith("\\\\") else "\\\\?\\" + directory
     temporary = tempfile.TemporaryDirectory(prefix=prefix, dir=directory)
     name = temporary.name
-    # LibreOffice needs the ordinary path. Cleanup must also handle its deep profile tree.
+    # Pass an ordinary path to the worker and keep the extended path for Windows cleanup.
     if name[:8].upper() == "\\\\?\\UNC\\":
         name = "\\\\" + name[8:]
     else:
@@ -464,14 +461,12 @@ def _preview_workspace(prefix: str, parent: Path | None = None):
                 break
 
 
-def _office_pdf(content: bytes, suffix: str, remote: bool, values, deadline: float, workspace: Path | None):
+def _office_pdf(content: bytes, suffix: str, values, deadline: float, workspace: Path | None):
     try:
         with _preview_workspace("material-", workspace) as directory:
             source = directory / f"material{suffix}"
             _remaining(deadline)
             source.write_bytes(content)
-            if not remote:
-                return _convert_office_to_pdf(source, deadline), None
             try:
                 return document_service_client.preview_pdf(
                     source, values=values, render_attachments=False, download=False,
@@ -492,9 +487,7 @@ def _legacy_format_error(suffix: str, request_id: str | None = None) -> Evidence
 def _service_preview_error(error: document_service_client.DocumentServiceError, source: Path) -> EvidencePreviewError:
     request_id = error.request_id
     if error.code == "UNSUPPORTED_FORMAT":
-        from pipeline.office_converter import _detect_source_suffix
-
-        suffix = _detect_source_suffix(source, "word" if source.suffix == ".docx" else "excel")
+        suffix = legacy_office_suffix(source)
         if suffix in LEGACY_OFFICE_SUFFIXES:
             return _legacy_format_error(suffix, request_id)
         return EvidencePreviewError("unsupported_format", "来源文件的实际格式不受支持，请核对文件内容与扩展名。", request_id=request_id)
@@ -509,33 +502,6 @@ def _service_preview_error(error: document_service_client.DocumentServiceError, 
     if error.code == "DOCUMENT_SERVICE_FILE_UNREADABLE":
         return _worker_failed()
     return EvidencePreviewError("service_unavailable", error.summary, 503, request_id)
-
-
-def _convert_office_to_pdf(source: Path, deadline: float) -> bytes:
-    tools = resolve_document_tools(fallback_timeout=CONVERSION_TIMEOUT_SECONDS)
-    if not tools.libreoffice:
-        raise EvidencePreviewError("conversion_failed", "Office 预览转换器不可用。")
-    output = source.parent / "output"
-    output.mkdir()
-    profile = source.parent / "profile"
-    command = [
-        tools.libreoffice, "--headless", "--nologo", "--nodefault", "--nolockcheck",
-        f"-env:UserInstallation={profile.as_uri()}", "--convert-to", "pdf", "--outdir", str(output), str(source),
-    ]
-    try:
-        subprocess.run(
-            command, check=True, timeout=min(tools.timeout, _remaining(deadline)),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except subprocess.TimeoutExpired:
-        raise EvidencePreviewError("processing_timeout", "Office 文件转换 PDF 超时。") from None
-    except (OSError, subprocess.SubprocessError):
-        raise EvidencePreviewError("conversion_failed", "Office 文件转换 PDF 失败。") from None
-    result = output / f"{source.stem}.pdf"
-    if not result.is_file() or result.stat().st_size > MAX_SOURCE_MEMBER_BYTES:
-        raise EvidencePreviewError("conversion_failed", "Office 文件未生成可用的 PDF 预览。")
-    return result.read_bytes()
 
 
 def _annotate_pdf(

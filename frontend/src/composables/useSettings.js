@@ -31,6 +31,50 @@ export function documentServiceFieldLocked(field) {
   return LOCKED_STATUSES.has(field.status) || PROCESS_SOURCES.has(field.source)
 }
 
+// 已保存的网页 Token 可沿用到同一目标的协议切换：已配置、来源为页面设置且未被部署锁定。
+export function documentServiceTokenReusable(field) {
+  return Boolean(
+    isDocumentServiceField(field)
+    && field.key === 'DOCUMENT_SERVICE_TOKEN'
+    && field.secret_configured === true
+    && settingsSourceLabel(field.source) === '页面设置'
+    && !documentServiceFieldLocked(field)
+  )
+}
+
+// 地址按后端的规范化口径比较：协议、主机（小写、去末尾点）、实际端口、去掉一个末尾斜杠的路径。
+// 含凭证、查询、片段、空白或反斜杠的地址不做等价判断，避免把不同目标当成同一服务。
+function documentServiceUrlParts(raw) {
+  const text = String(raw ?? '').trim()
+  if (!text || /[\s\\?#@%]/.test(text)) return null
+  let url
+  try {
+    url = new URL(text)
+  } catch {
+    return null
+  }
+  const scheme = url.protocol === 'https:' ? 'https' : url.protocol === 'http:' ? 'http' : ''
+  if (!scheme || url.username || url.password || url.search || url.hash) return null
+  const host = url.hostname.toLowerCase().replace(/\.$/, '')
+  if (!host) return null
+  return {
+    scheme,
+    host,
+    port: url.port || (scheme === 'https' ? '443' : '80'),
+    path: url.pathname.replace(/\/$/, ''),
+  }
+}
+
+// 'same'：规范化后本就是同一地址；'scheme'：仅 HTTP↔HTTPS 切换且主机、实际端口、路径不变；
+// 'other'：主机、实际端口或路径确实变化（或地址无法比较）。
+export function documentServiceAddressChange(currentUrl, nextUrl) {
+  const current = documentServiceUrlParts(currentUrl)
+  const next = documentServiceUrlParts(nextUrl)
+  if (!current || !next) return 'other'
+  if (current.host !== next.host || current.port !== next.port || current.path !== next.path) return 'other'
+  return current.scheme === next.scheme ? 'same' : 'scheme'
+}
+
 const LIVE = 'live'
 const FILE = 'file'
 const STANDBY = 'standby'
@@ -109,16 +153,6 @@ export const SETTINGS_FIELD_SELECTS = {
       { value: '465', label: '465（SMTPS / 隐式 SSL 推荐）' },
       { value: '587', label: '587（SMTP / STARTTLS）' },
       { value: '25', label: '25（标准 SMTP 端口）' },
-    ],
-  },
-  ANTIWORD_MAP: {
-    allowCustom: true,
-    customPlaceholder: '输入 Antiword 映射文件名（如 UTF-8.txt）',
-    options: [
-      { value: 'UTF-8.txt', label: 'UTF-8.txt（默认）' },
-      { value: '8859-1.txt', label: '8859-1.txt' },
-      { value: '8859-2.txt', label: '8859-2.txt' },
-      { value: 'cp1252.txt', label: 'cp1252.txt' },
     ],
   },
   ZIP_FILENAME_ENCODING: {
@@ -257,6 +291,37 @@ export function settingsFieldValue(field) {
   if (type === 'checkbox') return value === true || value === 'true' || value === 1
   if (type === 'list' && Array.isArray(value)) return value.join('\n')
   return value == null ? '' : String(value)
+}
+
+// 地址与 Token 的配对提示。仅当已保存的网页 Token 可继续复用时，纯协议切换才不必重填；
+// 其余换址仍提示重填或成对恢复。地址规范化后本就相同则既不提示也不说明。
+export function documentServicePairingHint({ urlField, tokenField, urlDraft, tokenDraft } = {}) {
+  const none = { warning: '', note: '' }
+  if (!urlField || !tokenField) return none
+  const currentUrl = String(settingsFieldValue(urlField) ?? '')
+  const nextUrl = urlDraft?.action === 'set' ? String(urlDraft.value ?? '').trim() : currentUrl
+  const change = nextUrl === currentUrl ? 'same' : documentServiceAddressChange(currentUrl, nextUrl)
+  if (change !== 'same' && !tokenDraft) {
+    if (change === 'scheme' && documentServiceTokenReusable(tokenField)) {
+      const plain = /^http:/i.test(nextUrl)
+      return { warning: '', note: plain ? '继续使用已保存的访问 Token。HTTP 为明文传输。' : '继续使用已保存的访问 Token。' }
+    }
+    return { warning: '更换服务地址时请重新填写访问 Token，或恢复匹配的文件配置。', note: '' }
+  }
+  if (change !== 'same' && tokenDraft?.action === 'restore_file') {
+    return { warning: '更换服务地址时请填写新的访问 Token，不能沿用文件中的不同凭证。', note: '' }
+  }
+  if (urlDraft?.action === 'restore_file' && tokenDraft?.action === 'set') {
+    return { warning: '恢复服务地址会同时恢复部署 Token，不能同时填写新 Token。', note: '' }
+  }
+  if (urlDraft?.action === 'restore_file' && tokenDraft?.action !== 'restore_file'
+    && settingsSourceLabel(tokenField.source) === '页面设置') {
+    return { warning: '恢复服务地址时请同时恢复访问 Token，避免凭证与地址错配。', note: '' }
+  }
+  if (tokenDraft?.action === 'set' && !nextUrl) {
+    return { warning: '请先填写服务接口地址。', note: '' }
+  }
+  return none
 }
 
 function fieldChange(field, draft) {

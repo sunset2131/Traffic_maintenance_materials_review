@@ -14,16 +14,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from docx import Document
 from fastapi import FastAPI, File, UploadFile
-from openpyxl import Workbook
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from db.models import Base, ReviewRun, ReviewTask, System
-from pipeline.doc_parser import parse_file, parse_file_bundle
+from pipeline.doc_parser import parse_file_bundle
 from services.milestone_timeline_service import list_milestone_feed, list_milestones
 from services.process_control import InstanceLock, OwnedProcess, start_process_runtime
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
@@ -36,15 +34,19 @@ class ReviewPerformanceTest(unittest.TestCase):
         start_process_runtime()
 
     def test_owned_worker_parses_and_timeout_reaps_process(self):
-        with tempfile.TemporaryDirectory() as directory:
+        from test_document_text_service import _text_server, _values, success_response
+        with tempfile.TemporaryDirectory() as directory, _text_server() as (url, replies, requests):
             source = Path(directory) / "input.txt"
             output = Path(directory) / "output.json"
             source.write_text("主机 IP: 192.168.1.2", encoding="utf-8")
-            with OwnedProcess("parse", [str(source), source.name, str(output)]) as worker:
+            replies[source.read_bytes()] = (200, success_response(source.read_text(encoding="utf-8")))
+            settings = _values(url, "test-token")
+            with OwnedProcess("parse", [str(source), source.name, str(output)], settings=settings) as worker:
                 self.assertEqual(worker.wait(30), 0)
+            self.assertEqual(len(requests), 1)
             self.assertIn("192.168.1.2", json.loads(output.read_text(encoding="utf-8"))["doc"]["content"])
             with self.assertRaises(subprocess.TimeoutExpired):
-                with OwnedProcess("parse", [str(source), source.name, str(output)]) as worker:
+                with OwnedProcess("parse", [str(source), source.name, str(output)], settings=settings) as worker:
                     worker.wait(0.00001)
             self.assertIsNotNone(worker.poll())
 
@@ -258,33 +260,16 @@ class ReviewPerformanceTest(unittest.TestCase):
                 runtime._heavy_waiters.release()
         asyncio.run(exercise())
 
-    def test_bundle_preserves_docx_and_xlsx_flat_text(self):
+    def test_bundle_calls_document_service_once_for_both_text_and_evidence(self):
+        from test_document_text_service import success_response
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "material.docx"
-            document = Document()
-            document.add_heading("主机说明", 1)
-            document.add_paragraph("更新日期：2026-10-12")
-            table = document.add_table(rows=3, cols=3)
-            table.cell(0, 0).text = "主机名称"
-            table.cell(0, 1).text = "IP地址"
-            table.cell(0, 2).text = "端口"
-            table.cell(1, 0).merge(table.cell(2, 0)).text = "server1"
-            table.cell(1, 1).text = "192.168.1.2"
-            document.sections[0].header.paragraphs[0].text = "交维页眉"
-            document.save(path)
-            bundle = parse_file_bundle(str(path), path.name)
-            self.assertEqual(bundle["doc"]["content"], parse_file(str(path))["content"])
-            self.assertTrue(any(block.get("source_location", {}).get("part") == "header" for block in bundle["blocks"]))
-            path = Path(directory) / "material.xlsx"
-            workbook = Workbook()
-            workbook.active.append(["主机名称", "IP地址"])
-            workbook.active.append(["server1", "192.168.1.2"])
-            sheet = workbook.create_sheet("中间件")
-            sheet.append(["程序名称", "端口"])
-            sheet.append(["nginx", 80])
-            workbook.save(path)
-            bundle = parse_file_bundle(str(path), path.name)
-            self.assertEqual(bundle["doc"]["content"], parse_file(str(path))["content"])
+            path = Path(directory) / "material.txt"
+            path.write_text("input", encoding="utf8")
+            with patch("services.document_service_client.parse_document", return_value=success_response("reviewed")) as parse:
+                bundle = parse_file_bundle(str(path), path.name)
+            parse.assert_called_once()
+            self.assertEqual(bundle["doc"]["content"], "reviewed")
+            self.assertEqual(bundle["blocks"][0]["content"], "reviewed")
 
     def test_timeline_only_loads_paginated_run_facts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -426,12 +411,15 @@ class ReviewPerformanceTest(unittest.TestCase):
         import services.ai_execution as execution
         entered = threading.Event()
         release = threading.Event()
+        # The wall budget includes spawning Python and importing the model SDK.
+        # Keep the HTTP handler blocked longer than that entire budget.
+        budget = 10
 
         class WaitingHandler(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 entered.set()
-                release.wait(10)
+                release.wait(budget + 5)
                 self.send_response(200)
                 self.end_headers()
 
@@ -446,11 +434,13 @@ class ReviewPerformanceTest(unittest.TestCase):
             environment.pop("REVIEW_WORKSPACE_PARENT")
             with tempfile.TemporaryDirectory() as workspace:
                 environment["REVIEW_WORKSPACE_PARENT"] = workspace
-                with patch.dict(os.environ, environment), patch.object(execution, "AI_TOTAL_TIMEOUT", 3):
+                with patch.dict(os.environ, environment), patch.object(execution, "AI_TOTAL_TIMEOUT", budget):
                     started = time.monotonic()
-                    with self.assertRaises(TimeoutError):
+                    with self.assertRaisesRegex(TimeoutError, "AI 请求超过整体响应时限"):
                         execution.execute_model_request({"model": "isolated", "messages": [{"role": "user", "content": "test"}]}, purpose="timeout-test")
-                    self.assertLess(time.monotonic() - started, 6)
+                    elapsed = time.monotonic() - started
+                    self.assertGreaterEqual(elapsed, budget - 0.2)
+                    self.assertLess(elapsed, budget + 3)
                     self.assertTrue(entered.is_set())
                     slot = InstanceLock("ai-summary")
                     try:

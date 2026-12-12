@@ -250,7 +250,7 @@ function Invoke-CheckAll {
     Write-Host '[预检] 正在检查后端依赖导入与数据库结构版本...'
     Push-Location (Join-Path $script:ProjectRoot 'backend')
     try {
-        $pyCheck = 'import fastapi,sqlalchemy,alembic,psycopg,uvicorn,docx,openpyxl,xlrd,pdfplumber,pymupdf,reportlab,bs4,httpx,chardet,openai,olefile,pythoncom,win32com.client,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); import main; from db.schema import require_current_schema; require_current_schema(main.engine)'
+        $pyCheck = 'import fastapi,sqlalchemy,alembic,psycopg,uvicorn,docx,openpyxl,pdfplumber,pymupdf,reportlab,bs4,httpx,openai,olefile,win32api,win32event,win32job,win32process; assert callable(win32job.AssignProcessToJobObject); assert callable(win32event.CreateMutex); import main; from db.schema import require_current_schema; require_current_schema(main.engine)'
         & $script:ProjectPython -B -c $pyCheck | Out-Host
         $code = $LASTEXITCODE
     } finally {

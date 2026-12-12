@@ -25,8 +25,9 @@ from db.schema import upgrade_schema
 from services import authentication, document_service_client, process_control
 from services.runtime_settings import boundary, store
 from services.runtime_settings.document_service_settings import (
+    COMPOSE_TOKEN_FIELD,
+    COMPOSE_URL,
     CONFIG_INVALID,
-    DEPLOYMENT_URL,
     TOKEN_FIELD,
     URL_FIELD,
     resolve_document_settings,
@@ -56,6 +57,9 @@ KEY = base64.urlsafe_b64encode(bytes(range(32))).decode()
     "https://[::1%25loopback]/documents",
     "https://127.1/documents",
     "https://203.0.113.5/documents",
+    "http://203.0.113.5/documents",
+    "http://user:pass@127.0.0.1:18000",
+    "ftp://127.0.0.1:18000",
     "https://docs.internal./documents\\v1",
 ])
 def test_document_base_url_rejects_ambiguous_and_outside_addresses(url):
@@ -78,13 +82,27 @@ def test_document_endpoint_selects_only_an_internal_address(monkeypatch):
         resolve_endpoint("https://docs.internal:8443/Office/")
 
 
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:18000", "http://[::1]:18000", "http://192.168.1.10:8000", "http://document-service:8000/docs",
+])
+def test_web_http_pair_needs_no_deployment_url(url):
+    pair = {URL_FIELD: url + "/", TOKEN_FIELD: {"url": url, "token": "web-only-secret"}}
+    settings = resolve_document_settings({}, {}, pair)
+    assert not settings.errors
+    assert settings.snapshot()[URL_FIELD] == url
+    assert settings.snapshot()[TOKEN_FIELD] == "web-only-secret"
+    assert settings.sources() == {URL_FIELD: "web", TOKEN_FIELD: "web"}
+    mismatched = resolve_document_settings({}, {}, {**pair, URL_FIELD: url.replace("http:", "https:")})
+    assert mismatched.snapshot()[CONFIG_INVALID] and not mismatched.snapshot()[TOKEN_FIELD]
+
+
 def test_deployment_token_uses_the_url_from_its_own_layer():
     url = "http://document-service:8000/office"
     process = {URL_FIELD: url + "/"}
     file = {URL_FIELD: url, TOKEN_FIELD: "one-layer-token"}
     snapshot = resolve_document_settings(process, file).snapshot()
     assert snapshot == {
-        URL_FIELD: url, TOKEN_FIELD: "one-layer-token", DEPLOYMENT_URL: url, CONFIG_INVALID: False,
+        URL_FIELD: url, TOKEN_FIELD: "one-layer-token", CONFIG_INVALID: False,
     }
     for invalid_process, invalid_file in (
         ({TOKEN_FIELD: "process-token"}, file),
@@ -93,6 +111,30 @@ def test_deployment_token_uses_the_url_from_its_own_layer():
     ):
         snapshot = resolve_document_settings(invalid_process, invalid_file).snapshot()
         assert snapshot[CONFIG_INVALID] and not snapshot[TOKEN_FIELD]
+
+
+def test_compose_default_is_an_editable_pair_bound_only_to_the_internal_service():
+    process = {COMPOSE_TOKEN_FIELD: "platform-default"}
+    default = resolve_document_settings(process, {})
+    assert default.sources() == {URL_FIELD: "file", TOKEN_FIELD: "file"}
+    assert default.snapshot() == {URL_FIELD: COMPOSE_URL, TOKEN_FIELD: "platform-default", CONFIG_INVALID: False}
+    assert "platform-default" not in repr(default)
+    other = "http://other.internal:8000"
+    for override in (
+        {URL_FIELD: other},
+        {TOKEN_FIELD: None},
+        {URL_FIELD: other, TOKEN_FIELD: {"url": other, "token": "platform-default"}},
+    ):
+        rejected = resolve_document_settings(process, {}, override)
+        assert rejected.errors and not rejected.snapshot()[TOKEN_FIELD]
+    for layer in ({URL_FIELD: ""}, {URL_FIELD: COMPOSE_URL}, {TOKEN_FIELD: "manual"}, {TOKEN_FIELD: ""}):
+        for resolved in (resolve_document_settings(process, layer), resolve_document_settings({**process, **layer}, {})):
+            assert not resolved.snapshot()[TOKEN_FIELD]
+            assert resolved.url == layer.get(URL_FIELD, "")
+    pair = {URL_FIELD: other, TOKEN_FIELD: "separate"}
+    assert resolve_document_settings(process, pair).snapshot()[TOKEN_FIELD] == "separate"
+    assert resolve_document_settings({**process, **pair}, {}).token_source == "process"
+    assert not resolve_document_settings({COMPOSE_TOKEN_FIELD: ""}, {}).url
 
 
 @pytest.fixture
@@ -170,6 +212,40 @@ def _reload(client):
 def _probe(client, mode, **payload):
     settings_router._probe_clients.clear()
     return client.post(f"{GROUP}/test", json={"probe": "document_service", "mode": mode, **payload}, headers=HEADERS)
+
+
+def test_compose_web_overrides_survive_restart_and_restore_as_pair(sessions, app, tmp_path):
+    application, client = app
+    env = tmp_path / ".env"
+    process = {"SETTINGS_ENCRYPTION_KEY": KEY, COMPOSE_TOKEN_FIELD: "bundled-test-secret"}
+    application.state.runtime_settings = SettingsRuntime(sessions, env, process)
+
+    def save(edits, expected=200):
+        current = _group(client.get(ROOT))
+        result = client.patch(GROUP, json=_changes(current, edits), headers=HEADERS)
+        assert result.status_code == expected
+        assert all(secret not in result.text for secret in ("bundled-test-secret", "rotated-test-secret", "replacement-test-secret"))
+
+    def check(url, token, source):
+        state = application.state.runtime_settings
+        assert state.live()[URL_FIELD] == url and state.live()[TOKEN_FIELD] == token
+        fields = {field["key"]: field for field in _group(client.get(ROOT))["fields"]}
+        assert fields[TOKEN_FIELD]["source"] == source and fields[TOKEN_FIELD]["secret_configured"]
+        assert "value" not in fields[TOKEN_FIELD] and fields[URL_FIELD]["value"] == url
+
+    check(COMPOSE_URL, "bundled-test-secret", "file")
+    save({URL_FIELD: _set("https://document-service:8000")}, 422)
+    save({TOKEN_FIELD: _set("rotated-test-secret")})
+    check(COMPOSE_URL, "rotated-test-secret", "web")
+    other = "https://other.internal:8000"
+    save({URL_FIELD: _set(other)}, 422)
+    save({URL_FIELD: _set(other), TOKEN_FIELD: _set("bundled-test-secret")}, 422)
+    save({URL_FIELD: _set(other), TOKEN_FIELD: _set("replacement-test-secret")})
+    application.state.runtime_settings = SettingsRuntime(sessions, env, process)
+    check(other, "replacement-test-secret", "web")
+    save({URL_FIELD: {"action": "restore_file"}})
+    check(COMPOSE_URL, "bundled-test-secret", "file")
+    assert not env.exists()
 
 
 def test_web_credential_rotation_address_change_and_paired_restore(sessions, app, tmp_path, monkeypatch):
@@ -257,7 +333,7 @@ def test_startup_mismatch_and_process_lock_allow_repair_at_locked_url(sessions, 
     repaired = client.patch(GROUP, json=_changes(current, {TOKEN_FIELD: _set("process-web-secret")}), headers=HEADERS)
     current = _group(repaired)
     assert not runtime.live()[CONFIG_INVALID]
-    assert runtime.live()[URL_FIELD] == runtime.live()[DEPLOYMENT_URL] == process[URL_FIELD]
+    assert runtime.live()[URL_FIELD] == process[URL_FIELD]
     assert runtime.live()[TOKEN_FIELD] == "process-web-secret"
     restarted = SettingsRuntime(sessions, env, {**process, URL_FIELD: process[URL_FIELD] + "-new"})
     application.state.runtime_settings = restarted
@@ -356,6 +432,75 @@ def _target(prefix, expected_token):
             thread.join()
 
 
+def test_web_https_to_http_draft_save_restart_and_probe_without_file_pair(sessions, app, tmp_path):
+    application, client = app
+    env = tmp_path / ".env"
+    env.write_text("", encoding="utf-8")
+    process = {"SETTINGS_ENCRYPTION_KEY": KEY}
+    application.state.runtime_settings = SettingsRuntime(sessions, env, process)
+    with _target("docs", "web-credential") as (target, calls):
+        saved = _group(client.get(ROOT))
+        https = target.replace("http:", "https:")
+        previous = _changes(saved, {URL_FIELD: _set(https), TOKEN_FIELD: _set("web-credential")})
+        saved = _group(client.patch(GROUP, json=previous, headers=HEADERS))
+        history = client.get(f"{ROOT}/history").json()
+        original = application.state.runtime_settings.live()
+        for changed in (target + "/other", target.replace("127.0.0.1", "localhost"), "http://127.0.0.1:1/docs"):
+            unsafe = _changes(saved, {URL_FIELD: _set(changed)})
+            assert _probe(client, "draft", **unsafe).status_code == 422
+            assert client.patch(GROUP, json=unsafe, headers=HEADERS).status_code == 422
+        restore = _changes(saved, {URL_FIELD: _set(target), TOKEN_FIELD: {"action": "restore_file"}})
+        assert _probe(client, "draft", **restore).status_code == 422
+        assert client.patch(GROUP, json=restore, headers=HEADERS).status_code == 422
+        assert not calls
+        draft = _changes(saved, {URL_FIELD: _set(target + "/")})
+        probe = _probe(client, "draft", **draft)
+        assert probe.status_code == 200 and probe.json()["status"] == "ok", probe.text
+        assert _group(client.get(ROOT)) == saved
+        assert client.get(f"{ROOT}/history").json() == history
+        response = client.patch(GROUP, json=draft, headers=HEADERS)
+        fields = {field["key"]: field for field in _group(response)["fields"]}
+        assert fields[URL_FIELD]["value"] == target
+        assert fields[URL_FIELD]["source"] == fields[TOKEN_FIELD]["source"] == "web"
+        assert fields[TOKEN_FIELD]["secret_configured"]
+        assert original[URL_FIELD] == https
+        assert _probe(client, "draft", **draft).status_code == 409
+        assert client.patch(GROUP, json=draft, headers=HEADERS).status_code == 409
+        assert "web-credential" not in response.text + probe.text + client.get(f"{ROOT}/history").text
+        application.state.runtime_settings = SettingsRuntime(sessions, env, process)
+        assert _probe(client, "saved").json()["status"] == "ok"
+        assert calls == [("/docs/health/ready", None), ("/docs/v1/office/parse", "Bearer web-credential")] * 2
+        current = _group(client.get(ROOT))
+        switch_back = _changes(current, {URL_FIELD: _set(https)})
+        _group(client.patch(GROUP, json=switch_back, headers=HEADERS))
+        restarted = SettingsRuntime(sessions, env, process)
+        assert restarted.live()[URL_FIELD] == https and restarted.live()[TOKEN_FIELD] == "web-credential"
+        assert env.read_bytes() == b""
+
+
+def test_protocol_change_preserves_deployment_binding_and_checks_effective_port(sessions, app, tmp_path):
+    application, client = app
+    env = tmp_path / ".env"
+    _file(env, "https://docs.internal/Office", "file-credential")
+    application.state.runtime_settings = runtime = SettingsRuntime(sessions, env, {"SETTINGS_ENCRYPTION_KEY": KEY})
+    current = _group(client.get(ROOT))
+    same_port = _set("http://Docs.Internal:443/Office/")
+    file_switch = _changes(current, {URL_FIELD: same_port})
+    assert _probe(client, "draft", **file_switch).status_code == 422
+    assert client.patch(GROUP, json=file_switch, headers=HEADERS).status_code == 422
+    rotation = _changes(current, {TOKEN_FIELD: _set("web-secret")})
+    current = _group(client.patch(GROUP, json=rotation, headers=HEADERS))
+    for url in ("http://docs.internal/Office", "http://docs.internal:443/office"):
+        change = _changes(current, {URL_FIELD: _set(url)})
+        assert client.patch(GROUP, json=change, headers=HEADERS).status_code == 422
+    current = _group(client.patch(GROUP, json=_changes(current, {URL_FIELD: same_port}), headers=HEADERS))
+    assert runtime.live()[URL_FIELD] == "http://docs.internal:443/Office"
+    assert runtime.live()[TOKEN_FIELD] == "web-secret"
+    rotated = _changes(current, {URL_FIELD: _set("https://docs.internal/Office"), TOKEN_FIELD: _set("rotated-secret")})
+    _group(client.patch(GROUP, json=rotated, headers=HEADERS))
+    assert runtime.live()[TOKEN_FIELD] == "rotated-secret"
+
+
 def test_real_probe_sends_each_draft_only_to_its_target_and_keeps_settings(sessions, app, tmp_path, caplog):
     caplog.set_level(logging.DEBUG)
     application, client = app
@@ -375,7 +520,7 @@ def test_real_probe_sends_each_draft_only_to_its_target_and_keeps_settings(sessi
         for key in ("group_version", "effective_version", "file_version"):
             stale = {**_changes(saved, {TOKEN_FIELD: _set("one-draft-secret")}), key: "stale"}
             assert _probe(client, "draft", **stale).status_code == 409
-        redirected_draft = _changes(saved, {URL_FIELD: _set(second), TOKEN_FIELD: _set("one-draft-secret")})
+        redirected_draft = _changes(saved, {URL_FIELD: _set(second), TOKEN_FIELD: _set("one-deployment-secret")})
         assert _probe(client, "draft", **redirected_draft).status_code == 422
         assert not first_calls and not second_calls
         result = _probe(client, "draft", **_changes(saved, {TOKEN_FIELD: _set("one-draft-secret")}))
@@ -415,7 +560,7 @@ def test_real_probe_sends_each_draft_only_to_its_target_and_keeps_settings(sessi
 
     settings_router._probe_clients.clear()
     local = client.post(f"{GROUP}/test", json={}, headers=HEADERS)
-    assert local.status_code == 200 and "libreoffice" in local.json(), local.text
+    assert local.status_code == 422 and "libreoffice" not in local.text
 
 
 def test_owned_process_receives_rejected_configuration_without_inheriting_token(monkeypatch, tmp_path):
@@ -427,9 +572,9 @@ from pathlib import Path
 from services import process_worker
 def run(operation, output):
     from config import document_service_settings
-    from services.runtime_settings.document_service_settings import CONFIG_INVALID, DEPLOYMENT_URL, TOKEN_FIELD
+    from services.runtime_settings.document_service_settings import CONFIG_INVALID, TOKEN_FIELD, URL_FIELD
     values = document_service_settings()
-    Path(output).write_text(json.dumps([values[CONFIG_INVALID], values[DEPLOYMENT_URL], not values[TOKEN_FIELD],
+    Path(output).write_text(json.dumps([values[CONFIG_INVALID], values[URL_FIELD], not values[TOKEN_FIELD],
                                       all(key.upper() != TOKEN_FIELD for key in os.environ)]), encoding="utf-8")
 process_worker._run = run
 process_worker.main()
@@ -443,7 +588,7 @@ process_worker.main()
     monkeypatch.setenv(TOKEN_FIELD, "never-inherit-this-token")
     target = "http://127.0.0.1:8000/deployed"
     output = tmp_path / "worker.json"
-    values = {CONFIG_INVALID: True, URL_FIELD: target, DEPLOYMENT_URL: target, TOKEN_FIELD: ""}
+    values = {CONFIG_INVALID: True, URL_FIELD: target, TOKEN_FIELD: ""}
     with process_control.OwnedProcess(
         "test", [str(output)], settings=values, env={TOKEN_FIELD.lower(): "never-inherit-this-token"}
     ) as process:

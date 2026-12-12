@@ -120,8 +120,39 @@ async def _send_cancellable_request(client, upstream_request, receive, body_sent
         await asyncio.gather(disconnect, return_exceptions=True)
 
 
+def _public_origin():
+    public_origin = os.environ.get("FRONTEND_PUBLIC_ORIGIN", "").lower()
+    mode = os.environ.get("FRONTEND_TLS_ENABLED")
+    if mode is None and not public_origin:
+        return ""  # Native launcher without a fixed public origin.
+    if mode not in (None, "true", "false"):
+        raise ValueError("TLS_ENABLED must be true or false.")
+    scheme = "http" if mode == "false" else "https"
+    origin = urlsplit(public_origin)
+    if (origin.scheme != scheme or not origin.hostname or origin.username is not None
+            or origin.port == 0 or origin.netloc.endswith(":")
+            or any(c.isspace() or c == "\\" for c in public_origin)
+            or public_origin != f"{scheme}://{origin.netloc}"):
+        raise ValueError(f"PUBLIC_ORIGIN must match TLS_ENABLED: {scheme}://host[:port] without a path.")
+    return public_origin
+
+
+def _tls_files():
+    cert = os.environ.get("FRONTEND_TLS_CERT") or None
+    key = os.environ.get("FRONTEND_TLS_KEY") or None
+    origin = _public_origin()
+    if bool(cert) != bool(key) or (origin.startswith("https://") and not cert):
+        raise RuntimeError("Provide the frontend TLS certificate and private key together.")
+    if origin.startswith("http://") and cert:
+        raise RuntimeError("Remove frontend TLS files when TLS_ENABLED=false.")
+    return cert, key
+
+
 def create_frontend_app(dist_dir=None, api_target=None, transport=None):
     dist_dir = check_frontend_build(dist_dir)
+    public_origin = _public_origin()
+    # Container-local setup uses the same listener as the public UI.
+    local_origin = f"{urlsplit(public_origin).scheme}://localhost:{os.environ.get('FRONTEND_PORT', '8000')}"
     api_target = (api_target or os.environ.get("VITE_API_PROXY_TARGET") or f"http://127.0.0.1:{BACKEND_PORT}").rstrip("/")
     target_url = httpx.URL(api_target)
     if target_url.scheme not in {"http", "https"} or not target_url.host:
@@ -138,6 +169,11 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
             yield
 
     async def proxy_api(request):
+        if public_origin:
+            local = request.client and request.client.host in {"127.0.0.1", "::1"}
+            authority = f"{request.url.scheme}://{request.headers.get('host', '').lower()}"
+            if authority != public_origin and not (local and authority == local_origin):
+                return JSONResponse({"detail": "Invalid request host"}, status_code=400)
         started = time.monotonic()
         request_id = uuid.uuid4().hex
         raw_path = request.scope["raw_path"].decode("ascii")
@@ -181,8 +217,9 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
                     "x-forwarded-host", "x-forwarded-proto", "x-upload-admission"):
             upstream_request.headers.pop(key, None)
         peer = request.client.host if request.client else ""
-        forwarded = request.headers.get("x-forwarded-for", "")
-        protocol = request.headers.get("x-forwarded-proto", "")
+        # With a fixed public origin, this process is the first trusted hop.
+        forwarded = "" if public_origin else request.headers.get("x-forwarded-for", "")
+        protocol = "" if public_origin else request.headers.get("x-forwarded-proto", "")
         authority = proxy_authority(peer, request.url.scheme, request.headers.get("host", ""), protocol)
         address = proxy_client_address(peer, forwarded)
         if protocol and not forwarded and authority.startswith(f"{protocol}://"):
@@ -279,9 +316,12 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
 if __name__ == "__main__":
     import uvicorn
 
+    cert, key = _tls_files()
     uvicorn.run(
         create_frontend_app(),
         host=os.environ.get("FRONTEND_HOST", "127.0.0.1"),
         port=int(os.environ.get("FRONTEND_PORT", "8000")),
         proxy_headers=False,
+        ssl_certfile=cert,
+        ssl_keyfile=key,
     )

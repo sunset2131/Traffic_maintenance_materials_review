@@ -42,7 +42,7 @@ class DomainCatalogTest(unittest.TestCase):
             with patch.object(initializer, "engine", engine):
                 for _ in range(2):
                     initializer._migrate_review_domains()
-                    initializer._migrate_upload_names()
+                    initializer._migrate_upload_fields()
             with engine.connect() as connection:
                 self.assertEqual(connection.exec_driver_sql("SELECT domain, review_domain FROM systems ORDER BY id").all(), [("B", "B"), ("S", "S-OS")])
                 self.assertEqual(connection.exec_driver_sql("SELECT merged_report_json FROM review_runs ORDER BY id").scalars().all(), ["original", "untouched"])

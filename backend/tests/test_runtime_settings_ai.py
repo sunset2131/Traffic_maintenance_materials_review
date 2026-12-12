@@ -37,9 +37,9 @@ class RuntimeSettingsAITest(unittest.TestCase):
     def test_review_claim_snapshots_reach_threads_and_format_retry(self):
         old = dict(AI_MODEL="old", AI_BASE_URL="https://old.invalid/v1", AI_TIMEOUT=17,
                    AI_REASONING_EFFORT="low", AI_THINKING_TYPE="enabled", REVIEW_ITEM_CONCURRENCY=2,
-                   OFFICE_AUTOMATION_ENABLED=False)
+                   MATERIAL_PRIVACY_REDACTION_ENABLED=False)
         new = {**old, "AI_MODEL": "new", "AI_BASE_URL": "https://new.invalid/v1", "AI_TIMEOUT": 45,
-               "AI_REASONING_EFFORT": "high", "OFFICE_AUTOMATION_ENABLED": True}
+               "AI_REASONING_EFFORT": "high", "MATERIAL_PRIVACY_REDACTION_ENABLED": True}
         self.values = old
         calls = queue.Queue()
         done = threading.Event()
@@ -49,7 +49,7 @@ class RuntimeSettingsAITest(unittest.TestCase):
 
         def create(**kwargs):
             calls.put((config.setting("AI_BASE_URL"), config.setting("AI_TIMEOUT"),
-                       config.setting("OFFICE_AUTOMATION_ENABLED"), kwargs))
+                       config.setting("MATERIAL_PRIVACY_REDACTION_ENABLED"), kwargs))
             if kwargs["model"] == "old" and "response_format" in kwargs:
                 raise ValueError("response_format unsupported")
             return kwargs["model"]
@@ -143,7 +143,7 @@ class RuntimeSettingsAITest(unittest.TestCase):
 
     def test_owned_worker_reads_and_closes_private_stdin(self):
         secret = "private-test-测试-key"
-        self.values = {"AI_API_KEY": secret, "OFFICE_AUTOMATION_ENABLED": False}
+        self.values = {"AI_API_KEY": secret, "MATERIAL_PRIVACY_REDACTION_ENABLED": False}
         launch = subprocess.Popen
         command_seen = []
         child_code = """
@@ -155,7 +155,7 @@ def check(operation, path):
     from services.runtime_settings.boundary import capture_bootstrap_targets
     Path(path).write_text(json.dumps([
         hashlib.sha256(setting('AI_API_KEY').encode()).hexdigest(),
-        setting('OFFICE_AUTOMATION_ENABLED'),
+        setting('MATERIAL_PRIVACY_REDACTION_ENABLED'),
         sys.stdin.buffer.closed,
         os.environ.get('AI_API_KEY') == setting('AI_API_KEY'),
         capture_bootstrap_targets(),

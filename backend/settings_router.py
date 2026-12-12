@@ -144,10 +144,6 @@ def _run_probe(group, payload, client, runtime):
         recipient = payload.get("recipient")
         if recipient is not None and (not isinstance(recipient, str) or len(recipient) > 320):
             raise SettingsError("测试收件地址无效。")
-        if group == "document_tools":
-            from services.runtime_settings.document_tools import document_tools_probe
-
-            return document_tools_probe(values)
         if group == "deployment":
             from services.runtime_settings.deployment import _validate_database
 
@@ -164,6 +160,8 @@ async def test_settings(group: str, request: Request):
         client = settings_client(request, write=True)
         payload = await _payload(request)
         runtime = _runtime(request)
+        if group == "document_tools" and "probe" not in payload:
+            raise SettingsError("请选择文档解析服务连接测试。")
         if "probe" in payload:
             return await _run_document_probe(group, payload, client, runtime, request)
         result = await run_in_threadpool(_run_probe, group, payload, client, runtime)

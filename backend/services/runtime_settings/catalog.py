@@ -119,12 +119,7 @@ _define("mail", (
 _define("notifications", (("NOTIFICATION_ENABLED", "发送审核结果通知", False),))
 FIELDS["DOCUMENT_SERVICE_URL"] = Field("服务接口地址", "", "document_tools")
 FIELDS["DOCUMENT_SERVICE_TOKEN"] = Field("访问 Token", "", "document_tools", secret=True)
-_define("document_tools", (
-    ("LIBREOFFICE_PATH", "LibreOffice 路径", ""),
-    ("ANTIWORD_PATH", "Antiword 路径", ""),
-    ("ANTIWORD_MAP", "Antiword 字符映射", "UTF-8.txt"),
-    ("OFFICE_AUTOMATION_ENABLED", "启用 Microsoft Office 自动化", True),
-    ("OFFICE_AUTOMATION_TIMEOUT", "Office 转换超时（秒）", 60, 10),
+_define("review", (
     ("ZIP_FILENAME_ENCODING", "ZIP 文件名备用编码", "gbk"),
 ))
 _define("review", (

@@ -27,7 +27,7 @@ import httpx
 
 import config
 from services.runtime_settings.document_service_settings import (
-    CONFIG_INVALID, DEPLOYMENT_URL, TOKEN_FIELD, URL_FIELD, validate_token,
+    CONFIG_INVALID, TOKEN_FIELD, URL_FIELD, validate_token,
 )
 from services.runtime_settings.document_service_target import normalize_base_url, resolve_endpoint
 
@@ -112,12 +112,6 @@ class DocumentServiceError(RuntimeError):
         return "configuration" if self.probe_status in {"not_configured", "invalid_config", "auth_failed"} else "service"
 
 
-def enabled(values: Mapping | None = None) -> bool:
-    snapshot = config.document_service_settings() if values is None else values
-    return (snapshot.get(URL_FIELD, "") != "" or snapshot.get(TOKEN_FIELD, "") != ""
-            or bool(snapshot.get(CONFIG_INVALID)))
-
-
 def _configured_target(values: Mapping) -> tuple[str, str]:
     url = values.get(URL_FIELD, "")
     token = values.get(TOKEN_FIELD, "")
@@ -125,10 +119,7 @@ def _configured_target(values: Mapping) -> tuple[str, str]:
         raise DocumentServiceError("DOCUMENT_SERVICE_CONFIG_INVALID")
     if url == token == "":
         raise DocumentServiceError("DOCUMENT_SERVICE_NOT_CONFIGURED")
-    url = normalize_base_url(url)
-    if url.startswith("http://") and url != values.get(DEPLOYMENT_URL):
-        raise DocumentServiceError("DOCUMENT_SERVICE_CONFIG_INVALID")
-    return url, validate_token(token)
+    return normalize_base_url(url), validate_token(token)
 
 
 def _request_lock_path(url: str) -> Path:

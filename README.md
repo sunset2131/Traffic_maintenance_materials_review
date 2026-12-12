@@ -1,415 +1,216 @@
-# 交维材料 AI 审核系统
+# 纳管材料预审平台
 
-这是一个面向交维验收场景的前后端工作台。上传人员填写系统名称、选择 B/M/S/S-OS 审核域并上传材料 ZIP 后，系统按模板规则匹配检查项，先提取必需字段和证据，再做 AI 语义审查与评分，最后生成可查询、可导出的审核报告。
+交维人员按系统和材料域提交 ZIP，平台逐项检查材料、标出缺失内容和原文出处，生成整改清单与可下载的审核报告。整改后可以只复审未通过项，并从新报告追溯到提供证据的历史轮次。
 
-系统支持完整审核、未通过项复审、人工确认通过、多域材料保存与历史追踪。B/M 共用 BM 模板；S-OS 属于 S 业务域，类型为 OS纳管。项目详情、评分边界和常见问题见 [系统架构与答疑](docs/system-architecture-and-faq.md)。
+**预审的依据是提交的材料。** 平台不会登录被审主机验证运行状态，也不会执行生成的监控命令。正式交维仍需现场验收。
 
-## 核心能力
+[首次预审](#首次预审) · [Linux 容器部署](#linux-容器部署) · [Windows 启动](#windows-启动) · [连接文档服务](#连接文档服务) · [故障排查](#故障排查) · [接口接入](#接口接入) · [开发与测试](#开发与测试) · [文档索引](#文档索引)
 
-- **审核报告**：解析 Word、Excel、PDF 和文本材料，输出检查项得分、通过/预警/未通过状态、材料覆盖率、整改建议、原始 JSON、PDF 和 XLSX 报告。
-- **证据追踪**：报告中的结论保留来源文件、章节/表格位置和原文证据，未命中高亮的证据仍可打开源文件预览。
-- **信息提取**：按审核轮次保存标准 XLSX 清单字段，供台账页面、报告导出和资产问答使用；资产概述使用 AI 生成，其他台账数据不做 AI 编造。
-- **资产台账**：审核完成后同步 PostgreSQL 台账，支持查询、版本化写入、修改历史和外部系统集成，详见 [资产台账与数据库集成](docs/asset-ledger-integration.md)。
-- **资产问答**：可选的单窗口助手，基于已保存的台账和审核结果回答系统、主机、中间件、负责人和交维进度等问题，详见 [资产检索 API 与接入说明](docs/asset-search-api-guide.md)。
-- **负责人通知**：审核完成或人工确认通过后，按配置异步发送邮件。发送记录保存在数据库中，但工作台不展示发送状态。
+## 首次预审
 
-B/M/S 缺少资产表但有有效接口清单时，仍会生成接口概述，并明确说明缺少资产表、无法确认资产配置。历史缺失概述会在消费记录时分批补生成，详见 [提取数据对接指南](docs/workbook-extraction-integration.md)。
+1. **下载模板。** 在工作台选择「下载纳管材料模板」，按所属域准备目录和工作簿。保留模板中的文件名、工作表名和表头。
+2. **选择系统。** 新建系统时填写系统名称及负责人信息（姓名、邮箱、联系电话）。已有同名系统时先核对登记簿，避免把同一系统建成两条记录。
+3. **上传 ZIP。** 普通材料包校验通过后自动入队。若出现旧版 Office 文件清单，先决定是否跳过。上传进度达到 100% 只表示文件传输结束。
+4. **核对结论。** 打开报告，按检查项查看缺失字段、证据原句和整改建议。可下载 PDF、XLSX 报告，或查看原始 JSON。
+5. **提交整改。** 基于该材料域的最新轮次发起复审。平台重新审核未通过项，沿用其余结果并保存新轮次。需要重新检查全部材料时选择完整审核。
 
-## 安装与启动
+| 材料域 | 模板 | 检查项 | 典型内容 |
+| --- | --- | ---: | --- |
+| B、M | BM | 10 | 服务台、监控、巡检、故障处理、业务连续性、安全加固、工程、资产、容量、账号 |
+| S | S | 6 | 监控、故障处理、业务连续性、工程、资产、账号 |
+| S-OS | OS | 11 | 设备、安全评估、镜像、演练、故障、监控、备份、集成、网络策略、日志、账号 |
 
-### 环境要求
+B 与 M 共用模板，分别保存审核历史。S-OS 对应 S 业务域的 OS 纳管。BM、S 均提供容器版模板。完整检查项见 [审核规则](backend/rules.json)，交付模板见 [模板目录](resources/material-templates/)。
 
-- Python 3.10 或更高版本。
-- Node.js 20.19+ 或 22.12+，以及 npm。
-- 可访问的 OpenAI 兼容模型接口。
-- Git。
-- 可选：解析旧版 `.doc` 时使用 Microsoft Word 或 `antiword`。
+> **新增域和切换域的区别**　同一系统可同时保留多个材料域。要保留原域时选择新增域。切换域会在目标轮次成功保存后移除源域历史，即使本轮审核未通过也会生效。操作前请核对[域切换条件](docs/review-domain-replacement-integration.md)。
 
-### 创建配置
+### 旧版文件和上传限制
+
+- 支持 `.docx`、`.xlsx`、`.pdf`、`.txt`。TXT 请保存为 UTF-8。
+- 发现 `.doc` 或 `.xls` 时，平台会列出包内相对路径，等待确认。选择「继续预审」会跳过这些文件。若其中有必审材料，请先另存为新版格式，再选择「修改后重新上传」。仅修改扩展名无法转换文件。
+- 跳过后没有其他受支持的非空文件时，只能重新上传。待确认的 ZIP 默认保留 15 分钟。
+- 平台默认接收最大 **200 MiB** 的 ZIP，最多 5,000 个条目，解压后单个文件不超过 100 MiB、合计不超过 500 MiB。拒绝加密 ZIP 和越界路径。随附 Compose 另将文档服务限制为单文件 **40 MiB**、PDF **300 页**。通过 ZIP 校验的文件仍可能超过解析限额。
+
+### 如何读报告
+
+每个检查项满分 100 分。程序结合字段证据、工作簿校验和 AI 语义审查计算分数并判定结果。AI 评分调用失败时可按规则降级，请一并核对报告中的提示。
+
+| 状态 | 判定与处理 |
+| --- | --- |
+| 通过 `passed` | 至少 80 分，关键字段齐全，无阻断性语义问题，适用的工作簿必填校验通过。 |
+| 预警 `warning` | 满足通过条件，但有普通缺失、证据疑点或降级提示。计入通过，建议人工复核。 |
+| 未通过 `failed` | 低于 80 分，或触发任一阻断条件。适用的工作簿必填校验失败时，单项最高 79 分。 |
+
+普通项确认缺失每项扣 1 分，每个检查项最多扣 10 分。**任一检查项未通过，整轮就未通过**，平均分只供参考。人工确认通过会留下独立轮次。
+
+复审和人工确认可能沿用历史证据。打开证据抽屉时，分别看「检查项所属轮次」和「证据来源轮次」。DOCX、XLSX 经服务转为 PDF，原 PDF 直接标注，TXT 保留原文和行号。没有精确高亮时仍可阅读 PDF，请结合表头、数据行和上下文判断原句是否支持结论。
+
+## 系统组成
+
+```mermaid
+flowchart LR
+    UI["浏览器"] --> Web["Vue 3 工作台与同源代理"]
+    Web -->|/api| API["FastAPI 与任务协调器"]
+    API --> DB[("PostgreSQL")]
+    API --> Files["原始 ZIP、报告与日志"]
+    API -->|单文件| Docs["通用文档解析服务"]
+    API -->|证据片段| AI["OpenAI 兼容模型"]
+```
+
+- **平台**负责 ZIP 校验、审核规则、评分、原件存档、下载和证据高亮。账号清单用脱敏副本解析和预览，原始 ZIP 留存时须按敏感档案限制访问。
+- **[通用文档解析服务](https://github.com/sunset2131/document-processing-service)** 负责四种格式的通用解析和 Office 转 PDF。审核、复审及资产文档索引共用这条链路。平台无需安装 LibreOffice 或 Antiword，服务异常时不会回退到本机解析。
+- **标准清单**由平台直接读取原 ZIP 中的 XLSX，提取结构化字段和拓扑图。轮次快照、正式资产台账和问答索引各自保存状态。审核完成后仍需分别核对台账同步和索引覆盖。
+
+### 审核后的数据去向
+
+| 入口 | 可以查看或操作的内容 |
+| --- | --- |
+| 系统登记簿与交维总进度 | 登记簿按需加载历史、报告和负责人。交维总进度按每批 30 条滚动加载，可按材料域和审核状态筛选。 |
+| 信息提取与正式台账 | 按轮次查看清单快照，核对异步同步状态。正式台账支持版本化修改和字段历史。 |
+| 资产问答 | 基于已保存的事实和文档索引回答问题，提供来源。后端由 `ASSET_QA_ENABLED` 控制，原生默认关闭，Compose 默认开启。页面还受 `ASSET_QA_PAGE_ENABLED` 控制。 |
+| 负责人通知 | 在「邮件通道」配置 SMTP，在「通知策略」启用结果通知。默认关闭。启用后由后台发送，页面不显示投递状态。 |
+
+## Linux 容器部署
+
+从 [同机部署指南](deploy/README.md) 开始。新部署在 `deploy` 目录运行 `python3 init_env.py`，输入数据库连接串和服务器 IPv4 即可生成私有配置。IP 留空仅本机访问。脚本自动生成设置加密密钥和文档服务 Token，不覆盖已有文件。
+
+| 使用场景 | 入口设置 |
+| --- | --- |
+| 本机使用或内网试用 | `TLS_ENABLED=false`，默认端口 8080。其他电脑访问时，按[局域网访问](deploy/README.md#局域网访问)修改监听地址和浏览器网址。 |
+| 正式使用或对接外部台账 API | `TLS_ENABLED=true`，默认端口 8443。按 [HTTPS 设置](deploy/README.md#启用-https)准备证书和私钥。 |
+
+旧配置省略 `TLS_ENABLED` 时继续使用 HTTPS。网页入口的协议不影响容器内部的文档服务地址。升级、离线交付和回退见[容器运维手册](deploy/operations.md)。
+
+## Windows 启动
+
+以下适合从源码首次安装。准备 Python 3.11 及以上版本（建议 3.12）、Node.js 20.19+（20.x）或 22.12+、npm 和 PostgreSQL。离线服务器请按 [Windows 便携包说明](localinstall/README.md) 安装，`project.bat` 会优先使用 `localinstall\runtime\python` 下的解释器。
+
+在仓库根目录打开 PowerShell，创建虚拟环境并保留已有配置。
 
 ```powershell
-git clone <repository-url>
-cd <项目目录>
-Copy-Item .env.example .env
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+npm.cmd --prefix frontend ci
+if (-not (Test-Path -LiteralPath .env)) {
+    Copy-Item -LiteralPath .env.example -Destination .env
+}
 ```
 
-Linux 或 macOS 使用：
+编辑项目根目录的 `.env`，可对照[配置模板](.env.example)。
 
-```bash
-cp .env.example .env
-```
-
-至少填写审核模型配置：
-
-```dotenv
-AI_API_KEY=your-api-key
-AI_BASE_URL=https://your-openai-compatible-endpoint/v1
-AI_MODEL=your-model-name
-```
-
-`.env` 已被 Git 忽略。请勿提交真实 API Key、SMTP 密码或内网信息。
-
-### 安装并启动后端
+- `DATABASE_URL` 使用 `postgresql+psycopg://用户名:编码后的密码@主机:5432/库名`，密码中的特殊字符需要 URL 编码。
+- `SETTINGS_ENCRYPTION_KEY` 用于加密网页保存的 API Key、Token 和邮件密码。新部署可在私有终端运行以下命令生成密钥并填入该项。升级时必须沿用原值，否则无法解密已保存的凭证。
 
 ```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r backend\requirements.txt
-python backend\scripts\manage_database.py upgrade
-python backend\scripts\manage_admin.py init
-cd backend
-python main.py
+.\.venv\Scripts\python.exe -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"
 ```
 
-Linux 或 macOS 对应使用 `python3 -m venv .venv`、`source .venv/bin/activate` 和正斜杠路径。默认端口下的入口：
-
-- 健康检查：`http://127.0.0.1:8005/`
-- OpenAPI 文档：`http://127.0.0.1:8005/docs`
-
-首次登录需在服务器回环入口用 `admin/admin` 登录并改密。HTTPS、服务器密码重置和外部台账凭证见[登录认证运维](docs/login-authentication.md)。
-
-如果提示 `No module named 'fitz'`，不要安装同名包 `fitz`。项目实际使用 PyMuPDF，当前导入名是 `pymupdf`：
+确认数据库地址正确后，初始化空库、构建页面并启动。
 
 ```powershell
-python -m pip uninstall -y fitz
-python -m pip install --upgrade PyMuPDF
-python -c "import pymupdf; print(pymupdf.__file__)"
+.\.venv\Scripts\python.exe backend\scripts\manage_database.py upgrade
+.\.venv\Scripts\python.exe backend\scripts\manage_database.py check
+.\.venv\Scripts\python.exe backend\scripts\manage_admin.py init
+.\project.bat --build-frontend
+.\project.bat --check
+.\project.bat --start
+.\project.bat --status
 ```
 
-请始终用启动服务的同一个 Python 解释器安装依赖。虚拟环境中不要单独使用 `pip`，建议使用 `.venv\Scripts\python.exe -m pip ...` 或 `.venv/bin/python -m pip ...`。
+按根目录模板启动后，在服务器本机打开 [工作台](http://127.0.0.1:8000/)，首次用 `admin` 登录并[修改初始密码](docs/login-authentication.md)。前端代理 `/api` 到 `http://127.0.0.1:8005`。可通过 [平台健康检查](http://127.0.0.1:8000/api/health) 确认 API 和数据库可用。
 
-Windows 登录会话下，旧版 `.doc` 优先使用 Microsoft Word 转为临时 `.docx`，失败后回退 `antiword`。Windows 依赖清单包含 `pywin32`，它除了支持 Office COM，还用于审核进程树的 Job Object 和数据库协调器 Mutex，即使关闭 Office 自动化也必须安装。`.docx`、`.xls`、`.xlsx` 优先用 `python-docx`、`xlrd`、`openpyxl` 解析；结果异常或质量可疑时，再回退对应 Office 转换。
+## 连接文档服务
 
-### 安装并启动前端
+进入「系统设置 → 通用文档解析服务」。通过 `init_env.py` 新装的同机环境已自动配对，直接测试「已保存设置」即可。其他部署或更换目标时请按下表填写基址。**地址由平台后端访问**，无需追加 `/health/ready` 或 `/v1/office/parse`。
+
+| 后端在哪里运行 | 文档服务在哪里运行 | 服务接口地址示例 |
+| --- | --- | --- |
+| Windows | WSL 容器，已将明文 HTTP 端口映射到本机 18000 | `http://127.0.0.1:18000` |
+| 本仓库的 Compose 后端 | 同一编排内的文档服务 | `http://document-service:8000` |
+| 独立服务器 | 内网 HTTPS 网关 | `https://docs.example.internal` |
+
+1. 手动接入时填写服务地址和分配给平台的访问 Token。Token 应与文档服务端授权给该平台的值一致。
+2. 选择「当前草稿」并点击「测试连接」。平台先检查服务是否就绪，再发送合成 DOCX 验证鉴权和解析。测试不会保存配置，也不会上传真实材料。
+3. 测试成功后点击「保存」，切换到「已保存设置」再次测试，确认状态为 `ok`。
+4. 在「审核 AI」中配置兼容 OpenAI 的服务地址、模型和 API Key，测试并保存。用一份脱敏 ZIP 验证入队、生成报告、证据预览和下载。
+
+**更改协议或地址。** 网页可直接配置 HTTP 或 HTTPS，无需预先在 `.env` 中授权。HTTP 会明文传输凭证与材料，仅适合本机或可信内网。只改协议且主机、实际端口、路径均不变时，留空可复用已保存的网页 Token。若省略端口导致 443 变为 80，或更换了主机、端口、路径，请重新填写 Token 或成对恢复部署配置。
+
+**设置来源。** 解析服务配置按进程环境、网页覆盖、部署文件的顺序生效。进程注入的字段会锁定，空字符串也算注入。在途任务沿用启动时的配置。ZIP 文件名异常时，到「审核与任务」检查 `ZIP_FILENAME_ENCODING`，默认 `gbk`。更多选项见[运行设置手册](docs/runtime-settings.md)。
+
+## 故障排查
+
+| 现象 | 先检查什么 |
+| --- | --- |
+| 首页能打开，审核提示 `DOCUMENT_SERVICE_NOT_CONFIGURED` | 平台健康检查只检查 API 和数据库。单独测试「已保存设置」，确认地址、Token 和配置来源。 |
+| `DOCUMENT_SERVICE_UNREACHABLE` | 从后端所在环境检查协议、端口和 `/health/ready`。WSL 暴露 HTTP 时不要填 HTTPS。在容器里，`127.0.0.1` 指向当前容器自身。 |
+| 服务就绪，测试却返回 `auth_failed` | 核对服务为平台分配的 Token 和绑定地址。连接测试的 HTTP 响应为 200 时，仍需读取业务状态。 |
+| Office 预览返回 503 | 恢复文档服务后重试当前证据。停服期间历史报告和原 PDF 仍可读。因服务故障失败的审核需重新提交，不会产生新的审核轮次。 |
+| 预览提示 `source_ambiguous` 或 `evidence_not_found` | 前者表示无法从同名文件中唯一确定来源，需核对路径和来源轮次。后者表示 PDF 可读但未精确匹配原句，可人工核对。 |
+| 审核完成但问答缺少材料 | 检查索引状态与覆盖范围。`partial` 表示部分可查。重建失败时保留旧快照，按[索引回填说明](docs/asset-search-api-guide.md)处理。 |
+
+Windows 默认日志目录为 `outputs/logs`。容器内文件日志位于 `/app/logs`。排查时先按 `task_id`、`run_id` 和时间定位，再用平台的 `x-request-id` 与文档服务的 `detail.request_id` 关联两端日志。请勿在工单中粘贴密钥或材料原文。
+
+## 升级与备份
+
+1. **先停止写入。** 等待审核和索引结束，停止旧协调器。Windows 使用 `.\project.bat --stop`。同一数据库只允许一个 API 协调器，保持 `BACKEND_RELOAD=false`。运行期间数据库升级会被拒绝。
+2. **保留同一时点的恢复资料。** 备份 PostgreSQL、原始 ZIP、输出、日志、设置、原加密密钥和旧版程序或镜像。保留 `UPLOAD_DIR` 下的相对路径，历史证据依赖它定位原件。Compose 还需保留相同项目名和持久卷。
+3. **显式升级数据库。** 当前迁移版本为 `20261212_02`。Windows 部署新代码和依赖后运行 `.\project.bat --upgrade-db`，同步完整 `frontend/dist` 或执行 `--build-frontend`，再运行 `--check`、`--start`。Linux 按[部署手册](deploy/README.md)执行升级和检查。
+4. **核验后再开放入口。** 检查登录、历史报告、原件下载、文档服务探针和一轮受控审核。回退前先保护切换后新增的数据，再恢复匹配的数据库、文件、密钥和程序版本。
+
+本次迁移清除旧版 Office 工具配置，并把 ZIP 编码移入「审核与任务」。仅回退程序无法还原已清除的设置。旧 SQLite 数据导入请使用 [PostgreSQL 迁移指南](docs/postgresql-migration.md)。
+
+## 接口接入
+
+浏览器通过同源 `/api` 使用管理员会话。上传接口以会话 ID 跟踪传输，以任务 ID 跟踪处理，以轮次 ID 读取已保存的结论。
+
+| 步骤 | 请求 | 客户端处理 |
+| --- | --- | --- |
+| 创建会话 | `POST /api/review-uploads` | 指定 `new_full`、`existing_full` 或 `recheck`。返回 `201` 时保存 `upload.id`。 |
+| 上传原始 ZIP | `PUT /api/review-uploads/{upload_id}/content` | `202` 时保存 `task.id`。`200` 且 `upload.status` 为 `awaiting_confirmation` 时展示 `upload.legacy_office_files`。 |
+| 确认跳过旧文件 | `POST /api/review-uploads/{upload_id}/confirm` | 仅当 `upload.can_continue=true` 且用户同意时调用。重复确认返回同一任务。 |
+| 恢复或取消 | `GET` 或 `DELETE /api/review-uploads/{upload_id}` | 响应丢失先查询。仅可取消未入队会话，已入队时继续跟踪原任务。 |
+| 查询任务 | `GET /api/review-tasks/{task_id}` | 等待终态，成功后读取对应轮次。 |
+| 读取报告 | `GET /api/review-runs/{run_id}` | 可在路径后追加 `/raw`、`/report.pdf` 或 `/report.xlsx`。 |
+
+外部程序读取审核结果请使用[只读集成接口](docs/review-data-integration.md)。正式台账读写使用[资产台账接口](docs/asset-ledger-integration.md)及独立的 HTTPS 凭证。不要向调用方分发管理员密码或文档服务 Token。
+
+## 开发与测试
+
+前端使用 Vue 3、Vite 和 Tailwind CSS。后端使用 FastAPI、SQLAlchemy、psycopg 和 Alembic。调试前先完成数据库初始化和依赖安装。下列开发命令与 `project.bat --start` 使用相同端口，请选择一种启动方式。
+
+在仓库根目录分别打开两个 PowerShell 终端。
 
 ```powershell
-cd frontend
-npm ci
-npm run build
-cd ..\backend
-python frontend_server.py
+# 终端一
+.\.venv\Scripts\python.exe backend\main.py
 ```
-
-开发调试时另开终端运行：
 
 ```powershell
-cd frontend
-npm run dev
+# 终端二
+npm.cmd --prefix frontend run dev
 ```
 
-开发页面默认访问 `http://127.0.0.1:8000/`。不要让 Vite 和静态资源服务占用同一端口。
+### 回归检查
 
-### 生产启动
-
-Windows 服务器使用根目录 `project.bat`。启动和重启直接使用发布包中的 `frontend/dist`，静态服务通过 `backend/frontend_server.py` 提供页面和 `/api` 代理。前端有改动时，在构建机或候选发布目录显式执行 `project.bat --build-frontend`，将整份 `frontend/dist` 随代码发布。
-
-重启前校验前端入口及资源、后端导入和 PostgreSQL 迁移版本。随后检测后端 `/api/health`、前端首页、入口脚本以及前端代理的 `/api/health`，全部通过才会报告成功。工具需要随代码发布 `wait-service.ps1`，使用服务器 `.env` 的 `BACKEND_PORT` 和 `FRONTEND_PORT`，两个监听地址应允许本机通过 `127.0.0.1` 访问。
-
-```bat
-project.bat --check
-project.bat --start
-project.bat --restart
-project.bat --stop
-```
-
-计划任务直接调用 `project.bat --restart`，由脚本负责预检和启停。交互菜单继续可用，选项 `5` 显式构建前端。排查问题时可运行 `project.bat --foreground`，使用菜单启动或重启以查看前后端控制台。后端日志位于 `outputs/logs` 或 `LOG_DIR`。
-
-生产配置示例：
-
-```dotenv
-FRONTEND_HOST=0.0.0.0
-BACKEND_HOST=127.0.0.1
-VITE_API_PROXY_TARGET=http://127.0.0.1:8005
-BACKEND_RELOAD=false
-```
-
-内网访问只需放通 `FRONTEND_PORT`，不需要直接开放后端端口。生产保持单 API worker；同一数据库的第二个协调器会拒绝启动。
-
-### 便携离线包
-
-仅更新启动脚本与静态代理时，可在发布包标注的基线版本上覆盖 `project.bat`、`wait-service.ps1`、`backend/main.py` 和 `backend/frontend_server.py`。先在完整的候选目录运行 `project.bat --check`。部署时保留现有的 `frontend/dist`、`.env`、便携运行时和业务数据，停服覆盖后运行 `project.bat --start`。启动成功后访问首页并检查前端端口的 `/api/health`。
-
-如果项目目录存在 `localinstall\runtime\python\python.exe`，`project.bat` 会优先使用该便携 Python。它是 embeddable runtime，默认不带 pip，因此在服务器上直接执行：
-
-```bat
-localinstall\runtime\python\python.exe -m pip install ...
-```
-
-会失败，这是正常现象。更新依赖时，在可联网的 Windows x64 机器上执行：
-
-```bat
-localinstall\export-dependencies.bat
-```
-
-脚本会按 `backend\requirements.txt` 重新下载 wheel，更新 `localinstall\manifests\requirements.txt`。完成后同步整个 `localinstall` 目录到服务器，执行 `localinstall\install-offline.bat`。不要只复制 `backend` 源码，也不要在服务器上安装名为 `fitz` 的包。
-
-可用以下命令检查便携运行时：
-
-```bat
-localinstall\runtime\python\python.exe -c "import pymupdf,pythoncom,win32com.client,win32api,win32event,win32job,win32process; print(pymupdf.__file__); print('Office COM / Windows Job / Mutex OK')"
-```
-
-### PostgreSQL
-
-后端仅支持 PostgreSQL，使用 psycopg 3。启动前在 `.env` 设置 `DATABASE_URL`，停服备份后使用 `python backend/scripts/manage_database.py upgrade` 升级结构，并用同一脚本的 `check` 验证版本。
-
-历史 SQLite 可用独立迁移工具预检并导入空的 PostgreSQL 目标库。迁移、备份、导入和回滚步骤见 [PostgreSQL 部署与迁移](docs/postgresql-migration.md)。
-
-资产校验升级的 Alembic revision 为 `20261202_01`。系统信息第 2 行校验系统名称与所属域，系统等级可留空。证书填报后逐行校验四项必填，容器内嵌和独立清单同一轮只填写一份。台账写入和审核报告均提供可定位至工作表和行号的错误详情，见 [资产台账接口手册](docs/asset-ledger-integration.md)。
-
-## 配置说明
-
-在工作台打开「系统设置」或访问 `/settings`。内网使用者可维护审核 AI、资产问答 AI、邮件、通知、通用文档解析服务、审核限制及部署参数。运行时字段用于保存后新开始的工作，数据库地址、端口等字段由页面写入 `.env`，并标出重启或重新构建要求。接口、密钥配置和服务器升级步骤见[运行设置接口与部署](docs/runtime-settings.md)。
-
-后端启动时读取项目根目录 `.env`，但不会覆盖系统环境变量。前端 Vite 从项目根目录读取端口和代理配置。完整变量与默认值见 [.env.example](./.env.example)。
-
-| 配置组 | 关键变量 | 说明 |
-|---|---|---|
-| 服务地址 | `BACKEND_HOST`、`BACKEND_PORT`、`FRONTEND_HOST`、`FRONTEND_PORT`、`BACKEND_RELOAD` | 配置监听地址、端口和后端热重载 |
-| API 代理 | `VITE_API_PROXY_TARGET` | 前端把 `/api` 请求代理到后端 |
-| 数据存储 | `DATABASE_URL`、`UPLOAD_DIR`、`OUTPUT_DIR` | 配置数据库、上传和输出目录 |
-| 普通读取连接预留 | `DATABASE_RESERVED_READ_CONNECTIONS` | 默认从主库连接总上限划出 3 个给普通读取和会话校验，设为 `0` 沿用共池。重启后生效 |
-| 日志 | `LOG_DIR` | 默认 `outputs/logs`，按大小轮转并清理过期日志 |
-| 审核 AI | `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL`、`AI_THINKING_TYPE`、`AI_REASONING_EFFORT` | 配置审核模型和思考模式 |
-| 审核限制 | `AI_TIMEOUT`、`AI_TOTAL_TIMEOUT`、`AI_MAX_RETRIES`、`REVIEW_*` | 配置 AI 超时、重试、上传大小、任务队列和检查项并发 |
-| 请求并发 | `API_UPLOAD_CONCURRENCY`、`API_HEAVY_CONCURRENCY` | 控制上传接收和重请求并发；超限返回 429 |
-| 材料解析 | `MATERIAL_CLASSIFICATION_*`、`MATERIAL_PRIVACY_REDACTION_ENABLED`、`DOCUMENT_SERVICE_URL`、`DOCUMENT_SERVICE_TOKEN`、`OFFICE_*`、`ANTIWORD_*`、`ZIP_FILENAME_ENCODING` | 控制证据分类、脱敏、独立文档解析服务（成对配置；已覆盖审核解析、Office 预览与资产文档索引，仅两字段都为空才走本机链路，远端失败不回退，见[运行设置接口与部署](docs/runtime-settings.md)）、本机 Office 转换参数（暂保留，正式切换后清理）和 ZIP 编码 |
-| 通知 | `NOTIFICATION_ENABLED`、`SMTP_*` | 控制审核结果邮件 |
-| 资产问答 | `ASSET_QA_ENABLED`、`ASSET_QA_AI_*` | 可选启用 PostgreSQL 台账问答，详见资产检索文档 |
-
-审核结果邮件默认关闭。启用时至少配置：
-
-```dotenv
-NOTIFICATION_ENABLED=true
-SMTP_HOST=smtp.example.com
-SMTP_PORT=465
-SMTP_USERNAME=your-user
-SMTP_PASSWORD=your-password
-SMTP_FROM=noreply@example.com
-SMTP_USE_SSL=true
-```
-
-## 技术栈
-
-| 层 | 技术 |
-|---|---|
-| 前端 | Vue 3、Vite 8、Tailwind CSS 4、Motion、Lucide Icons |
-| HTTP 客户端 | Axios |
-| 后端 | Python、FastAPI、Uvicorn |
-| 数据库 | SQLAlchemy 2、PostgreSQL、psycopg 3 |
-| AI | OpenAI Python SDK、OpenAI 兼容 Chat Completions API |
-| 解析 | python-docx、openpyxl、xlrd、pdfplumber、chardet、antiword、pywin32（Windows） |
-| 报告 | ReportLab、Beautiful Soup、Python `smtplib` |
-| 远程请求 | HTTPX |
-
-## 核心使用流程
-
-### 上传材料
-
-1. 在上传页填写系统名称并选择 B/M/S/S-OS。
-2. 调用同名冲突候选接口，确认是新建系统还是已有系统的新一轮审核。
-3. 创建异步上传会话。
-4. 传输原始 ZIP；前端展示字节和百分比进度。
-5. ZIP 接收并通过元数据校验后自动入队，返回审核任务 ID。
-
-接口调用要点：
-
-- 新系统：`task_type=new_full`，提交 `system_name`、`domain`、文件名、大小和 `contacts`。
-- 已有系统：`task_type=existing_full`，提交 `system_id` 和 `domain`。更新已有域传该域最新 `base_run_id`；新增域可省略 `material_domain_action`，或显式传 `add_domain`。
-- 切换域：目标域没有历史材料时，传 `material_domain_action=switch_domain`，并提交 `source_review_domain` 和源域最新 `source_base_run_id`；不要传目标域 `base_run_id`。切换成功后删除源域历史。
-- 复审：`task_type=recheck`，提交该域基准轮次。
-- 同一系统可并存 B/M/S/S-OS 材料，切换或更新一个域不影响其他域材料、负责人和名称。
-- 收到上传会话 `201` 后，调用 `PUT /api/review-uploads/{upload_id}/content`。
-- 收到入队 `202` 后轮询任务，不要把上传 100% 当成审核完成。
-
-创建会话前可使用 `GET /api/systems/name-conflicts?system_name=...`。返回的同名候选会展示规范化后的名称。选择已有系统则继续该 `system_id`；要新建系统必须把名称改成无冲突值。后端会再次复核名称占用，防止并发重复创建。
-
-上传取消先调用 `DELETE /api/review-uploads/{upload_id}`，确认 `cancelled` 后再中止本地上传控制器。已入队会话返回 `409`，此时应查询审核任务并恢复跟踪，不能显示为取消成功。创建会话请求尚未返回时，前端应记录取消意图，拿到 ID 后直接调用 DELETE，不要开始内容上传。
-
-### 完整审核
-
-```text
-上传 ZIP
-  -> 安全解压并过滤临时文件
-  -> 校验所选域的材料结构
-  -> 按 rules.json 匹配检查项
-  -> 建立全文和章节/表格索引
-  -> 检查项有限并发，逐步扩大证据检索范围
-  -> 逐项解析材料、提取必需字段、规则预判、AI 评分
-  -> 汇总检查结果、整改清单和材料覆盖率
-  -> 保存系统、审核轮次、单项结果和原始 JSON
-```
-
-域结构与材料命名或目录不匹配时，审核会提前失败并提示调整材料或修改所选域。
-
-### 未通过项复审
-
-```text
-选择未通过系统
-  -> 读取最新审核轮次
-  -> 提取未通过检查项
-  -> 对整改 ZIP 只运行目标检查项
-  -> 沿用上一轮已通过项
-  -> 合并覆盖率并重新计算汇总
-  -> 保存新的 recheck 轮次
-```
-
-复审不重跑上一轮已通过项。若整轮状态仍未通过，系统继续列为未通过。
-
-## 评分规则
-
-每个检查项满分 100 分，80 分是分数线。
-
-- **通过**：达到 80 分，无关键项缺失，无关键语义问题。
-- **预警**：规则结论仍通过，但存在普通项缺失或解析疑点；状态为 `warning`。
-- **未通过**：分数低于 80、有关键项缺失或有关键语义问题；状态为 `failed`。
-
-补充规则：
-
-- 关键项缺失不能用其他字段的高分抵消。
-- 语义问题必须引用材料原文，并满足三个条件：属于关键语义字段、明确确认问题、说明具体交维影响。否则只作预警，不自动阻断。
-- 疑似测试地址、无意义数字 URL 或待核实描述默认预警；数字路径本身不代表地址无效。
-- 普通项默认适用；材料或模板明确标注不适用时跳过。每个确认缺失的普通项扣 1 分，每个检查项最多扣 10 分。
-- 新版资产、接口及 OS 清单先按表、行核验必填要求。必填缺失扣完整性分且不通过，单项最终最高 79 分。普通项扣分后低于 80 分也不通过；整轮均分只供参考。
-- 新版容器、证书及数据库源清单可留空；已有实际数据时按对应表核验行级必填。主机至少有一类有效记录，新版空表不清空已有台账。详细填报规则见[新版材料适配计划](docs/superpowers/plans/2026-12-03-new-asset-template-adaptation-plan.md)。
-- AI 评分不可用时按确定性规则降级；无法满足规则的检查项判为未通过。
-- 整轮只有 `passed` 和 `failed`。存在任一未通过检查项时，整轮未通过。
-
-## 审核范围
-
-### BM 域（10 项）
-
-统一服务台、监控服务、巡检服务、系统故障处理服务、业务连续性保障服务、安全加固服务、工程管理、资产配置管理、资源容量管理、后台账号管理。
-
-### S 域（6 项）
-
-监控服务、系统故障处理服务、业务连续性保障服务、工程管理、资产配置管理、后台账号管理。
-
-BM/S 的容器资产清单为可选材料。新版 BM 使用 `8.资产配置管理/8.2 容器资产清单.xlsx`，S 使用 `5.资产配置管理/5.2 容器资产清单.xlsx`。未提交不扣分，提交后检查实际部署记录，跳过分组标题和示例行。每轮保留独立快照，无材料的人工确认通过可继承历史结论。OS 没有容器资产清单。
-
-容器模板下载 ID：
-
-- `container-v1.2`：`统一运维纳管文档_BM域_容器_V1.2.zip`
-- `s-container-v2.1`：`统一运维纳管文档_S域_容器_V2.1.zip`
-
-普通 BM/S/OS 模板继续提供。部署时需同步 `resources/material-templates/`。
-
-### S-OS 域（11 项）
-
-交维设备清单、安全评估、主机镜像配置、高可用演练、故障记录、监控交接、备份策略、集成方案、网络策略审核、日志保留、后台账号。检查依据 `统一运维纳管文档_OS操作系统_V1` 的更新模板；已删除的 1.3 不作为缺项。
-
-OS 材料的关键项检查真实设备/IP/OS 版本、安全报告与结论、更新源方案、演练或适用性结论、故障记录说明、监控接入、备份对象与策略、实际集成方案、网络策略与合规结论、日志保留配置、实际账号及主机关联。示例数据、规范说明、空白表格和只有关键词的段落不能替代实际证据。
-
-OS 标准清单使用 `GET /api/systems/{system_id}/extractions` 返回：
-
-- `devices`：1.1 交维设备清单、文件系统规划、用户规划、网络映射关系。
-- `accounts`：11.1 主机账号清单。
-
-接口按原表头和行返回，不使用 AI 生成摘要。6.1 只审核、不提取。账号密码列不进入台账、比较快照、审核 AI 输入或证据预览；账号表公式和批注会同步清除。原始上传 ZIP 保留原文件。复审重新提取本轮提供的清单，缺失表沿用可用历史，旧轮快照不覆盖。
-
-OS 分类使用 `review_domain=S-OS`、`domain=S`、`system_type=OS纳管`，工作簿见 `workbooks.devices/accounts`。
-
-## 主要 API
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| `POST` | `/api/review-uploads` | 创建异步 ZIP 上传会话 |
-| `PUT` | `/api/review-uploads/{upload_id}/content` | 上传原始 ZIP，完成后自动入队 |
-| `GET` | `/api/review-uploads/{upload_id}` | 查询上传字节、百分比、阶段和错误 |
-| `DELETE` | `/api/review-uploads/{upload_id}` | 取消未入队上传会话 |
-| `POST` | `/api/systems/{system_id}/force-pass` | 基于最新未通过轮次人工确认通过 |
-| `GET` | `/api/review-tasks/{task_id}` | 查询单个审核任务 |
-| `GET` | `/api/review-tasks?active=true` | 查询排队中和审核中的任务 |
-| `GET` | `/api/review-tasks?recent=true&limit=20` | 查询最近任务 |
-| `GET` | `/api/systems` | 获取系统列表 |
-| `PUT` | `/api/systems/{system_id}/alias` | 设置或清除系统别名 |
-| `GET` | `/api/systems/{system_id}/runs` | 获取系统审核历史 |
-| `GET` | `/api/review-runs/{run_id}` | 获取审核详情 |
-| `GET` | `/api/review-runs/{run_id}/raw` | 获取原始与合并报告 |
-| `GET` | `/api/review-runs/{run_id}/report.pdf` | 下载 PDF 报告 |
-| `GET` | `/api/review-runs/{run_id}/report.xlsx` | 下载 XLSX 报告 |
-| `GET` | `/api/material-templates` | 获取模板列表 |
-| `GET` | `/api/material-templates/{template_id}/download` | 下载指定模板 |
-| `GET/PUT` | `/api/systems/{system_id}/contacts` | 查询或覆盖负责人 |
-
-`/api/review-runs/{run_id}/notifications` 和确认交维邮件相关 API 已不再注册。历史通知记录继续保留在数据库中，但不提供应用内入口。`POST /api/review`、`POST /api/test/raw` 和 `POST /api/test/pipeline` 是调试接口，生产默认关闭。
-
-完整后端路径见 [后端接口清单](docs/backend-api-inventory.md)；前端调用建议见 [前端接口调用指南](docs/frontend-api-guide.md)；多域上传与切换见 [多域材料接口指南](docs/multi-domain-api-guide.md)。
-
-## 项目结构
-
-```text
-项目根目录/
-├── .env.example              # 可提交的环境变量模板
-├── backend/
-│   ├── main.py               # FastAPI 入口、审核与历史接口
-│   ├── config.py             # 环境变量和路径配置
-│   ├── rules.json            # 审核规则、字段和同义词
-│   ├── db/                   # SQLAlchemy 模型、会话和初始化
-│   ├── migrations/           # PostgreSQL schema 迁移
-│   ├── pipeline/             # 解压、识别、解析、证据检索、AI 审核和报告构建
-│   ├── services/             # 审核、复审、邮件通知和 PDF 服务
-│   ├── tests/                # 后端自动化测试
-│   └── utils/                # 文本和时间处理
-├── frontend/
-│   ├── src/App.vue           # 系统与审核工作台
-│   ├── src/api/              # Axios API 封装
-│   ├── src/components/       # 审核、信息提取和负责人组件
-│   └── vite.config.js        # Vite 服务和后端代理
-├── resources/
-│   └── material-templates/   # 随项目分发的正式模板
-├── data/                     # 运行时数据和历史备份
-├── uploads/                  # 上传 ZIP 留存目录
-└── outputs/                  # 输出目录
-```
-
-`data/`、`uploads/`、`outputs/`、`材料/` 和真实 `.env` 已被 `.gitignore` 忽略。
-
-## 数据、备份与并发
-
-生产数据包括系统、别名、上传会话、审核任务、审核轮次、检查项、负责人、通知记录、信息提取快照和 PostgreSQL 台账。即使交维邮件功能关闭，历史邮件和附件仍会保留。
-
-使用 `pg_dump` 备份 PostgreSQL，并验证备份可恢复。生产目录中的 `.env`、`data/`、`uploads/` 和 `outputs/` 须单独保留。回滚时恢复匹配代码版本的 PostgreSQL 备份。
-
-审核使用单 API 协调器串行启动独立子进程；一次审核内部的检查项可按 `REVIEW_ITEM_CONCURRENCY` 有限并发。Windows 通过 pywin32 Job Object 管理本次审核进程树，并使用 Mutex 防止同库重复启动协调器。
-
-上传接收和重请求各有默认并发 2。槽满时返回 `429 UPLOAD_BUSY`、`429 HEAVY_REQUEST_BUSY` 或 `429 REVIEW_QUEUE_FULL`，响应头包含 `Retry-After`。前端应按响应头延后重试，不要把繁忙误报为上传失败。上传进度写入至少间隔 500 ms，避免高速上传频繁争用数据库写锁。
-
-审核任务提供阶段、心跳、文件计数、检查项计数和最近进度字段。旧任务或未进入对应阶段的部分字段为 null。任务心跳约 30 秒刷新，进度写入约 2 秒节流。字段含义见 [后端接口清单](docs/backend-api-inventory.md)。
-
-## 测试与构建
-
-运行后端测试：
+后端测试使用独立的测试环境。将 `PLATFORM_ENV_FILE` 指向临时配置文件，`DATABASE_URL` 指向测试库，`POSTGRES_TEST_ADMIN_URL` 指向允许创建和删除临时数据库的隔离实例。真实解析测试另需 `TEST_DOCUMENT_SERVICE_URL` 和 `TEST_DOCUMENT_SERVICE_TOKEN`。缺少相应条件时部分测试会跳过。
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python -m unittest discover -s backend\tests -p "test_*.py"
+.\.venv\Scripts\python.exe -m pip install pytest
+.\.venv\Scripts\python.exe -X utf8 -m pytest -q --tb=short -ra backend/tests
+node frontend/tests/document-service-url-reuse.test.mjs
+node frontend/tests/settings-save-scope.test.mjs
+npm.cmd --prefix frontend run build
 ```
 
-构建前端：
+[前端交互测试](frontend/tests/)包含设置页与证据抽屉的 Playwright 页面脚本，按各文件头部说明运行。容器重建、故障恢复与回退的复现条件见[隔离验收记录](docs/superpowers/plans/2026-12-12-document-service-linux-cutover.md)。该记录使用固定响应模型，未验证生产模型的判断质量。
 
-```powershell
-cd frontend
-npm run build
-```
+## 文档索引
 
-当前仓库未配置前端自动化测试。前端改动至少要完成生产构建，并检查桌面和移动视口下的关键流程。
-
-负载测试脚本位于 `backend/tests/review_load_check.py`，历史结果可参考 `outputs/review-load-check.json`。隔离压测未经过生产网络、代理和真实 AI，不能当作生产耗时承诺。
-
-## 运行注意事项
-
-- 正式审核整体默认最多 3600 秒；单个材料解析默认最多 300 秒；Office 转换默认最多 60 秒。超时任务标记为失败，原上传 ZIP 和历史审核记录保留。
-- `AI_TIMEOUT` 是 SDK 请求超时；`AI_TOTAL_TIMEOUT` 是单次 AI 请求子进程的整体响应时限。每次重试单独计时，默认重试预算由 `AI_MAX_RETRIES` 控制。
-- 审核 AI 默认最多 3 个并发槽，后台摘要单独使用 1 个槽。资产问答使用独立配置和执行槽，但不抢占审核模型槽。
-- 上传默认限制 200 MiB。入队前检查 ZIP 条目数量和声明解压大小，拒绝越界路径和加密条目；完整解压和 CRC 校验由审核 worker 执行。
-- 服务重启后，遗留的排队或运行中审核任务标记为中断，需要重新提交；已入队上传会话保留任务关联。
-- 日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`，单文件 20 MiB，保留 3 个备份，初始化时清理超过 8 天的匹配日志。
-- 静态服务代理 `/api` 的连接超时 10 秒、连接池等待 5 秒、后端读取默认 300 秒、上传写入无数据默认 120 秒。
-- 源文件预览支持 PDF、DOC、DOCX、XLS 和 XLSX。TXT 保留证据文本，不提供版式预览。
-- Office 转换使用独立隐藏实例、只读打开、禁用宏和外部链接更新，并在 Windows Job 中登记和清理专用进程。Word/Excel 转换前会检查 OLE 文件头和正文流，避免把错命名文件误判为 DOCX 或旧 DOC。修复细节见 [Office 进程清理修复](docs/office-process-cleanup.md)。
-- Office 自动化适合已登录 Windows 用户通过终端或启动脚本运行，不建议作为无人值守 Windows 服务的唯一解析依赖。可设 `OFFICE_AUTOMATION_ENABLED=false` 禁用。
-- `.doc` 优先使用 Word，失败后回退 `antiword`。两者都不可用时，仅该文件解析失败，不会终止整轮审核。
-- `ZIP_FILENAME_ENCODING` 默认 `gbk`，适合常见 Windows 中文 ZIP；异常时可尝试 `utf-8` 或 `cp437`。
-- 数据按应用约定长期保留，不因管理界面刷新自动清理。生产部署需使用操作系统 ACL 限制数据库、附件和备份目录访问权限。
+| 需要解决的问题 | 参考资料 |
+| --- | --- |
+| 系统如何处理上传、审核、复审与证据 | [架构与常见问题](docs/system-architecture-and-faq.md) · [多域审核](docs/multi-domain-api-guide.md) |
+| 如何安装、升级或恢复 | [Linux 容器部署](deploy/README.md) · [Windows 离线安装](localinstall/README.md) · [数据库迁移](docs/postgresql-migration.md) |
+| 如何维护管理员、模型、邮件和设置 | [登录与密码重置](docs/login-authentication.md) · [运行设置](docs/runtime-settings.md) |
+| 如何对接上传、报告和预览 | [后端接口清单](docs/backend-api-inventory.md) · [前端调用指南](docs/frontend-api-guide.md) · [文档服务契约](docs/office-service-openapi.yaml) |
+| 如何获取清单、同步资产和查询来源 | [信息提取](docs/workbook-extraction-integration.md) · [正式台账](docs/asset-ledger-integration.md) · [资产问答](docs/asset-search-api-guide.md) |

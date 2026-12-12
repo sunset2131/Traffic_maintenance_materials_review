@@ -307,11 +307,15 @@ class AssetTests(unittest.TestCase):
         with zipfile.ZipFile(root / "second.zip", "w") as archive:
             archive.writestr("其他包装/1.部署/部署.txt", "Nginx 启动命令 new-command")
             archive.writestr("其他包装/1.部署/旧版说明.DOC", b"not included in this review")
-        with patch.object(asset_documents, "UPLOAD_DIR", root):
+        from test_document_text_service import _text_server, _values, success_response
+        with patch.object(asset_documents, "UPLOAD_DIR", root), _text_server() as (url, replies, requests):
+            for text in ("Nginx 启动命令 new-command", "Nginx 日志路径 /var/log/nginx"):
+                replies[text.encode()] = (200, success_response(text))
             payload = asset_documents.build_document_payload([
                 {"run_id": 1, "path": "first.zip"},
-                {"run_id": 2, "path": "second.zip", "exclude_legacy_office": True},
-            ], settings={"DOCUMENT_SERVICE_URL": "", "DOCUMENT_SERVICE_TOKEN": ""}, workspace=root)
+                {"run_id": 2, "path": "second.zip"},
+            ], settings=_values(url, "test-token"), workspace=root)
+        self.assertCountEqual([request[-1] for request in requests], replies.keys())
         text = encode(payload["blocks"])
         self.assertIn("new-command", text)
         self.assertNotIn("old-command", text)

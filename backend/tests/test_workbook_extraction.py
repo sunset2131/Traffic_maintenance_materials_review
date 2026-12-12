@@ -769,25 +769,19 @@ class WorkbookExtractionTest(unittest.TestCase):
                 extraction.parse_workbook(self._xlsx(workbook), "interfaces", "test.xlsx")
 
     def test_real_bm_and_s_templates(self):
-        material_root = Path(__file__).resolve().parents[2] / "材料"
-        for domain in ("BM", "S"):
-            root = material_root / f"统一运维纳管文档_{domain}域_V2.1"
-            if not root.exists():
-                self.skipTest("本机未提供模板")
-            files = {name: (root / name).read_bytes() for name in extraction.TEMPLATES[domain].values() if (root / name).is_file()}
-            result = extraction.extract_workbooks(self._archive(files), domain)
+        from material_template_router import TEMPLATE_DIR, TEMPLATES
+
+        for template_id, domain in (("bm-v2.1", "BM"), ("s-v2.1", "S")):
+            archive = (TEMPLATE_DIR / TEMPLATES[template_id]["filename"]).read_bytes()
+            result = extraction.extract_workbooks(archive, domain, new_review=True)
             self.assertEqual(result["interfaces"]["status"], "ready")
             self.assertEqual(result["assets"]["status"], "ready")
             self.assertEqual(len(result["interfaces"]["sheets"][0]["headers"]), 10)
-            self.assertEqual(len(result["assets"]["sheets"]), 10)
-            self.assertNotIn("系统信息", [sheet["name"] for sheet in result["assets"]["sheets"]])
-            if extraction.TEMPLATES[domain]["k8s"] in files:
-                self.assertEqual(result["k8s"]["status"], "ready")
-                self.assertEqual(result["k8s"]["sheets"][0]["name"], "容器K8S资产清单")
-                self.assertEqual(len(result["k8s"]["sheets"][0]["headers"]), 19)
-                self.assertTrue(result["k8s"]["sheets"][0]["rows"])
-            else:
-                self.assertEqual(result["k8s"]["status"], "missing")
+            names = [sheet["name"] for sheet in result["assets"]["sheets"]]
+            self.assertEqual(len(names), 11)
+            self.assertIn("设备清单总览", names)
+            self.assertNotIn("系统信息", names)
+            self.assertEqual(result["k8s"]["status"], "missing")
 
     def test_downloadable_container_templates(self):
         from material_template_router import TEMPLATE_DIR, TEMPLATES

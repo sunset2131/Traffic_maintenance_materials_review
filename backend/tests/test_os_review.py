@@ -303,24 +303,26 @@ class OSReviewTest(unittest.TestCase):
             self.assertEqual(set(extraction.list_run_extractions(db, system_id, run.id)["workbooks"]), {"devices", "accounts"})
 
     def test_updated_real_os_template(self):
-        root = Path(__file__).resolve().parents[2] / "材料" / "统一运维纳管文档_OS操作系统_V1"
-        if not root.is_dir():
-            self.skipTest("Local OS template directory unavailable")
+        from material_template_router import TEMPLATE_DIR, TEMPLATES
+        from pipeline.archive_handler import _fix_filename
+
+        download = TEMPLATE_DIR / TEMPLATES["os-v1"]["filename"]
+        root = download.with_suffix("")
         self.assertFalse(list(root.rglob("1.3*")))
-        files = {path: (root / path).read_bytes() for path in extraction.TEMPLATES["OS"].values()}
-        result = extraction.extract_workbooks(archive_bytes(files), "OS")
+        result = extraction.extract_workbooks(download.read_bytes(), "OS", new_review=True)
         self.assertTrue(all(item["status"] == "ready" for item in result.values()))
-        self.assertEqual(len(result["devices"]["sheets"]), 4)
-        self.assertEqual(len(result["devices"]["sheets"][0]["headers"]), 29)
-        self.assertIn("存储网IP", result["devices"]["sheets"][0]["headers"])
+        devices = {sheet["name"]: sheet["headers"] for sheet in result["devices"]["sheets"]}
+        self.assertEqual(len(devices), 6)
+        self.assertEqual(len(devices["云主机清单"]), 29)
+        self.assertEqual(len(devices["物理主机清单"]), 39)
+        self.assertIn("存储网IP", devices["云主机清单"])
         self.assertNotIn("密码", result["accounts"]["sheets"][0]["headers"])
-        download = root.parents[1] / "resources" / "material-templates" / (root.name + ".zip")
-        if download.is_file():
-            with zipfile.ZipFile(download) as archive:
-                self.assertFalse(any(Path(name).name.startswith("1.3") for name in archive.namelist()))
-                for path in root.rglob("*"):
-                    if path.is_file() and not path.name.startswith("~$"):
-                        self.assertEqual(archive.read((Path(root.name) / path.relative_to(root)).as_posix()), path.read_bytes())
+        with zipfile.ZipFile(download) as archive:
+            members = {_fix_filename(entry): entry for entry in archive.infolist()}
+            self.assertFalse(any(Path(name).name.startswith("1.3") for name in members))
+            for path in root.rglob("*"):
+                if path.is_file() and not path.name.startswith("~$"):
+                    self.assertEqual(archive.read(members[path.relative_to(root).as_posix()]), path.read_bytes())
 
 
 if __name__ == "__main__":

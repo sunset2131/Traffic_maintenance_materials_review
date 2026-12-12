@@ -10,6 +10,7 @@ from . import boundary
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _AUTHORITY = re.compile(r"(?:\[[0-9a-fA-F:.]+\]|[^:[\]]+)(?::[0-9]+)?")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def normalize_base_url(url: str) -> str:
@@ -24,7 +25,7 @@ def normalize_base_url(url: str) -> str:
 
     parsed = urlsplit(url)
     scheme = parsed.scheme
-    if scheme not in {"http", "https"} or not _AUTHORITY.fullmatch(parsed.netloc):
+    if scheme not in _DEFAULT_PORTS or not _AUTHORITY.fullmatch(parsed.netloc):
         raise ValueError("文档解析服务协议或主机无效。")
     port = parsed.port
     if port == 0:
@@ -53,14 +54,25 @@ def normalize_base_url(url: str) -> str:
     ):
         raise ValueError("文档解析服务部署路径无效。")
 
-    default_port = 443 if scheme == "https" else 80
+    default_port = _DEFAULT_PORTS[scheme]
     authority = f"{host}:{port}" if port is not None and port != default_port else host
     return f"{scheme}://{authority}{path}"
 
 
+def is_protocol_switch(current: str, candidate: str) -> bool:
+    """Compare validated, canonical base URLs without resolving host aliases."""
+    old, new = urlsplit(current), urlsplit(candidate)
+    return (
+        old.scheme != new.scheme
+        and old.hostname == new.hostname
+        and (old.port or _DEFAULT_PORTS[old.scheme]) == (new.port or _DEFAULT_PORTS[new.scheme])
+        and old.path == new.path
+    )
+
+
 def resolve_endpoint(url: str) -> boundary.Endpoint:
     parsed = urlsplit(normalize_base_url(url))
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    port = parsed.port or _DEFAULT_PORTS[parsed.scheme]
     try:
         return boundary.resolve_connection_address(parsed.hostname, port, networks=boundary.DEFAULT_CLIENT_NETWORKS)
     except OSError:

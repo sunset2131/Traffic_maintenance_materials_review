@@ -1,0 +1,114 @@
+name: regulatory-review
+
+x-platform: &platform
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777,size=512m
+
+services:
+  frontend:
+    <<: *platform
+    # Older deployments omit TLS_ENABLED and must stay on HTTPS.
+    extends:
+      file: listeners.yaml
+      service: tls-${TLS_ENABLED:-true}
+    image: ${PLATFORM_FRONTEND_IMAGE:-regulatory-review-frontend:local}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: frontend
+      args:
+        ENTITY_INFORMATION_ENABLED: ${ENTITY_INFORMATION_ENABLED:-false}
+    environment:
+      FRONTEND_HOST: 0.0.0.0
+      FRONTEND_PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set the browser origin}
+      VITE_API_PROXY_TARGET: http://backend:8000
+      SETTINGS_TRUSTED_PROXY_CIDRS: ""
+    networks:
+      ingress:
+        ipv4_address: ${INGRESS_PREFIX:-172.30.249}.6
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, "import os,socket; socket.create_connection(('127.0.0.1',int(os.environ['FRONTEND_PORT'])),3).close()"]
+      interval: 15s
+      timeout: 5s
+
+  backend:
+    <<: *platform
+    image: ${PLATFORM_BACKEND_IMAGE:-regulatory-review-backend:local}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: backend
+      args:
+        ENTITY_INFORMATION_ENABLED: ${ENTITY_INFORMATION_ENABLED:-false}
+    environment:
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: "8000"
+      BACKEND_RELOAD: "false"
+      SETTINGS_TRUSTED_PROXY_CIDRS: ${INGRESS_PREFIX:-172.30.249}.6/32
+      SETTINGS_ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:?Set the browser origin}
+      SETTINGS_ALLOWED_CLIENT_CIDRS: ${SETTINGS_ALLOWED_CLIENT_CIDRS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Use the original settings encryption key on upgrade}
+      DATABASE_URL: ${DATABASE_URL:?Set external PostgreSQL connection}
+      ASSET_QA_ENABLED: ${ASSET_QA_ENABLED:-true}
+      PLATFORM_ENV_FILE: /app/settings/.env
+      UPLOAD_DIR: /app/uploads
+      OUTPUT_DIR: /app/outputs
+      LOG_DIR: /app/logs
+      # Pass only the platform credential. The normal service fields remain editable.
+      DOCUMENT_SERVICE_DEFAULT_TOKEN: ${DOCUMENT_SERVICE_DEFAULT_TOKEN:-}
+      DOCUMENT_SERVICE_URL:
+      DOCUMENT_SERVICE_TOKEN:
+    volumes:
+      - uploads:/app/uploads
+      - outputs:/app/outputs
+      - logs:/app/logs
+      - data:/app/data
+      - settings:/app/settings
+    networks: [ingress, documents]
+    stop_grace_period: 90s
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health',timeout=4).close()"]
+      start_period: 15s
+      interval: 10s
+      timeout: 5s
+
+  document-service:
+    <<: *platform
+    image: ${DOCUMENT_SERVICE_IMAGE:-document-processing-service:offline-review-aa57d2e90b5c}
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 128
+    networks: [documents]
+    tmpfs:
+      - /work:rw,noexec,nosuid,nodev,mode=0700,uid=10001,gid=10001,size=512m
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
+    environment:
+      DOCUMENT_CLIENT_TOKENS: ${DOCUMENT_CLIENT_TOKENS:?Set document service caller credentials}
+      DOCUMENT_UPLOAD_BYTES: "41943040"
+      DOCUMENT_PAGES: "300"
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready',timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      start_period: 5s
+
+networks:
+  ingress:
+    ipam:
+      config:
+        - subnet: ${INGRESS_PREFIX:-172.30.249}.0/29
+  documents:
+    internal: true
+volumes:
+  uploads:
+  outputs:
+  logs:
+  data:
+  settings:

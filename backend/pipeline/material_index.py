@@ -16,7 +16,6 @@ from .ai_client import create_chat_completion
 from .material_security import scrub_classification_text
 
 from .doc_parser import material_parse_error_hint, parse_material_directory, SUPPORTED_EXTS
-from .office_converter import office_conversion_session
 
 CATEGORY_TERMS = {
     "asset_host": ("资产", "主机", "服务器", "hostname", "host:", "host：", "hosts", "ip地址", "ip:", "ip：", "ipv4", "ipv6"),
@@ -284,7 +283,6 @@ def material_parse_warning(block: dict) -> dict:
 
 
 @settings_scope()
-@office_conversion_session()
 def build_material_index(root_dir: str, classify_ai: bool = False, initial_directories: list[str] | None = None) -> MaterialIndex:
     if not os.path.isdir(root_dir):
         raise ValueError("material directory does not exist")

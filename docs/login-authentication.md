@@ -4,6 +4,8 @@
 
 ## 初始化和启动
 
+Linux 容器部署请按[容器部署说明](../deploy/README.md)初始化。初始或临时密码不能从发布端口登录。进入部署目录后，使用 `docker compose --env-file "$ENV_FILE" exec backend python scripts/manage_admin.py activate` 在服务器终端交互改密。已有正式密码时，直接访问部署配置中的 `PUBLIC_ORIGIN` 登录。HTTP 仅适合本机或可信内网，外部台账服务凭证仍要求 HTTPS。
+
 更新前停止旧服务并备份 PostgreSQL。覆盖后端和完整的前端构建，沿用服务器自己的 `.env`、数据库与上传目录。认证依赖 Python 标准库。用部署所用的 Python 执行以下命令，将 Alembic 升级至当前代码要求的版本。单管理员认证从 `20261203_02` 开始提供。
 
 Windows 便携版在项目根目录执行：

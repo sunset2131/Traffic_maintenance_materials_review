@@ -27,12 +27,10 @@ from config import settings_scope
 from db.models import Base, ReviewItem, ReviewRun, ReviewTask, System
 from services import document_service_client, source_evidence
 from services.review_store import save_full_review
-from services.runtime_settings import document_tools
 from services.source_evidence import (
     EvidencePreviewError,
     EvidencePreviewSource,
     _annotate_pdf,
-    _convert_office_to_pdf,
     build_evidence_preview,
     list_item_evidence,
     render_evidence_preview,
@@ -265,12 +263,11 @@ class SourceEvidenceTest(unittest.TestCase):
             patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
             patch.object(source_evidence.zipfile, "ZipFile") as read_zip,
             patch.object(document_service_client, "preview_pdf") as remote,
-            patch.object(source_evidence, "resolve_document_tools") as local,
         ):
             row = list_item_evidence(db, run_id, item_id)["evidences"][0]
         self.assertEqual(row["status"], "ready")
         self.assertEqual(row["source_file_name"], "evidence.docx")
-        for operation in (read_zip, remote, local):
+        for operation in (read_zip, remote):
             operation.assert_not_called()
 
     def test_preview_route_requires_session_and_valid_item_and_returns_original_pdf(self):
@@ -575,13 +572,11 @@ class SourceEvidenceTest(unittest.TestCase):
                 self.subTest(upstream=upstream.code),
                 settings_scope(REMOTE_SETTINGS),
                 patch.object(document_service_client, "preview_pdf", side_effect=[(self._pdf("Saved quote"), REQUEST_ID), upstream]),
-                patch.object(source_evidence, "_convert_office_to_pdf") as local,
                 self.assertRaises(EvidencePreviewError) as raised,
             ):
                 render_evidence_preview(EvidencePreviewSource(archive, "evidence.docx", "Saved quote"))
             self.assertEqual((raised.exception.http_status, raised.exception.status), (status, code))
             self.assertEqual(raised.exception.detail()["request_id"], REQUEST_ID)
-            local.assert_not_called()
 
     def test_account_members_are_sanitized_before_each_upload(self):
         secret = "SYNTHETIC_ACCOUNT_PASSWORD_749"
@@ -663,55 +658,21 @@ class SourceEvidenceTest(unittest.TestCase):
         self.assertEqual(raised.exception.status, "conversion_failed")
         upload.assert_not_called()
 
-    def test_docx_and_xlsx_conversion_outputs_can_be_annotated(self):
-        docx = Document()
-        docx.add_paragraph("Evidence quote appears here")
-        docx_stream = io.BytesIO()
-        docx.save(docx_stream)
-
-        workbook = Workbook()
-        workbook.active["A1"] = "Evidence quote appears here"
-        xlsx_stream = io.BytesIO()
-        workbook.save(xlsx_stream)
-
-        pdf = fitz.open()
-        pdf.new_page().insert_text((72, 72), "Evidence quote appears here")
-        pdf_bytes = pdf.tobytes()
-        pdf.close()
-
-        installed = Path(self.temp_dir.name) / document_tools._LIBREOFFICE_NAMES[0]
-        installed.touch()
-        installed.chmod(0o755)
-
-        def fake_convert(command, **kwargs):
-            self.assertEqual(command[0], str(installed.resolve()))
-            self.assertIn("--headless", command)
-            self.assertTrue(kwargs["check"])
-            self.assertEqual(kwargs["timeout"], 19)
-            output_dir = Path(command[command.index("--outdir") + 1])
-            (output_dir / "material.pdf").write_bytes(pdf_bytes)
-
-        with (
-            settings_scope({"LIBREOFFICE_PATH": str(installed), "OFFICE_AUTOMATION_TIMEOUT": 19}),
-            patch.object(document_tools, "_TOOL_ROOTS", (str(installed.parent),)),
-            patch("services.source_evidence.subprocess.run", side_effect=fake_convert),
-        ):
-            for extension, content in (
-                (".doc", docx_stream.getvalue()),
-                (".docx", docx_stream.getvalue()),
-                (".xls", xlsx_stream.getvalue()),
-                (".xlsx", xlsx_stream.getvalue()),
-            ):
-                with self.subTest(extension=extension):
-                    folder = self.root / extension
-                    folder.mkdir()
-                    source = folder / f"material{extension}"
-                    source.write_bytes(content)
-                    converted = _convert_office_to_pdf(source, time.monotonic() + 30)
-                    annotated, matches = _annotate_pdf(converted, "Evidence quote appears here")
-                    self.assertEqual(len(matches), 1)
-                    with fitz.open(stream=annotated, filetype="pdf") as result:
-                        self.assertEqual(len(list(result[0].annots() or [])), 1)
+    def test_unconfigured_office_preview_is_a_service_error_and_original_pdf_still_works(self):
+        archive = self.archive_dir / "mixed.zip"
+        with zipfile.ZipFile(archive, "w") as package:
+            package.writestr("proof.pdf", self._pdf("Saved quote"))
+            for name in ("evidence.docx", "evidence.xlsx", "old.doc", "old.xls"):
+                package.writestr(name, b"fixture")
+        with settings_scope(LOCAL_SETTINGS):
+            for name in ("evidence.docx", "evidence.xlsx", "old.doc", "old.xls"):
+                with self.subTest(name=name), self.assertRaises(EvidencePreviewError) as caught:
+                    render_evidence_preview(EvidencePreviewSource(archive, name, "Saved quote"))
+                expected = "service_configuration_error" if name.endswith("x") else "unsupported_format"
+                self.assertEqual(caught.exception.status, expected)
+            pdf, matches, status = render_evidence_preview(EvidencePreviewSource(archive, "proof.pdf", "Saved quote"))
+            self.assertEqual(status, "ready")
+            self.assertTrue(matches and pdf.startswith(b"%PDF"))
 
     def _pdf(self, text: str) -> bytes:
         with fitz.open() as document:
