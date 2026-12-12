@@ -182,7 +182,8 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         content_type = request.headers.get("content-type", "").lower()
         upload = (request.method in {"POST", "PUT"} and "multipart/form-data" in content_type) or (request.method == "PUT" and raw_path.startswith("/api/review-uploads/") and raw_path.endswith("/content"))
         preview = (request.method == "GET" and request.url.path.startswith("/api/review-runs/")
-                   and "/evidence/" in request.url.path and request.url.path.endswith(("/preview.pdf", "/markdown", "/comparison")))
+                   and ("/evidence/" in request.url.path or "/materials/" in request.url.path)
+                   and request.url.path.endswith(("/preview.pdf", "/markdown", "/comparison")))
         document_tools_test = (request.method == "POST" and not upload
                                and request.url.path == "/api/settings/groups/document_tools/test")
         body_sent = asyncio.Event() if preview or document_tools_test else None

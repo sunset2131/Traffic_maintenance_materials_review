@@ -41,7 +41,7 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { fetchEvidenceComparison } from '../../api'
+import { fetchSourceComparison } from '../../api'
 import { readErrorInfo, saveBlob } from '../../lib/format'
 import { downloadName } from '../../lib/evidenceMarkdown'
 
@@ -68,7 +68,7 @@ async function load() {
   retry.value = false
   const { runId, itemId, row } = props
   try {
-    const data = await fetchEvidenceComparison(runId, itemId, row.id, controller.signal)
+    const data = await fetchSourceComparison(runId, itemId, row.id, controller.signal)
     if (controller.signal.aborted) return
     if (String(data?.run_id) !== String(runId) || String(data?.item_id) !== String(itemId)
         || data?.evidence_id !== row.id || !data.evidence_run_id || data.evidence_run_id !== row.evidence_run_id

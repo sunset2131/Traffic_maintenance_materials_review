@@ -663,7 +663,11 @@ const preview = await apiBlob(
 
 预览成功返回 `200 application/pdf`。`X-Evidence-Preview-Status` 为 `ready` 时可以定位高亮，`evidence_not_found` 和 `scanned_pdf_unsupported` 时仍可阅读 PDF。客户端遇到空文件或非 PDF 内容类型时显示错误并保留报告摘录。
 
-列表中仅 `markdown_status=available` 显示「阅读正文」。点击后用检查项所属的 `run_id`、`item_id` 和证据 ID 请求 `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown`。收到后比对请求标识和来源轮次，按文本排版标题、列表与表格，不执行 HTML，不加载外部图片。查找与下载复用当前正文，不再次发请求。旧接口或部署关闭时隐藏入口。切换模式、证据或关闭抽屉时取消旧请求并释放正文。
+打开「源文件」先加载「审核证据」，自动执行第一条可用的「原生格式展示」。仅当证据列表成功返回且没有可预览项，才自动读取同级 `/materials` 并选择第一份可预览文件。手动切换优先。自动转换失败时保留重试入口，不继续尝试下一份文件，也不自动请求正文。
+
+「全部材料」使用清单返回的 `mat_` 标识调用 `/materials/{material_id}/preview.pdf`、`/markdown`、`/comparison`。行内 `can_compare` 决定是否显示对比按钮。材料的 `ready` 预览没有原句高亮，只有匹配坐标非空时才显示定位操作。材料正文和对比响应的 `evidence_id` 为该材料标识。
+
+列表中仅 `markdown_status=available` 显示「md 格式展示」。证据使用检查项所属的 `run_id`、`item_id` 和证据 ID 请求 `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown`。收到后比对请求标识和来源轮次，按文本排版标题、列表与表格，不执行 HTML，不加载外部图片。查找与下载复用当前正文，不再次发请求。旧接口或部署关闭时隐藏入口。切换模式、证据或关闭抽屉时取消旧请求并释放正文。
 
 复审证据列表顶层 `can_compare=true` 且行内支持阅读时提供「对比材料」。按原请求三元组调用同路径的 `/comparison`，核对原句来源，区分复审基准和基准材料实际来源。行差异按文本显示，下载复用同一响应。切回正文、预览或关闭抽屉时取消对比，忽略晚到响应。
 

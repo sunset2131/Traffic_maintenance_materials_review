@@ -33,6 +33,17 @@ def _validate(member):
 
 def _pair(source, comparison, deadline):
     chain = comparison["chain"]
+    if "selected" in chain[0]:
+        # Item catalogs already paired exact paths, possibly under different wrapper names.
+        # _read_member verifies the stamp and member identity again on each opened descriptor.
+        def selected(row):
+            member = dict(row["selected"], archive=Path(row["path"]), source_run_id=row["id"])
+            member["identity"] = tuple(member["identity"])
+            member["stamp"] = tuple(member["stamp"])
+            _validate(member)
+            return member
+
+        return selected(chain[1]), selected(chain[0])
     origin = next(row for row in chain if row["id"] == comparison["origin"])
     origin_members = _members(origin, deadline)
     with zipfile.ZipFile(source.archive) as archive:
@@ -109,7 +120,7 @@ def compare(source, comparison, workspace, deadline, parse, authorize):
     try:
         base, current = _pair(source, comparison, deadline)
         result = {
-            "base_run_no": chain[1]["run_no"], "current_run_no": chain[0]["run_no"],
+            "base_run_no": chain[0].get("base_run_no", chain[1]["run_no"]), "current_run_no": chain[0]["run_no"],
             "previous_run_no": next((r["run_no"] for r in chain if base and r["id"] == base["source_run_id"]), None),
         }
         if not current:

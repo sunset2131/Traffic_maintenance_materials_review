@@ -442,6 +442,20 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 返回 `{"run_id":1,"review_type":"recheck","raw_report":Report,"merged_report":Report}`；`404` 记录不存在。复审 raw_report 仅本轮，merged_report 合并历史；仍遵守服务端敏感信息清理。
 
+### `GET /api/review-runs/{run_id}/items/{item_id}/materials`
+
+登录后按检查项目录列出有效材料。响应含 `run_id`、`run_no`、`item_id`、`item_name`、`can_compare` 和 `materials`。只读取 ZIP 目录，沿同系统同域的实际基准链追溯，按检查项目录内相对路径合并。改名或移动视作不同文件。缺档、基准链中断或归属冲突返回 409，不猜测旧版本。
+
+| 行内字段 | 含义 |
+|---|---|
+| `id`、`path`、`source_file_name` | 服务端材料标识、来源包内相对路径、文件名。请求只接受标识 |
+| `evidence_run_id`、`evidence_run_no`、`inherited` | 实际来源记录、系统轮号、是否沿用 |
+| `referenced` | 本检查项是否引用该成员。短路径有多处匹配时为 `null` |
+| `parse_status` | 来源报告的 `error` 或 `warning`，无记录为 `unknown`，另有 `restricted` 和 `unsupported` |
+| `status`、`markdown_status`、`can_compare` | 分别由 `ready`、`available`、`true` 表示可预览、可读正文、有可比前版 |
+
+在该路径追加 `/{material_id}/preview.pdf`、`/{material_id}/markdown` 或 `/{material_id}/comparison`，均用 GET。返回结构沿用下方证据接口，正文和对比响应以 `evidence_id` 回传材料标识。材料 PDF 无原句标记，返回 `ready` 与空匹配。仅本轮替换且两版均可阅读的文件支持对比。每次请求重新核验来源，伪造或过时标识返回 404。账号口令文件不通过这些材料接口交付。正文关闭时 Markdown 与对比返回 404。
+
 ### `GET /api/review-runs/{run_id}/items/{item_id}/evidence`
 
 返回 `{"run_id":101,"run_no":3,"item_id":10,"item_name":"资产配置管理","evidences":[{"id":"服务端生成的证据标识","field_name":"主机信息","value":"app01","source_file_name":"资产清单.xlsx","evidence":"主机名 app01","evidence_run_id":77,"evidence_run_no":2,"status":"ready"}]}`。

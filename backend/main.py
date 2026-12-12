@@ -90,7 +90,7 @@ import asset_router
 import asset_ledger_router
 from settings_router import router as settings_router
 from auth_router import COOKIE, AuthenticationMiddleware, router as auth_router
-from services import authentication, evidence_markdown
+from services import authentication, evidence_markdown, item_materials
 from integration_router import router as integration_router
 from services.runtime_settings.runtime import SettingsRuntime
 from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
@@ -612,12 +612,50 @@ async def get_review_item_evidence(run_id: int, item_id: int):
         raise HTTPException(status_code=exc.http_status, detail=exc.detail()) from None
 
 
+def _material_scope(run_id, item_id):
+    with read_sessions(SessionLocal)() as db:
+        return item_materials.snapshot(db, run_id, item_id)
+
+
+@settings_scope()
+def _list_item_materials(run_id, item_id):
+    deadline = preview_deadline()
+    return item_materials.listing(_material_scope(run_id, item_id), deadline)
+
+
+@app.get("/api/review-runs/{run_id}/items/{item_id}/materials")
+async def get_review_item_materials(run_id: int, item_id: int):
+    try:
+        result = await run_heavy(_list_item_materials, run_id, item_id)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except EvidencePreviewError as exc:
+        raise HTTPException(status_code=exc.http_status, detail=exc.detail()) from None
+
+
+@settings_scope()
+def _build_item_material_preview(run_id, item_id, material_id, cancelled):
+    if cancelled.is_set():
+        return None
+    deadline = preview_deadline()
+    source, _, _ = item_materials.resolve(_material_scope(run_id, item_id), material_id, deadline)
+    return render_evidence_preview_in_worker(source, deadline, cancelled)
+
+
+@app.get("/api/review-runs/{run_id}/items/{item_id}/materials/{material_id}/preview.pdf")
+async def get_review_item_material_preview(request: Request, run_id: int, item_id: int, material_id: str):
+    return await _serve_preview(request, run_id, item_id, material_id, _build_item_material_preview)
+
+
 @app.get("/api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/preview.pdf")
 async def get_review_item_evidence_preview(request: Request, run_id: int, item_id: int, evidence_id: str):
+    return await _serve_preview(request, run_id, item_id, evidence_id, _build_item_evidence_preview)
+
+
+async def _serve_preview(request, run_id, item_id, evidence_id, build):
     cancelled = Event()
     disconnect = asyncio.create_task(_cancel_disconnected_preview(request, cancelled))
     try:
-        result = await run_heavy(_build_item_evidence_preview, run_id, item_id, evidence_id, cancelled)
+        result = await run_heavy(build, run_id, item_id, evidence_id, cancelled)
     except EvidencePreviewError as exc:
         raise HTTPException(status_code=exc.http_status, detail=exc.detail()) from None
     finally:
@@ -631,6 +669,7 @@ async def get_review_item_evidence_preview(request: Request, run_id: int, item_i
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
+            "Cache-Control": "no-store",
             "X-Evidence-Matches": ",".join(f"{page}:{x}:{y}" for page, x, y in matches),
             "X-Evidence-Preview-Status": preview_status,
         },
@@ -647,13 +686,23 @@ async def compare_evidence(request: Request, run_id: int, item_id: int, evidence
     return await _serve_reading(request, run_id, item_id, evidence_id, compare=True)
 
 
-async def _serve_reading(request, run_id, item_id, evidence_id, *, compare):
+@app.get("/api/review-runs/{run_id}/items/{item_id}/materials/{material_id}/markdown")
+async def get_material_markdown(request: Request, run_id: int, item_id: int, material_id: str):
+    return await _serve_reading(request, run_id, item_id, material_id, compare=False, material=True)
+
+
+@app.get("/api/review-runs/{run_id}/items/{item_id}/materials/{material_id}/comparison")
+async def compare_material(request: Request, run_id: int, item_id: int, material_id: str):
+    return await _serve_reading(request, run_id, item_id, material_id, compare=True, material=True)
+
+
+async def _serve_reading(request, run_id, item_id, evidence_id, *, compare, material=False):
     cancelled = Event()
     disconnect = asyncio.create_task(_cancel_disconnected_preview(request, cancelled))
     try:
         result = await run_heavy(
             _read_evidence_markdown, run_id, item_id, evidence_id, request.cookies.get(COOKIE),
-            preview_deadline(), cancelled, compare,
+            preview_deadline(), cancelled, compare, material,
         )
         return result if result is not None else Response(status_code=204)
     except EvidencePreviewError as exc:
@@ -665,7 +714,8 @@ async def _serve_reading(request, run_id, item_id, evidence_id, *, compare):
         await asyncio.gather(disconnect, return_exceptions=True)
 
 
-def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, cancelled, compare=False):
+@settings_scope()
+def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, cancelled, compare=False, material=False):
     def authorize():
         try:
             session = authentication.read_session(ReadSessionLocal, cookie) if cookie else None
@@ -678,9 +728,13 @@ def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, canc
 
     if cancelled.is_set():
         return None
-    with read_sessions(SessionLocal)() as db:
-        resolved = resolve_markdown(db, run_id, item_id, evidence_id, compare=compare)
-        source, origin_id, run_no = resolved[:3]
+    if material:
+        resolved = item_materials.resolve(_material_scope(run_id, item_id), evidence_id, deadline,
+                                          markdown=True, compare=compare)
+    else:
+        with read_sessions(SessionLocal)() as db:
+            resolved = resolve_markdown(db, run_id, item_id, evidence_id, compare=compare)
+    source, origin_id, run_no = resolved[:3]
     comparison = {"origin": origin_id, "chain": resolved[3]} if compare else None
     result = evidence_markdown.read_in_worker(source, deadline, cancelled, authorize, comparison=comparison)
     if result is None or cancelled.is_set():

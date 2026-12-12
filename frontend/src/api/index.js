@@ -199,6 +199,22 @@ export function fetchItemEvidence(runId, itemId, signal) {
   return api.get(`/review-runs/${runId}/items/${itemId}/evidence`, { signal }).then((response) => response.data)
 }
 
+// 全部材料只列本检查项目录内的文件（含未引用、不可预览附件），按完整相对路径区分同名文件。
+// 清单失败（archive_missing / source_ambiguous 等）由调用方展示 detail 并保留重试入口。
+export function fetchItemMaterials(runId, itemId, signal) {
+  return api.get(`/review-runs/${runId}/items/${itemId}/materials`, { signal }).then((response) => response.data)
+}
+
+// 材料 ID 由服务端签发并以 mat_ 开头；审核证据沿用原 evidence 子路径。
+// 客户端不提交文件路径，只把这个受服务端校验的 ID 放回 URL。
+export function sourceApiSegment(sourceId) {
+  return String(sourceId || '').startsWith('mat_') ? 'materials' : 'evidence'
+}
+
+function sourceApiPath(runId, itemId, sourceId) {
+  return `/review-runs/${runId}/items/${itemId}/${sourceApiSegment(sourceId)}/${encodeURIComponent(sourceId)}`
+}
+
 // 预览接口是二进制响应，错误正文同样是 Blob；先安全解码 JSON detail，
 // 页面才能读到 detail.code / detail.message（readBlobErrorInfo 也会兜底处理未解码的 Blob）。
 const PREVIEW_ERROR_BLOB_LIMIT = 65536
@@ -215,20 +231,20 @@ async function decodeBlobErrorDetail(error) {
   }
 }
 
-export function fetchEvidenceComparison(runId, itemId, evidenceId, signal) {
-  return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/comparison`, {
+export function fetchSourceComparison(runId, itemId, sourceId, signal) {
+  return api.get(`${sourceApiPath(runId, itemId, sourceId)}/comparison`, {
     signal, timeout: 300000, skipHeavyRetry: true,
   }).then(response => response.data)
 }
 
-export function fetchEvidenceMarkdown(runId, itemId, evidenceId, signal) {
-  return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/markdown`, {
+export function fetchSourceMarkdown(runId, itemId, sourceId, signal) {
+  return api.get(`${sourceApiPath(runId, itemId, sourceId)}/markdown`, {
     signal, timeout: 300000, skipHeavyRetry: true,
   }).then(response => response.data)
 }
 
-export function fetchEvidencePreview(runId, itemId, evidenceId, signal) {
-  return api.get(`/review-runs/${runId}/items/${itemId}/evidence/${encodeURIComponent(evidenceId)}/preview.pdf`, {
+export function fetchSourcePreview(runId, itemId, sourceId, signal) {
+  return api.get(`${sourceApiPath(runId, itemId, sourceId)}/preview.pdf`, {
     signal,
     responseType: 'blob',
     timeout: 300000,
@@ -245,6 +261,11 @@ export function fetchEvidencePreview(runId, itemId, evidenceId, signal) {
     throw error
   })
 }
+
+// 保留旧导出名，现有调用方及外部脚本无需跟着改；路径仍由材料 ID 前缀决定。
+export const fetchEvidenceComparison = fetchSourceComparison
+export const fetchEvidenceMarkdown = fetchSourceMarkdown
+export const fetchEvidencePreview = fetchSourcePreview
 
 // 交维进度里程碑：全局时间线、系统时间线与说明重试。
 // params 支持 view=feed、limit、cursor（续页）、review_domain、q 以及 processing_status /

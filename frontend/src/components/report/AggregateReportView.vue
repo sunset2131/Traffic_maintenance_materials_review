@@ -118,17 +118,20 @@
 
         <ul v-else class="divide-hair" :class="itemsLoading && 'opacity-60 transition-opacity'">
           <li v-for="(item, index) in items" :key="item.id ?? `${item.run_id}-${index}`">
-            <!-- 合并范围下每一项都可能来自不同域，逐项标注来源轮次 -->
-            <div class="flex flex-wrap items-center gap-2 px-3.5 pt-3 text-xs text-[color:var(--color-muted)] sm:px-5">
-              <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ materialDomainLabel(item) }}</span>
-              <span class="num">第 {{ item.run_no }} 轮 · 域内第 {{ item.domain_run_no ?? item.run_no }} 轮</span>
-            </div>
             <CheckItem
               :item="item"
               :index="index"
               @open="$emit('open-item', item)"
               @open-fields="$emit('open-fields', item)"
-            />
+            >
+              <template #round>
+                <!-- 合并范围下每一项都可能来自不同域，逐项标注来源轮次 -->
+                <div class="flex flex-wrap items-center gap-2 px-3.5 pt-3 text-xs text-[color:var(--color-muted)] sm:px-5">
+                  <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ materialDomainLabel(item) }}</span>
+                  <span class="num">第 {{ item.run_no }} 轮 · 域内第 {{ item.domain_run_no ?? item.run_no }} 轮</span>
+                </div>
+              </template>
+            </CheckItem>
           </li>
         </ul>
 

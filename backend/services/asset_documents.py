@@ -20,7 +20,7 @@ from config import (
     document_service_settings, setting, settings_scope, settings_values,
 )
 from db.models import ReviewRun, ReviewTask
-from pipeline.archive_handler import ZIP_METADATA_FILE, _fix_filename, _zip_datetime, is_legacy_office_file
+from pipeline.archive_handler import ZIP_METADATA_FILE, _fix_filename, _should_ignore, _zip_datetime, is_legacy_office_file
 from pipeline.doc_parser import SUPPORTED_EXTS
 from services.asset_common import scrub, secret_key
 from services.asset_index import DOCUMENT_BLOCK_LIMIT, DOCUMENT_BYTE_LIMIT
@@ -123,7 +123,8 @@ def _identity(entry):
             entry.compress_type, entry.compress_size, entry.external_attr)
 
 
-def _scan_archive(root, item, deadline):
+def _scan_archive(root, item, deadline, *, catalog_dirs=None):
+    """Catalog mode keeps full paths and unsupported files, including skipped legacy Office names."""
     if item.get("type") == "gap":
         raise ArchiveGap("SOURCE_CHAIN_INCOMPLETE")
     if not item.get("path"):
@@ -146,13 +147,20 @@ def _scan_archive(root, item, deadline):
                 raise ArchiveGap("ARCHIVE_MEMBER_PATH_UNSAFE")
             repaired = _fix_filename(entry)
             member = _member_path(repaired)
-            if entry.is_dir() or repaired.endswith("\\"):
+            directory = entry.is_dir() or repaired.endswith("\\")
+            if catalog_dirs is not None:
+                if _should_ignore(repaired.replace("\\", "/")):
+                    continue
+                # Match the directory tree created by archive_handler before domain detection.
+                if directory or ("/" in member and not is_legacy_office_file(member)):
+                    catalog_dirs.add(member if directory else member.rsplit("/", 1)[0])
+            if directory:
                 continue
-            canonical = canonical_path(member)
+            canonical = canonical_path(member) if catalog_dirs is None else member
             suffix = PurePosixPath(canonical).suffix.lower()
             if PurePosixPath(member).name.startswith("~$"):
                 continue
-            if suffix not in SUPPORTED_EXTS and not is_legacy_office_file(member):
+            if catalog_dirs is None and suffix not in SUPPORTED_EXTS and not is_legacy_office_file(member):
                 continue
             key = unicodedata.normalize("NFC", canonical).casefold()
             if key in seen:

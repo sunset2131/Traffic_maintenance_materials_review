@@ -307,7 +307,11 @@ class FrontendServerTests(unittest.TestCase):
         self._check_preview_disconnect("markdown")
         self._check_preview_disconnect("comparison")
 
-    def _check_preview_disconnect(self, suffix):
+    def test_material_disconnect_closes_upstream(self):
+        for suffix in ("preview.pdf", "markdown", "comparison"):
+            self._check_preview_disconnect(suffix, "materials")
+
+    def _check_preview_disconnect(self, suffix, collection="evidence"):
         async def exercise():
             started, closed = asyncio.Event(), asyncio.Event()
 
@@ -332,7 +336,7 @@ class FrontendServerTests(unittest.TestCase):
             async with server:
                 port = server.sockets[0].getsockname()[1]
                 app = create_frontend_app(self.dist, f"http://127.0.0.1:{port}")
-                path = f"/api/review-runs/1/items/2/evidence/slow/{suffix}"
+                path = f"/api/review-runs/1/items/2/{collection}/slow/{suffix}"
                 scope = {
                     "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
                     "http_version": "1.1", "method": "GET", "scheme": "http",

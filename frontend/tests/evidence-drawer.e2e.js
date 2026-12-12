@@ -6,9 +6,11 @@
 // `npm --prefix frontend run preview -- --port 4173`).
 //
 // The script stubs /api itself: no backend, database or document service is needed.
-// It covers: historical evidence run labels, fast row switching with a slow success and a
-// slow failure, manual retry after 429 / 503, readable PDFs without a match, Blob JSON
-// error decoding, closing mid-flight, focus restore and a 390px viewport.
+// It covers: 审核证据 / 全部材料 tabs, automatic first-native preview, material IDs routed to
+// /materials/..., full relative paths, unreferenced / inherited / restricted labels, list 409s,
+// historical evidence run labels, fast row switching with a slow success and slow failure,
+// manual retry after 429 / 503, readable PDFs without a match, Blob JSON error decoding,
+// closing mid-flight, focus restore, object URL release and a 390px viewport.
 async (page) => {
   const BASE = 'http://127.0.0.1:4173'
   const assert = (condition, message) => {
@@ -39,19 +41,39 @@ async (page) => {
     window.__evidenceUrls = { created, revoked }
   })
 
+  // Hold the first layout reply until the test has observed its loading state.
+  await page.addInitScript(() => {
+    const nativeOnMessage = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage')
+    if (!nativeOnMessage?.get || !nativeOnMessage?.set) return
+    window.Worker = class DelayedWorker extends Worker {
+      get onmessage() {
+        return nativeOnMessage.get.call(this)
+      }
+      set onmessage(handler) {
+        nativeOnMessage.set.call(this, handler && ((event) => {
+          if (window.__layoutGate) window.__layoutGate.then(() => handler(event))
+          else handler(event)
+        }))
+      }
+    }
+  })
+
   const SYSTEM_ID = 11
   const ITEM_ONE = 501
   const ITEM_TWO = 502
   const ITEM_THREE = 503
+  const ITEM_FOUR = 504
   // Primary keys and system-global round numbers are deliberately different, and the domain
   // round numbers differ too: the drawer must display run_no and never fall back to either id.
   const RUN_ONE = 101
   const RUN_TWO = 102
   const RUN_THREE = 103
+  const RUN_FOUR = 104
   const HISTORIC_RUN = 77
   const ROUND_ONE = 3
   const ROUND_TWO = 4
   const ROUND_THREE = 5
+  const ROUND_FOUR = 6
   const ROUND_HISTORIC = 2
 
   const system = {
@@ -59,6 +81,7 @@ async (page) => {
     system_name: '临港生产系统',
     display_name: '临港生产系统',
     review_domain: 'B',
+    review_domains: ['B', 'S'],
     system_type: '应用系统',
     run_count: 4,
     latest_review_at: '2026-12-12T09:30:00',
@@ -119,8 +142,32 @@ async (page) => {
     fields: { conclusion: { value: '确认通过', source: 'H-确认单.pdf', evidence: '确认通过' } },
   }
 
+  // A check item whose saved evidence has no native-previewable row: the drawer must fall back
+  // to the materials list, preview its first native material and never auto-convert markdown.
+  const itemFour = {
+    id: ITEM_FOUR,
+    review_item_id: ITEM_FOUR,
+    run_id: RUN_FOUR,
+    run_no: ROUND_FOUR,
+    domain_run_no: 6,
+    system_id: SYSTEM_ID,
+    review_domain: 'B',
+    item_name: '材料清单边界',
+    reason: '检查项目录内既有未引用附件，也有不支持原生预览的说明文件。',
+    score: 55,
+    passed: false,
+    pass: false,
+    review_status: 'failed',
+    fields: { note: { value: '补充说明', source: '说明.txt', evidence: '边界材料已归档' } },
+  }
+
   let markdownReads = 0
+  let materialMarkdownReads = 0
   let readingScenario = 'ok'
+  let releaseFirstRead
+  const firstReadGate = new Promise(resolve => { releaseFirstRead = resolve })
+  // Per-evidence Markdown delay, keyed by evidence id, so slow success / cancellation is stable.
+  const readingDelays = {}
   let comparisonMode = 'changed'
   const evidenceOne = {
     can_compare: true,
@@ -224,6 +271,112 @@ async (page) => {
     ],
   }
 
+  const evidenceFour = {
+    can_compare: true,
+    run_id: RUN_FOUR,
+    run_no: ROUND_FOUR,
+    item_id: ITEM_FOUR,
+    item_name: itemFour.item_name,
+    evidences: [
+      {
+        id: 'ev-j',
+        field_name: '补充说明',
+        value: '边界材料已归档',
+        source_file_name: '说明.txt',
+        evidence: '边界材料已归档',
+        evidence_run_id: RUN_FOUR,
+        evidence_run_no: ROUND_FOUR,
+        status: 'unsupported_format',
+        markdown_status: 'available',
+      },
+      {
+        id: 'ev-k',
+        field_name: '缺失附件',
+        value: 'n/a',
+        source_file_name: '缺失件.pdf',
+        evidence: '缺失件',
+        evidence_run_id: HISTORIC_RUN,
+        evidence_run_no: ROUND_HISTORIC,
+        status: 'archive_missing',
+      },
+    ],
+  }
+
+  const m = (id, file_name, path, rest = {}) => ({
+    id,
+    file_name,
+    path,
+    source_file_name: file_name,
+    evidence_run_id: RUN_ONE,
+    evidence_run_no: ROUND_ONE,
+    inherited: false,
+    referenced: false,
+    can_compare: false,
+    parse_status: 'unknown',
+    status: 'ready',
+    markdown_status: 'available',
+    ...rest,
+  })
+
+  // Same file name appears under two complete relative paths; the drawer must distinguish them.
+  const materialsOne = {
+    run_id: RUN_ONE,
+    run_no: ROUND_ONE,
+    item_id: ITEM_ONE,
+    can_compare: true,
+    materials: [
+      m('mat_doc_ready', 'A-网络配置.docx', '二、网络/网络访问控制/配置/A-网络配置.docx', {
+        referenced: true, parse_status: 'warning',
+      }),
+      m('mat_txt', '说明.txt', '二、网络/网络访问控制/说明.txt', {
+        status: 'unsupported_format',
+      }),
+      m('mat_sensitive', '账号清单.xlsx', '二、网络/网络访问控制/账号清单.xlsx', {
+        status: 'sensitive_source', markdown_status: 'sensitive_source', parse_status: 'restricted',
+      }),
+      m('mat_limit', '超长附件.pdf', '二、网络/网络访问控制/附件/超长附件.pdf', {
+        status: 'document_limit_exceeded', markdown_status: 'disabled', parse_status: 'error',
+        referenced: null,
+      }),
+      m('mat_missing', '缺失件.pdf', '二、网络/网络访问控制/缺失件.pdf', {
+        status: 'source_missing', markdown_status: 'source_missing',
+        evidence_run_id: null, evidence_run_no: null, referenced: null,
+      }),
+      m('mat_unsupported', '归档.7z', '二、网络/网络访问控制/归档.7z', {
+        status: 'unsupported_format', markdown_status: 'unsupported_format', parse_status: 'unsupported',
+      }),
+      m('mat_inherited', '年度报告.pdf', '二、网络/网络访问控制/历史/年度报告.pdf', {
+        evidence_run_id: HISTORIC_RUN, evidence_run_no: ROUND_HISTORIC, inherited: true, referenced: true,
+      }),
+      m('mat_prev', 'A-网络配置.docx', '二、网络/网络访问控制/历史/A-网络配置.docx', {
+        evidence_run_id: HISTORIC_RUN, evidence_run_no: ROUND_HISTORIC,
+        referenced: true, can_compare: true, parse_status: 'warning',
+      }),
+      m('mat_broken', '损坏文件.pdf', '二、网络/网络访问控制/损坏文件.pdf', {
+        status: 'ready', markdown_status: 'unsupported_format', parse_status: 'error',
+      }),
+    ],
+  }
+
+  const materialsFour = {
+    run_id: RUN_FOUR,
+    run_no: ROUND_FOUR,
+    item_id: ITEM_FOUR,
+    can_compare: true,
+    materials: [
+      m('mat_four_docx', '网络边界.docx', '二、网络/材料清单边界/网络边界.docx', {
+        evidence_run_id: RUN_FOUR, evidence_run_no: ROUND_FOUR, referenced: true,
+      }),
+      m('mat_four_txt', '边界说明.txt', '二、网络/材料清单边界/边界说明.txt', {
+        evidence_run_id: RUN_FOUR, evidence_run_no: ROUND_FOUR, status: 'unsupported_format',
+      }),
+      m('mat_four_sensitive', '账号清单.xlsx', '二、网络/材料清单边界/账号清单.xlsx', {
+        evidence_run_id: RUN_FOUR, evidence_run_no: ROUND_FOUR,
+        status: 'sensitive_source', markdown_status: 'sensitive_source', parse_status: 'restricted',
+      }),
+    ],
+  }
+
   const evidenceTwo = {
     run_id: RUN_TWO,
     run_no: ROUND_TWO,
@@ -254,6 +407,18 @@ async (page) => {
   let stripRounds = false
   // Optional per-request delay for the evidence list, keyed "runId:itemId".
   const evidenceDelays = {}
+  // Materials are a separate list request. The auto fallback must not start before the evidence
+  // list succeeds, and a slow materials response must never replace a user's manual choice.
+  const materialDelays = {}
+  const materialPlans = {}
+
+  const materialsByItem = (runId, itemId) => {
+    if (runId === RUN_ONE && itemId === ITEM_ONE) return materialsOne
+    if (runId === RUN_FOUR && itemId === ITEM_FOUR) return materialsFour
+    return null
+  }
+
+  const materialById = (runId, itemId, id) => materialsByItem(runId, itemId)?.materials.find((row) => row.id === id) || null
 
   // Per-evidence preview plan. Handlers read this object at request time, so a test step can
   // change the plan before clicking. `mode`: matches | no-match | ambiguous | down | config |
@@ -266,11 +431,17 @@ async (page) => {
     'ev-f': { delay: 40, mode: 'invalid' },
     'ev-g': { delay: 40, mode: 'matches', matches: '1:5:6' },
     'ev-h': { delay: 40, mode: 'matches', matches: '1:7:8' },
+    'mat_doc_ready': { delay: 50, mode: 'matches', matches: '1:9:9' },
+    'mat_inherited': { delay: 40, mode: 'matches', matches: '1:4:4' },
+    'mat_prev': { delay: 40, mode: 'matches', matches: '2:8:8' },
+    'mat_broken': { delay: 40, mode: 'damaged' },
+    'mat_four_docx': { delay: 50, mode: 'matches', matches: '1:3:4' },
   }
   const attempts = {}
   const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n')
   const previewPaths = []
   const evidencePaths = []
+  const materialsPaths = []
 
   const json = (route, data, status = 200, headers = {}) => route.fulfill({
     status,
@@ -306,7 +477,13 @@ async (page) => {
       })
     }
     if (path === `/api/systems/${SYSTEM_ID}/review-items`) {
-      return json(route, { items: [itemOne, itemTwo, itemThree], total: 3 })
+      return json(route, { items: [itemOne, itemTwo, itemThree, itemFour], total: 4 })
+    }
+    const run = { id: RUN_ONE, run_no: ROUND_ONE, review_domain: 'B', status: 'failed' }
+    if (path === `/api/systems/${SYSTEM_ID}/runs`) return json(route, { runs: [run] })
+    if (path === `/api/review-runs/${RUN_ONE}`) {
+      const legacy = { item_name: '无来源记录', reason: '仅供查看' }
+      return json(route, { run, report: { check_results: [itemOne, legacy] } })
     }
 
     const evidenceMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/evidence$`))
@@ -320,6 +497,7 @@ async (page) => {
       if (runId === RUN_ONE && itemId === ITEM_ONE) payload = evidenceOne
       else if (runId === RUN_TWO && itemId === ITEM_TWO) payload = evidenceTwo
       else if (runId === RUN_THREE && itemId === ITEM_THREE) payload = evidenceThree
+      else if (runId === RUN_FOUR && itemId === ITEM_FOUR) payload = evidenceFour
       try {
         if (!payload) return await json(route, { detail: { code: 'item_missing', message: '检查项不存在。' } }, 404)
         return await json(route, stripRounds ? legacyEvidence(payload) : payload)
@@ -327,6 +505,59 @@ async (page) => {
         // The drawer aborted this list request (close, item switch): nothing left to answer.
         return undefined
       }
+    }
+
+    const materialsMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/materials$`))
+    if (materialsMatch) {
+      materialsPaths.push(path)
+      const runId = Number(materialsMatch[1])
+      const itemId = Number(materialsMatch[2])
+      const delay = materialDelays[`${runId}:${itemId}`] || 0
+      if (delay) await sleep(delay)
+      const plan = materialPlans[`${runId}:${itemId}`] || 'ok'
+      try {
+        if (plan === 'archive-missing') {
+          return await json(route, { detail: { code: 'archive_missing', message: '该轮次的原始材料压缩包已不存在。' } }, 409)
+        }
+        if (plan === 'ambiguous') {
+          return await json(route, { detail: { code: 'source_ambiguous', message: '检查项目录归一化后冲突，无法确定材料归属。' } }, 409)
+        }
+        let payload = materialsByItem(runId, itemId)
+        if (!payload) return await json(route, { detail: { code: 'item_missing', message: '检查项不存在。' } }, 404)
+        if (plan === 'empty') payload = { ...payload, materials: [] }
+        if (plan === 'no-native') {
+          payload = { ...payload, materials: payload.materials.filter((row) => row.status !== 'ready') }
+        }
+        return await json(route, payload)
+      } catch (_error) {
+        // The drawer aborted this list request (tab switch, close, item switch).
+        return undefined
+      }
+    }
+
+    if (path.endsWith('/materials/mat_prev/comparison')) {
+      const side = markdown => ({ file_name: 'A-网络配置.docx', markdown, warnings: [] })
+      return json(route, {
+        run_id: RUN_ONE, item_id: ITEM_ONE, evidence_id: 'mat_prev', evidence_run_id: HISTORIC_RUN,
+        previous_run_no: ROUND_HISTORIC, base_run_no: ROUND_HISTORIC, current_run_no: ROUND_ONE, status: 'changed',
+        before: side('旧配置'), after: side('新配置'), lines: [[1, null, '旧配置'], [null, 1, '新配置']],
+      })
+    }
+
+    const materialMarkdownMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/materials/([^/]+)/markdown$`))
+    if (materialMarkdownMatch) {
+      materialMarkdownReads++
+      const runId = Number(materialMarkdownMatch[1])
+      const itemId = Number(materialMarkdownMatch[2])
+      const materialId = decodeURIComponent(materialMarkdownMatch[3])
+      const row = materialById(runId, itemId, materialId)
+      if (!row) return json(route, { detail: { code: 'material_missing', message: '材料不存在。' } }, 404)
+      return json(route, {
+        run_id: runId, item_id: itemId, evidence_id: materialId,
+        evidence_run_id: row.evidence_run_id, evidence_run_no: row.evidence_run_no,
+        file_name: row.file_name, format: 'txt',
+        markdown: `## ${row.file_name}\n\n材料正文：${row.path}\n\n- 未引用附件也可阅读\n- 按完整相对路径区分`, warnings: [],
+      })
     }
 
     if (path.endsWith('/evidence/ev-a/comparison')) {
@@ -341,21 +572,47 @@ async (page) => {
     }
     if (path.endsWith('/evidence/ev-a/markdown')) {
       markdownReads++
-      if (readingScenario === 'busy') {
-        return json(route, { detail: { code: 'HEAVY_REQUEST_BUSY', message: '服务繁忙' } }, 429, { 'Retry-After': '1' })
+      const plan = readingScenario
+      if (plan === 'first') await firstReadGate
+      const delay = readingDelays['ev-a'] || 0
+      if (delay) await sleep(delay)
+      try {
+        if (plan === 'busy') {
+          return await json(route, { detail: { code: 'HEAVY_REQUEST_BUSY', message: '服务繁忙' } }, 429, { 'Retry-After': '1' })
+        }
+        if (plan === 'down') {
+          return await json(route, { detail: { code: 'service_unavailable', message: '正文服务暂时不可用。' } }, 503)
+        }
+        return await json(route, {
+          run_id: RUN_ONE, item_id: ITEM_ONE, evidence_id: 'ev-a',
+          evidence_run_id: plan === 'mismatch' ? RUN_ONE : HISTORIC_RUN,
+          evidence_run_no: ROUND_HISTORIC, file_name: 'A-网络配置.docx', format: 'docx',
+          markdown: '## 概况\n\n| 位置 | 说明 |\n| --- | --- |\n| 甲 | 交接记录 |\n\n## 步骤\n\n- 交接记录\n\n<img src="https://example.invalid/x">', warnings: [],
+        })
+      } catch (_error) {
+        // Switching rows/tabs or closing aborts this read; nothing left to answer.
+        return undefined
       }
-      return json(route, {
-        run_id: RUN_ONE, item_id: ITEM_ONE, evidence_id: 'ev-a',
-        evidence_run_id: readingScenario === 'mismatch' ? RUN_ONE : HISTORIC_RUN,
-        evidence_run_no: ROUND_HISTORIC, file_name: 'A-网络配置.docx', format: 'docx',
-        markdown: '## 概况\n\n| 位置 | 说明 |\n| --- | --- |\n| 甲 | 交接记录 |\n\n## 步骤\n\n- 交接记录\n\n<img src="https://example.invalid/x">', warnings: [],
-      })
     }
 
-    const previewMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/evidence/([^/]+)/preview\\.pdf$`))
+    if (path.endsWith('/evidence/ev-j/markdown')) {
+      markdownReads++
+      try {
+        return await json(route, {
+          run_id: RUN_FOUR, item_id: ITEM_FOUR, evidence_id: 'ev-j',
+          evidence_run_id: RUN_FOUR, evidence_run_no: ROUND_FOUR, file_name: '说明.txt', format: 'txt',
+          markdown: '## 边界说明\n\n边界材料已归档。\n\n- 不支持的格式只能走 md 格式展示', warnings: [],
+        })
+      } catch (_error) {
+        return undefined
+      }
+    }
+
+    const previewMatch = path.match(new RegExp(`^/api/review-runs/(\\d+)/items/(\\d+)/(evidence|materials)/([^/]+)/preview\\.pdf$`))
     if (previewMatch) {
-      const evidenceId = decodeURIComponent(previewMatch[3])
-      previewPaths.push({ path, runId: Number(previewMatch[1]), itemId: Number(previewMatch[2]), evidenceId })
+      const kind = previewMatch[3]
+      const evidenceId = decodeURIComponent(previewMatch[4])
+      previewPaths.push({ path, kind, runId: Number(previewMatch[1]), itemId: Number(previewMatch[2]), evidenceId })
       const plan = previews[evidenceId] || { delay: 40, mode: 'matches', matches: '' }
       attempts[evidenceId] = (attempts[evidenceId] || 0) + 1
       const attempt = attempts[evidenceId]
@@ -434,8 +691,9 @@ async (page) => {
   const urls = () => page.evaluate(() => window.__evidenceUrls)
   const previewFrame = () => page.locator('iframe[title="带证据高亮的源文件预览"]')
   const frameSrc = () => previewFrame().getAttribute('src')
-  const previewTitle = () => page.locator('section[aria-modal="true"] p.font-semibold.text-xs').filter({ hasText: /来源轮次|源文件版式预览/ }).first()
-  const locate = (fieldName) => page.getByRole('button', { name: `在源文件中定位：${fieldName}` })
+  const previewTitle = () => page.locator('section[aria-modal="true"] p.font-semibold.text-xs').filter({ hasText: /来源轮次|源文件预览/ }).first()
+  const locate = (fieldName) => page.getByRole('button', { name: `原生格式展示：${fieldName}` })
+  const readMarkdown = (fieldName) => page.getByRole('button', { name: `md 格式展示：${fieldName}` })
   const drawer = () => page.locator('section[aria-modal="true"][aria-label$="源文件"]')
   const drawerText = async () => text(drawer())
 
@@ -473,9 +731,44 @@ async (page) => {
   assert(firstText.includes('边界访问控制策略缺少默认拒绝说明。'), 'check item reason must stay visible')
 
   assert(markdownReads === 0, 'should not prefetch markdown')
-  await drawer().getByRole('button', { name: '阅读正文：源 IP 地址' }).click()
+  // First use also fetches the reader's lazy chunk. Delay it, the request and the worker reply so
+  // the boot fallback, request wait and layout wait are all observable and repeatable.
+  let readerChunkReads = 0
+  let releaseReader
+  const readerGate = new Promise(resolve => { releaseReader = resolve })
+  const readerChunkRoute = /\/assets\/EvidenceMarkdown-[^/]+\.js(?:\?.*)?$/
+  await page.route(readerChunkRoute, async (route) => {
+    readerChunkReads += 1
+    await readerGate
+    return route.fallback()
+  })
+  await page.evaluate(() => {
+    window.__layoutGate = new Promise(resolve => { window.__releaseLayout = resolve })
+  })
+  readingScenario = 'first'
+  await readMarkdown('源 IP 地址').click()
   const reader = drawer().locator('section[aria-label="材料正文"]')
+  await page.getByText('正在打开正文阅读器…').waitFor()
+  assert((await reader.getByRole('status').count()) === 0, 'the boot fallback must show before the reader mounts')
+  const readingStatus = reader.getByRole('status')
+  releaseReader()
+  await readingStatus.getByText('正在读取正文…').waitFor()
+  assert(readerChunkReads === 1, 'the Markdown reader chunk must load only when needed')
+  await page.getByText('正在打开正文阅读器…').waitFor({ state: 'detached' })
+  const readingSpinner = readingStatus.locator('svg')
+  assert((await readingSpinner.getAttribute('aria-hidden')) === 'true', 'the loading spinner must stay decorative')
+  assert(((await readingSpinner.getAttribute('class')) || '').includes('motion-safe:animate-spin'), 'the loading spinner must respect reduced motion')
+  releaseFirstRead()
+  await readingStatus.getByText('正在排版正文…').waitFor()
+  await page.evaluate(() => {
+    window.__releaseLayout()
+    delete window.__layoutGate
+    delete window.__releaseLayout
+  })
   await reader.locator('table').waitFor({ timeout: 6000 })
+  assert((await reader.getByRole('status').count()) === 0, 'a successful read must remove the loading status')
+  await page.unroute(readerChunkRoute)
+  readingScenario = 'ok'
   assert(await reader.locator('img, a, script').count() === 0, 'no live HTML')
   await reader.getByRole('button', { name: '目录', exact: true }).click()
   await reader.getByRole('button', { name: '步骤' }).click()
@@ -490,7 +783,7 @@ async (page) => {
   assert(markdownReads === 1, 'one request including search and download')
 
   const afterDownload = await urls()
-  assert(afterDownload.created.length === 1 && afterDownload.revoked.includes(afterDownload.created[0]), 'release markdown download URL')
+  assert(afterDownload.created.every((url) => afterDownload.revoked.includes(url)), 'release markdown download URL and the automatic preview URL')
 
   const compare = drawer().getByRole('button', { name: '对比材料：源 IP 地址' })
   await compare.click()
@@ -504,15 +797,15 @@ async (page) => {
   }
   const comparisonDownloads = await urls()
   assert(comparisonDownloads.created.every(url => comparisonDownloads.revoked.includes(url)), "release comparison URLs")
-  assert(comparisonDownloads.created.length === 3, 'paired downloads')
+  assert(comparisonDownloads.created.length === afterDownload.created.length + 2, 'paired comparison downloads')
   comparisonMode = 'error'
-  await drawer().getByRole('button', { name: '阅读正文：源 IP 地址' }).click()
+  await readMarkdown('源 IP 地址').click()
   await reader.locator('table').waitFor()
   await compare.click()
   await comparison.getByText(/无法配对/).waitFor()
   assert(!(await text(comparison)).includes('变更前'), 'error clears old content')
   comparisonMode = 'slow'
-  await drawer().getByRole('button', { name: '阅读正文：源 IP 地址' }).click()
+  await readMarkdown('源 IP 地址').click()
   await reader.locator('table').waitFor()
   await compare.click()
   await comparison.getByText(/正在核对/).waitFor()
@@ -543,7 +836,7 @@ async (page) => {
   const bUrl = src.split('#')[0]
   previews['ev-a'].delay = 500
   await locate('源 IP 地址').click()
-  await page.getByText('正在生成带高亮的源文件预览…').waitFor()
+  await page.getByText('正在生成原生格式预览…').waitFor()
   state = await urls()
   assert(state.revoked.includes(bUrl), 'the previous PDF object URL must be revoked when switching rows')
   await previewFrame().waitFor()
@@ -596,12 +889,17 @@ async (page) => {
 
   // 7. 429 keeps the platform auto-retry (once, honouring Retry-After) and then offers the
   //    manual retry for the current evidence.
+  // A click on an already visible PDF now just reveals it. Leave that row before simulating a new request.
+  await locate('扫描件说明').click()
+  await previewFrame().waitFor()
   previews['ev-b'] = { delay: 30, mode: 'busy1' }
   attempts['ev-b'] = 0
   await locate('监听端口').click()
   await previewFrame().waitFor({ timeout: 8000 })
   assert(attempts['ev-b'] === 2, `HEAVY_REQUEST_BUSY must auto-retry once, got ${attempts['ev-b']} attempts`)
 
+  await locate('扫描件说明').click()
+  await previewFrame().waitFor()
   previews['ev-b'] = { delay: 30, mode: 'busy2' }
   attempts['ev-b'] = 0
   await locate('监听端口').click()
@@ -655,7 +953,7 @@ async (page) => {
 
   // 10. Non-ready rows keep their own reason and do not start a preview.
   assert((await bodyText()).includes('未开放原文'), 'privacy_redacted row must show its own reason')
-  assert((await page.getByRole('button', { name: '在源文件中定位：运维账号' }).count()) === 0, 'non-ready rows must not offer a preview button')
+  assert((await page.getByRole('button', { name: '原生格式展示：运维账号' }).count()) === 0, 'non-ready rows must not offer a preview button')
 
   // 11. Close during a slow preview: the request is cancelled, nothing is applied, focus returns
   //     to the trigger, and an already displayed object URL is revoked on close.
@@ -721,7 +1019,7 @@ async (page) => {
   await quickDrawer.waitFor()
   await quickDrawer.getByRole('button', { name: '源文件', exact: true }).first().click()
   await locate('监听端口').waitFor()
-  const readFirst = drawer().getByRole('button', { name: '阅读正文：源 IP 地址' })
+  const readFirst = readMarkdown('源 IP 地址')
   readingScenario = 'busy'
   await readFirst.click()
   await reader.getByRole('alert').waitFor({ timeout: 4000 })
@@ -733,7 +1031,7 @@ async (page) => {
   assert(markdownReads === 5, 'manual retry must send exactly one request')
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   assert(mobileOverflow <= 1, 'mobile reader must not overflow the viewport')
-  await reader.getByRole('button', { name: '查看版式' }).click()
+  await reader.getByRole('button', { name: '原生格式展示' }).click()
   await reader.waitFor({ state: 'detached' })
   readingScenario = 'mismatch'
   await readFirst.click()
@@ -844,9 +1142,323 @@ async (page) => {
   await drawer().getByRole('button', { name: '关闭' }).click()
   await drawer().waitFor({ state: 'detached' })
 
+  // 19. 全部材料：本检查项目录内的未引用附件、继承项、同名不同路径、解析异常和敏感材料
+  //     都保留在清单里；原生格式与 md 格式入口分开，对比只出现在可配对的提交项。
+  previews['ev-a'] = { delay: 40, mode: 'matches', matches: '2:100:200' }
+  const drawerTab = (name) => drawer().getByRole('tab', { name })
+  const materialArticle = (id) => drawer().locator(`[data-source-id="${id}"]`)
+  await quickDrawer.waitFor()
+  await quickDrawer.getByRole('button', { name: '源文件', exact: true }).first().click()
+  await drawer().waitFor()
+  await locate('源 IP 地址').waitFor()
+  assert(previewPaths.some((entry) => entry.kind === 'evidence' && entry.evidenceId === 'ev-a' && entry.itemId === ITEM_ONE), 'opening must auto-preview the first native evidence')
+  assert(materialsPaths.length === 0, 'native evidence must not trigger a materials request')
+  await drawerTab('全部材料').click()
+  await drawer().getByText(materialsOne.materials[0].path, { exact: true }).waitFor()
+  assert(materialsPaths.includes(`/api/review-runs/${RUN_ONE}/items/${ITEM_ONE}/materials`), 'materials tab must request the item materials list')
+  assert(await drawerTab('全部材料').getAttribute('aria-selected') === 'true', 'materials tab must be selected')
+  const listText = await text(drawer().locator('#source-panel-materials'))
+  assert(listText.includes('未引用'), 'unreferenced material must be labelled')
+  assert(listText.includes('引用状态无法确认'), 'uncertain reference must not be shown as referenced')
+  assert(listText.includes('沿用第 2 轮'), 'inherited material must show its source round')
+  assert(listText.includes('来源轮次 第 3 轮') && listText.includes('来源轮次 第 2 轮'), 'materials must show both current and inherited source rounds')
+  assert(listText.includes('解析告警') && listText.includes('解析失败'), 'parse records must be labelled without inferring success')
+  assert(listText.includes('没有可核实的解析记录'), 'unknown parse record must stay unknown')
+  assert(listText.includes(materialsOne.materials[0].path) && listText.includes(materialsOne.materials[7].path), 'same file name under two paths must both be listed in full')
+  assert(listText.includes('敏感材料') && listText.includes('超出文档限制') && listText.includes('来源缺失'), 'restricted materials must keep their own labels')
+  assert((await materialArticle('mat_sensitive').getByRole('button', { name: /原生格式展示|md 格式展示/ }).count()) === 0, 'sensitive material must not offer new previews or exports')
+  assert((await materialArticle('mat_txt').getByRole('button', { name: `原生格式展示：${materialsOne.materials[1].path}` }).count()) === 0, 'TXT must not offer native preview')
+  assert((await materialArticle('mat_txt').getByRole('button', { name: `md 格式展示：${materialsOne.materials[1].path}` }).count()) === 1, 'TXT must offer md display')
+  assert((await materialArticle('mat_inherited').getByRole('button', { name: /对比材料/ }).count()) === 0, 'inherited material must not compare with itself')
+
+  const evidenceMarkdownReadsBeforeMaterials = markdownReads
+  await materialArticle('mat_txt').getByRole('button', { name: `md 格式展示：${materialsOne.materials[1].path}` }).click()
+  const materialReader = drawer().locator('section[aria-label="材料正文"]')
+  await materialReader.getByText(materialsOne.materials[1].path).waitFor({ timeout: 6000 })
+  assert(materialMarkdownReads === 1, 'md display must request the materials markdown endpoint exactly once')
+  assert(markdownReads === evidenceMarkdownReadsBeforeMaterials, 'materials markdown must not share the evidence markdown request')
+
+  await materialArticle('mat_doc_ready').getByRole('button', { name: `原生格式展示：${materialsOne.materials[0].path}` }).click()
+  await previewFrame().waitFor()
+  const materialPreview = previewPaths.at(-1)
+  assert(materialPreview.kind === 'materials' && materialPreview.evidenceId === 'mat_doc_ready', 'material native preview must use the materials subpath')
+  assert(!decodeURIComponent(materialPreview.path).includes('二、网络') && !decodeURIComponent(materialPreview.path).includes('A-网络配置.docx'), 'native preview must send the server-issued id, never a file path')
+  const materialTitle = await text(previewTitle())
+  assert(materialTitle.includes(materialsOne.materials[0].path) && materialTitle.includes('来源轮次 第 3 轮'), `material preview title must show its full path and source round, got "${materialTitle}"`)
+
+  await materialArticle('mat_prev').getByRole('button', { name: `对比材料：${materialsOne.materials[7].path}` }).click()
+  const materialComparison = drawer().locator('section[aria-label="复审材料对比"]')
+  await materialComparison.getByText('内容变化待核').waitFor()
+  assert((await text(materialComparison)).includes('旧配置') && (await text(materialComparison)).includes('新配置'), 'material comparison must show both sides')
+  assert(previewPaths.some((entry) => entry.kind === 'evidence' && entry.evidenceId === 'ev-a'), 'material comparison must not replace the evidence preview request history')
+
+  await materialArticle('mat_broken').getByRole('button', { name: `原生格式展示：${materialsOne.materials[8].path}` }).click()
+  await page.getByText('无法预览该材料').waitFor()
+  const brokenText = await bodyText()
+  assert(brokenText.includes('来源文件无法打开'), 'damaged material must show the decoded service reason')
+  assert((await page.getByRole('button', { name: '重试当前材料' }).count()) === 0, 'damaged material must not offer an immediate retry')
+  assert((await previewFrame().count()) === 0, 'failed material preview must not keep an old PDF')
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+
+  // 20. Materials list failures (409 archive_missing / source_ambiguous) keep a manual retry;
+  //     the retry can recover without leaving the tab.
+  materialPlans[`${RUN_ONE}:${ITEM_ONE}`] = 'archive-missing'
+  await quickDrawer.waitFor()
+  await quickDrawer.getByRole('button', { name: '源文件', exact: true }).first().click()
+  await drawer().waitFor()
+  await locate('源 IP 地址').waitFor()
+  await drawerTab('全部材料').click()
+  await drawer().getByText('该轮次的原始材料压缩包已不存在。').waitFor()
+  assert(await drawer().getByRole('button', { name: '重试读取材料' }).count() === 1, 'missing archive must keep a materials retry')
+  materialPlans[`${RUN_ONE}:${ITEM_ONE}`] = 'ambiguous'
+  await drawer().getByRole('button', { name: '重试读取材料' }).click()
+  await drawer().getByText('检查项目录归一化后冲突，无法确定材料归属。').waitFor()
+  materialPlans[`${RUN_ONE}:${ITEM_ONE}`] = 'ok'
+  await drawer().getByRole('button', { name: '重试读取材料' }).click()
+  await drawer().getByText(materialsOne.materials[0].path, { exact: true }).waitFor()
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+
+  // 20b. The materials list has its own light loading status; a slow list cannot leak into the
+  //      evidence tab or overwrite a later item.
+  materialDelays[`${RUN_ONE}:${ITEM_ONE}`] = 500
+  await quickDrawer.getByRole('button', { name: '源文件', exact: true }).first().click()
+  await drawer().waitFor()
+  await locate('源 IP 地址').waitFor()
+  await drawerTab('全部材料').click()
+  await drawer().getByText('正在读取全部材料…').waitFor()
+  assert(await drawer().locator('#source-panel-materials [role="status"]').count() === 1, 'materials loading must be announced')
+  await drawer().getByText(materialsOne.materials[0].path, { exact: true }).waitFor()
+  delete materialDelays[`${RUN_ONE}:${ITEM_ONE}`]
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+
+  // 21. Evidence has no native candidate: query materials, switch to that tab and auto-preview
+  //     the first native material once. No markdown is exported automatically.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  previews['mat_four_docx'] = { delay: 60, mode: 'matches', matches: '1:3:4' }
+  const readsBeforeAutoMaterials = markdownReads
+  await quickDrawer.waitFor()
+  await quickDrawer.getByRole('button', { name: '源文件', exact: true }).nth(3).click()
+  await drawer().waitFor()
+  await page.getByText('检查项所属轮次 第 6 轮').waitFor()
+  await drawer().locator('#source-panel-materials').waitFor({ state: 'visible' })
+  await previewFrame().waitFor()
+  assert(materialsPaths.includes(`/api/review-runs/${RUN_FOUR}/items/${ITEM_FOUR}/materials`), 'no native evidence must trigger the materials list')
+  assert(previewPaths.some((entry) => entry.kind === 'materials' && entry.evidenceId === 'mat_four_docx' && entry.itemId === ITEM_FOUR), 'first native material must be auto-previewed')
+  assert(await drawerTab('全部材料').getAttribute('aria-selected') === 'true', 'auto material preview must reveal its list tab')
+  assert(markdownReads === readsBeforeAutoMaterials, 'no native candidate must not auto-export markdown')
+  const autoMaterialTitle = await text(previewTitle())
+  assert(autoMaterialTitle.includes(materialsFour.materials[0].path) && autoMaterialTitle.includes('来源轮次 第 6 轮'), `auto material title expected full path and round, got "${autoMaterialTitle}"`)
+  const autoMaterialUrl = (await frameSrc()).split('#')[0]
+  await drawerTab('审核证据').click()
+  await page.waitForTimeout(100)
+  assert((await urls()).revoked.includes(autoMaterialUrl), 'switching tabs must release the auto-preview PDF URL')
+  await drawerTab('全部材料').click()
+  await materialArticle('mat_four_docx').getByRole('button', { name: `原生格式展示：${materialsFour.materials[0].path}` }).click()
+  await previewFrame().waitFor()
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+
+  // 22. A slow materials list must not take over after the user manually opens evidence markdown.
+  materialDelays[`${RUN_FOUR}:${ITEM_FOUR}`] = 700
+  await quickDrawer.waitFor()
+  await quickDrawer.getByRole('button', { name: '源文件', exact: true }).nth(3).click()
+  await drawer().waitFor()
+  const overrideReader = drawer().locator('section[aria-label="材料正文"]')
+  await drawer().getByRole('button', { name: 'md 格式展示：补充说明' }).click()
+  await overrideReader.getByText('边界材料已归档。').waitFor({ timeout: 6000 })
+  await page.waitForTimeout(1000)
+  assert(await overrideReader.isVisible(), 'late materials response must not replace the user\'s markdown view')
+  assert((await previewFrame().count()) === 0, 'late automatic selection must not open a PDF over the reader')
+  assert(await drawerTab('全部材料').getAttribute('aria-selected') === 'false', 'late automatic selection must not switch tabs')
+  assert((await bodyText()).includes('自动选择') === false, 'no stale automatic-selection notice should remain')
+  delete materialDelays[`${RUN_FOUR}:${ITEM_FOUR}`]
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+
+  // 23. One automatic preview failure only offers a manual retry for the same material.
+  previews['mat_four_docx'] = { delay: 40, mode: 'down' }
+  attempts['mat_four_docx'] = 0
+  const readsBeforeAutoFailure = markdownReads
+  await quickDrawer.waitFor()
+  await quickDrawer.getByRole('button', { name: '源文件', exact: true }).nth(3).click()
+  await drawer().waitFor()
+  await page.getByText('无法预览该材料').waitFor()
+  assert(await drawer().getByRole('button', { name: '重试当前材料' }).count() === 1, 'retryable auto preview failure must offer one manual retry')
+  assert(markdownReads === readsBeforeAutoFailure, 'auto preview failure must not rotate into markdown')
+  assert(await drawerTab('全部材料').getAttribute('aria-selected') === 'true', 'auto failure must keep the materials context')
+  previews['mat_four_docx'] = { delay: 40, mode: 'matches', matches: '1:3:4' }
+  attempts['mat_four_docx'] = 0
+  await drawer().getByRole('button', { name: '重试当前材料' }).click()
+  await previewFrame().waitFor()
+  assert(!(await bodyText()).includes('无法预览该材料'), 'manual retry must clear the failure')
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+
+  // 24. Evidence auto-preview failure does not silently query materials or rotate formats.
+  previews['ev-a'] = { delay: 40, mode: 'ambiguous' }
+  const materialsBeforeFailure = materialsPaths.length
+  await quickDrawer.waitFor()
+  await quickDrawer.getByRole('button', { name: '源文件', exact: true }).first().click()
+  await drawer().waitFor()
+  await page.getByText('无法预览该证据').waitFor()
+  assert(materialsPaths.length === materialsBeforeFailure, 'failed evidence auto-preview must not query materials')
+  assert((await drawer().locator('section[aria-label="材料正文"]').count()) === 0, 'failed evidence auto-preview must not open markdown')
+  await drawerTab('全部材料').click()
+  await drawer().getByText(materialsOne.materials[0].path, { exact: true }).waitFor()
+  assert(materialsPaths.length === materialsBeforeFailure + 1, 'user can still request materials manually after a failed auto preview')
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+  previews['ev-a'] = { delay: 40, mode: 'matches', matches: '2:100:200' }
+
+  // 25. No native candidate anywhere: keep the lists and available actions, show a status and
+  //     never auto-open markdown.
+  materialPlans[`${RUN_FOUR}:${ITEM_FOUR}`] = 'no-native'
+  const readsBeforeNoNative = markdownReads
+  await quickDrawer.waitFor()
+  await quickDrawer.getByRole('button', { name: '源文件', exact: true }).nth(3).click()
+  await drawer().waitFor()
+  await page.getByText('没有可原生预览的材料，可手动选择 md 格式展示。').waitFor()
+  assert((await previewFrame().count()) === 0, 'no native candidate must not open a PDF')
+  assert((await drawer().locator('section[aria-label="材料正文"]').count()) === 0, 'no native candidate must not open markdown')
+  assert(markdownReads === readsBeforeNoNative, 'no native candidate must not export markdown')
+  assert(await drawerTab('全部材料').getAttribute('aria-selected') === 'false', 'no native candidate must keep the evidence list in place')
+  await drawerTab('全部材料').click()
+  assert((await materialArticle('mat_four_txt').getByRole('button', { name: `md 格式展示：${materialsFour.materials[1].path}` }).count()) === 1, 'no native candidate must keep available md actions')
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+  delete materialPlans[`${RUN_FOUR}:${ITEM_FOUR}`]
+
+  // 26. Narrow screen: automatic selection must not scroll the drawer away from the list;
+  //     a manual native click may reveal the preview.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.evaluate(() => {
+    window.__scrollIntoViewCalls = 0
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (...args) {
+      window.__scrollIntoViewCalls += 1
+      return original.apply(this, args)
+    }
+  })
+  await quickDrawer.waitFor()
+  await quickDrawer.getByRole('button', { name: '源文件', exact: true }).nth(3).click()
+  await drawer().waitFor()
+  await previewFrame().waitFor()
+  assert((await page.evaluate(() => window.__scrollIntoViewCalls)) === 0, 'automatic preview must not scroll the narrow-screen drawer')
+  const initialNativeRequests = previewPaths.length
+  await materialArticle('mat_four_docx').getByRole('button', { name: `原生格式展示：${materialsFour.materials[0].path}` }).click()
+  await previewFrame().waitFor()
+  await page.waitForTimeout(100)
+  assert((await page.evaluate(() => window.__scrollIntoViewCalls)) >= 1, 'manual native click should reveal the preview on narrow screens')
+  assert(previewPaths.length === initialNativeRequests, 'revealing the active preview should not reconvert the file')
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+  await page.setViewportSize({ width: 1440, height: 900 })
+
+  // The report body is a shortcut to the existing source action. Other controls stay independent.
+  await quickDrawer.getByRole('button', { name: '进入完整详情' }).click()
+  const row = page.locator(`[data-check-item-name="${itemOne.item_name}"]`)
+  const source = row.getByRole('button', { name: '源文件', exact: true })
+  async function checkSourceShortcut(target) {
+    const before = evidencePaths.length
+    await target.click()
+    await locate('源 IP 地址').waitFor()
+    assert(evidencePaths.length === before + 1 && evidencePaths.at(-1) === `/api/review-runs/${RUN_ONE}/items/${ITEM_ONE}/evidence`, 'body must open this item exactly once')
+    await drawer().getByRole('button', { name: '关闭' }).click()
+    await drawer().waitFor({ state: 'detached' })
+    assert(await source.evaluate((el) => el === document.activeElement), 'close should restore focus to source button')
+  }
+  await checkSourceShortcut(row.getByText(/域内第 9 轮/))
+  await checkSourceShortcut(row.getByText(itemOne.reason, { exact: true }))
+  const beforeControls = evidencePaths.length
+  await row.getByRole('button', { name: '展开详情' }).click()
+  await row.getByText('扣分原因', { exact: true }).click()
+  await row.getByRole('button', { name: '收起详情' }).click()
+  await row.getByRole('button', { name: '证据', exact: true }).click()
+  await page.getByText('检查项证据与提取字段', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '关闭', exact: true }).last().click()
+  assert(evidencePaths.length === beforeControls && !(await drawer().count()), 'other actions must not open source')
+  await page.getByRole('button', { name: /第 3 轮/ }).first().click()
+  await page.getByText('无来源记录', { exact: true }).click()
+  assert(!(await drawer().count()), 'untraceable item must not open source')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await checkSourceShortcut(row.getByText(itemOne.item_name, { exact: true }))
+
+  // 27. Markdown reader loading: a slow success keeps the spinner until the worker finishes; a
+  //     retryable failure ends it and a manual retry starts from the beginning; switching to a
+  //     material reader cancels the abandoned evidence read instead of letting it replace the view.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await source.click()
+  await drawer().waitFor()
+  await locate('源 IP 地址').waitFor()
+  const readerPane = drawer().locator('section[aria-label="材料正文"]')
+  const readsBeforeLoading = markdownReads
+
+  readingScenario = 'slow'
+  readingDelays['ev-a'] = 350
+  await readMarkdown('源 IP 地址').click()
+  await readerPane.getByRole('status').getByText('正在读取正文…').waitFor()
+  await readerPane.locator('table').waitFor()
+  assert((await readerPane.getByRole('status').count()) === 0, 'slow Markdown success must finish the loading animation')
+  assert(markdownReads === readsBeforeLoading + 1, 'slow Markdown success must issue exactly one read')
+
+  readingScenario = 'down'
+  readingDelays['ev-a'] = 250
+  await locate('监听端口').click()
+  await previewFrame().waitFor()
+  await readMarkdown('源 IP 地址').click()
+  const failedStatus = readerPane.getByRole('status')
+  await failedStatus.getByText('正在读取正文…').waitFor()
+  await readerPane.getByRole('alert').waitFor()
+  assert((await failedStatus.count()) === 0, 'a failed Markdown read must remove the loading animation')
+  assert((await text(readerPane.getByRole('alert'))).includes('正文服务暂时不可用。'), 'the failure must keep the service reason')
+  const retryRead = readerPane.getByRole('button', { name: '重试读取' })
+  assert(await retryRead.count() === 1, 'a retryable Markdown failure must keep the manual retry')
+  readingScenario = 'ok'
+  readingDelays['ev-a'] = 250
+  await retryRead.click()
+  await failedStatus.getByText('正在读取正文…').waitFor()
+  await readerPane.locator('table').waitFor()
+  assert((await failedStatus.count()) === 0, 'a successful retry must finish the loading animation')
+  assert((await readerPane.getByRole('alert').count()) === 0, 'a successful retry must clear the failure panel')
+  assert(markdownReads === readsBeforeLoading + 3, 'the failure and retry must each issue exactly one read')
+
+  // A slow evidence read must lose to the material reader the user opens next.
+  readingScenario = 'slow'
+  readingDelays['ev-a'] = 600
+  await locate('监听端口').click()
+  await previewFrame().waitFor()
+  await readMarkdown('源 IP 地址').click()
+  await readerPane.getByRole('status').getByText('正在读取正文…').waitFor()
+  await drawerTab('全部材料').click()
+  const materialPath = materialsOne.materials[1].path
+  await materialArticle('mat_txt').getByRole('button', { name: `md 格式展示：${materialPath}` }).click()
+  await readerPane.getByText(`材料正文：${materialPath}`).waitFor()
+  await page.waitForTimeout(800)
+  assert((await readerPane.getByText(`材料正文：${materialPath}`).count()) === 1, 'the current material reader must survive the abandoned evidence read')
+  assert((await readerPane.locator('table').count()) === 0, 'the abandoned evidence read must not replace the material reader')
+  assert((await readerPane.getByRole('status').count()) === 0, 'the current material reader must not show the abandoned loading state')
+
+  // Closing while a slow read is in flight cancels it; no late failure may appear afterwards.
+  await drawerTab('审核证据').click()
+  readingScenario = 'slow'
+  readingDelays['ev-a'] = 600
+  await readMarkdown('源 IP 地址').click()
+  await readerPane.getByRole('status').getByText('正在读取正文…').waitFor()
+  await drawer().getByRole('button', { name: '关闭' }).click()
+  await drawer().waitFor({ state: 'detached' })
+  await page.waitForTimeout(800)
+  assert((await page.locator('section[aria-label="材料正文"]').count()) === 0, 'closing must remove the Markdown reader')
+  assert((await page.getByText(/暂时无法读取正文|正文排版失败/).count()) === 0, 'closing must cancel the Markdown read without a late error')
+  readingScenario = 'ok'
+  delete readingDelays['ev-a']
+
   return {
     ok: true,
     checked: [
+      'aggregate and single report source shortcuts, legacy rows and independent actions',
       'historical source run label and item run request',
       'global run_no differs from primary keys and domain rounds',
       'legacy row / empty source show explicit 未记录',
@@ -863,9 +1475,23 @@ async (page) => {
       'legacy API without run_no shows 未记录 and record ids only',
       '390px mobile readability and retry',
       'Markdown reading, search, download, manual retry and source mismatch',
+      'Markdown first-load fallback, request/layout loading and slow success',
+      'Markdown retryable failure ends loading and retries exactly once',
+      'slow Markdown read is cancelled when switching to a material reader',
+      'closing mid-read cancels Markdown loading without a late error',
       'recheck/manual-confirmation base-run evidence',
+      'materials tabs, full relative paths, unreferenced/inherited/restricted labels',
+      'material native/md/comparison subpaths and server-issued ids',
+      'materials 409 archive_missing/source_ambiguous with manual retry',
+      'auto preview first native evidence, else first native material, never auto markdown',
+      'slow materials list loses to user markdown choice',
+      'auto preview failure retries the same material only',
+      'tab switch and close release automatic preview object URLs',
+      'narrow-screen automatic selection does not scroll',
     ],
     markdownReads,
+    materialMarkdownReads,
     previewRequests: previewPaths.length,
+    materialsRequests: materialsPaths.length,
   }
 }

@@ -911,6 +911,260 @@ class SourceEvidenceTest(unittest.TestCase):
         self.assertTrue(changes("X" * 2000, "y")["limited"])
         self.assertEqual(changes("a\nb\nc", "a\nc")["lines"], [[1, 1, "a"], [2, None, "b"], [3, 2, "c"]])
 
+    def test_item_materials_include_unreferenced_and_verify_paths_and_identity(self):
+        import contextlib
+        import main
+        from fastapi.testclient import TestClient
+        from services.authentication import Session
+
+        archive = self.archive_dir / "catalog.zip"
+        pdf = self._pdf("Not an evidence quotation")
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("外层/01-统一服务台/a/report.pdf", pdf)
+            z.writestr("外层/01-统一服务台/b/report.pdf", self._pdf("Selected"))
+            z.writestr("外层/01-统一服务台/a/密码.xlsx", b"blocked")
+            z.writestr("外层/01-统一服务台/a/old.xls", b"unsupported")
+            z.writestr("外层/01-统一服务台/a/scan.png", b"image")
+            z.writestr("外层/01-统一服务台/~$temp.docx", b"skipped")
+            z.writestr("外层/02.其他/01-统一服务台/report.pdf", pdf)
+            z.writestr("外层/else.pdf", pdf)
+        run_id, item_id = self._save_full(archive, "b/report.pdf", "Selected")
+        with self.Session() as db:
+            item = db.get(ReviewItem, item_id)
+            data = json.loads(item.raw_item_json)
+            data["parse_errors"] = ["外层/01-统一服务台/a/report.pdf"]
+            data["parse_warnings"] = [{"path": "外层/01-统一服务台/b/report.pdf"}]
+            item.raw_item_json = json.dumps(data)
+            db.commit()
+        url = f"/api/review-runs/{run_id}/items/{item_id}/materials"
+        with (
+            contextlib.closing(TestClient(main.app)) as client,
+            patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
+            patch.object(main, "SessionLocal", self.Session),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+        ):
+            self.assertEqual(client.get(url).status_code, 401)
+            client.cookies.set("review_session", "fixture")
+            with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("unexpected body read")):
+                listing = client.get(url)
+            self.assertEqual(listing.status_code, 200, listing.text)
+            self.assertNotIn(str(self.root), listing.text)
+            self.assertEqual(listing.headers["cache-control"], "no-store")
+            rows = {r["path"].split("/", 2)[2]: r for r in listing.json()["materials"]}
+            self.assertEqual(set(rows), {"a/report.pdf", "b/report.pdf", "a/密码.xlsx", "a/old.xls", "a/scan.png"})
+            self.assertFalse(rows["a/report.pdf"]["referenced"])
+            self.assertTrue(rows["b/report.pdf"]["referenced"])
+            self.assertEqual(rows["a/report.pdf"]["parse_status"], "error")
+            self.assertEqual(rows["b/report.pdf"]["parse_status"], "warning")
+            for key in ("a/old.xls", "a/scan.png"):
+                self.assertEqual(rows[key]["status"], "unsupported_format")
+            for action in ("preview.pdf", "markdown", "comparison"):
+                denied = client.get(f"{url}/{rows['a/密码.xlsx']['id']}/{action}")
+                self.assertEqual(denied.json()["detail"]["code"], "sensitive_source")
+            preview = f"{url}/{rows['a/report.pdf']['id']}/preview.pdf"
+            self.assertEqual(client.get(url + "/mat_fake/preview.pdf").status_code, 404)
+            self.assertEqual(client.get(preview.replace("/materials/", "/evidence/")).status_code, 404)
+            self.assertEqual(client.get(preview.replace(f"/{item_id}/materials", "/777/materials")).status_code, 404)
+            response = client.get(preview)
+            self.assertEqual(response.status_code, 200, response.content[:150])
+            self.assertEqual(response.content, pdf)
+            self.assertEqual(response.headers["X-Evidence-Matches"], "")
+            self.assertEqual(response.headers["X-Evidence-Preview-Status"], "ready")
+            with patch.object(main, "render_evidence_preview_in_worker", return_value=None) as render:
+                client.get(preview)
+                selected = render.call_args.args[0]
+            self._write_pdf_archive(archive, selected.path, "Replacement")
+            with self.assertRaises(EvidencePreviewError):
+                render_evidence_preview(selected)
+            self.assertEqual(client.get(preview).status_code, 404)
+
+    def test_materials_no_fields_uses_actual_chain_and_compares_selected_versions(self):
+        import contextlib
+        import main
+        from fastapi.testclient import TestClient
+        from services.authentication import Session
+        from test_document_service_client import service, response, parsed, values
+
+        def reply(text):
+            return response(parsed("txt", text, [{"type": "text", "text": text, "source_location": {
+                "origin": "original", "line_number": 1,
+            }}], markdown=text))
+
+        report = self._report("")
+        report["check_results"][0]["fields"] = {}
+        with self.Session() as db:
+            system = System(system_key="s", system_name="S", normalized_name="s", domain="S")
+            db.add(system)
+            db.flush()
+            for no, parent, files in [
+                (1, None, {"a/read.txt": "before", "b/read.txt": "keep", "scan.pdf": "pdf"}),
+                (2, 1, {"only2.txt": "two"}), (3, 1, {"only3.txt": "three"}),
+                (4, 2, {"a/read.txt": "after"}),
+            ]:
+                with zipfile.ZipFile(self.archive_dir / f"{no}.zip", "w") as z:
+                    for name, text in files.items():
+                        z.writestr(f"系统{no}/{no}.统一服务台/{name}", text)
+                run = self._run(system.id, no, "recheck" if parent else "full", report, report)
+                run.id = 100 + no
+                db.add(run)
+                db.flush()
+                self._add_task(db, run, f"{no}.zip", base_run_id=100 + parent if parent else None)
+            item = self._item(system.id, run.id, report["check_results"][0])
+            db.add(item)
+            db.commit()
+        url = f"/api/review-runs/104/items/{item.id}/materials"
+        with (
+            service(reply("after"), reply("before"), reply("after")) as (endpoint, requests),
+            contextlib.closing(TestClient(main.app)) as client, settings_scope(values(endpoint)),
+            patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
+            patch.object(main, "SessionLocal", self.Session),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+        ):
+            client.cookies.set("review_session", "fixture")
+            rows = {r["path"].split("/", 2)[2]: r for r in client.get(url).json()["materials"]}
+            self.assertEqual(set(rows), {"a/read.txt", "b/read.txt", "only2.txt", "scan.pdf"})
+            self.assertTrue(rows["b/read.txt"]["inherited"])
+            self.assertFalse(rows["b/read.txt"]["can_compare"])
+            self.assertEqual(rows["b/read.txt"]["evidence_run_no"], 1)
+            current = rows["a/read.txt"]
+            self.assertEqual(current["status"], "unsupported_format")
+            self.assertTrue(current["can_compare"])
+            self.assertEqual(current["markdown_status"], "available")
+            path = f"{url}/{current['id']}"
+            with patch.object(source_evidence, "EVIDENCE_MARKDOWN_ENABLED", False):
+                self.assertEqual(client.get(path + "/markdown").status_code, 404)
+                self.assertEqual(client.get(path + "/comparison").status_code, 404)
+            self.assertEqual(client.get(f"{url}/{rows['b/read.txt']['id']}/comparison").status_code, 409)
+            self.assertEqual(requests, [])
+            result = client.get(path + "/markdown")
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["markdown"], "after")
+            self.assertEqual(result.json()["evidence_id"], current["id"])
+            diff = client.get(path + "/comparison")
+            self.assertEqual(diff.status_code, 200, diff.text)
+            body = diff.json()
+            self.assertEqual((body["previous_run_no"], body["base_run_no"], body["current_run_no"]), (1, 2, 4))
+            self.assertEqual(body["lines"], [[1, None, "before"], [None, 1, "after"]])
+            self.assertEqual(len(requests), 3)
+            with self.Session() as db:
+                prior = db.get(ReviewRun, 102)
+                prior.review_domain = "B"
+                db.commit()
+            self.assertEqual(client.get(url).status_code, 409)
+            with self.Session() as db:
+                prior = db.get(ReviewRun, 102)
+                prior.review_domain = "S"
+                db.commit()
+            (self.archive_dir / "2.zip").unlink()
+            self.assertEqual(client.get(url).json()["detail"]["code"], "archive_missing")
+
+    def test_live_materials_unquoted_office_previews(self):
+        import contextlib
+        import os
+        import main
+        from fastapi.testclient import TestClient
+        from services.authentication import Session
+        from test_document_service_client import values
+
+        endpoint = os.environ.get("TEST_DOCUMENT_SERVICE_URL")
+        token = os.environ.get("TEST_DOCUMENT_SERVICE_TOKEN")
+        if not endpoint or not token:
+            self.skipTest("需要独立文档服务测试实例")
+        archive = self.archive_dir / "live.zip"
+        doc = Document()
+        doc.add_paragraph("Sample Word")
+        sheet = Workbook()
+        sheet.active.append(["Sample Excel"])
+        with zipfile.ZipFile(archive, "w") as z:
+            for obj, ext in [(sheet, "xlsx"), (doc, "docx")]:
+                stream = io.BytesIO()
+                obj.save(stream)
+                z.writestr(f"package/2.统一服务台/unquoted.{ext}", stream.getvalue())
+        run_id, item_id = self._save_full(archive, "", "")
+        url = f"/api/review-runs/{run_id}/items/{item_id}/materials"
+        with (
+            contextlib.closing(TestClient(main.app)) as client, settings_scope(values(endpoint, token)),
+            patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
+            patch.object(main, "SessionLocal", self.Session),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+        ):
+            client.cookies.set("review_session", "fixture")
+            rows = client.get(url).json()["materials"]
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                self.assertFalse(row["referenced"])
+                response = client.get(f"{url}/{row['id']}/preview.pdf")
+                self.assertEqual(response.status_code, 200, response.content[:160])
+                self.assertFalse(response.headers["X-Evidence-Matches"])
+                with fitz.open(stream=response.content, filetype="pdf") as pdf:
+                    self.assertIn("Sample Word" if row["path"].endswith(".docx") else "Sample Excel", pdf[0].get_text())
+
+    def test_materials_ambiguous_short_reference_and_colliding_folders(self):
+        from services import item_materials
+        archive = self.archive_dir / "base.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("1.统一服务台/info.pdf", b"hello")
+            z.writestr("2.其他/info.pdf", b"outside")
+        run_id, item_id = self._save_full(archive, "info.pdf", "saved")
+        with patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir), self.Session() as db:
+            scope = item_materials.snapshot(db, run_id, item_id)
+        row, = item_materials.listing(scope, time.monotonic()+5)["materials"]
+        self.assertIsNone(row["referenced"])
+        with zipfile.ZipFile(archive, "a") as z:
+            z.writestr("3.统一服务台/more.pdf", b"ambiguous")
+        with self.assertRaises(EvidencePreviewError) as error:
+            item_materials.listing(scope, time.monotonic()+5)
+        self.assertEqual(error.exception.status, "source_ambiguous")
+
+    def test_materials_force_pass_keeps_original_reference_separate_from_replacement(self):
+        from services import item_materials
+        archive = self.archive_dir / "original.zip"
+        self._write_pdf_archive(archive, "1.统一服务台/evidence.pdf", "old")
+        base, base_item = self._save_full(archive, "1.统一服务台/evidence.pdf", "old")
+        self._write_pdf_archive(self.archive_dir / "change.zip", "新版/3.统一服务台/evidence.pdf", "new")
+        with self.Session() as db, patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir):
+            system_id = db.get(ReviewRun, base).system_id
+            original = json.loads(db.get(ReviewItem, base_item).raw_item_json)
+            merged = {"check_results": [original]}
+            changed = self._run(system_id, 2, "recheck", merged, {"check_results": []})
+            db.add(changed)
+            db.flush()
+            self._add_task(db, changed, "change.zip", base_run_id=base)
+            confirmed = self._run(system_id, 3, "force_pass", {**merged, "force_pass_base_run_id": changed.id}, merged)
+            db.add(confirmed)
+            db.flush()
+            item = self._item(system_id, confirmed.id, original)
+            db.add(item)
+            db.flush()
+            saved = list_item_evidence(db, confirmed.id, item.id)["evidences"][0]
+            scope = item_materials.snapshot(db, confirmed.id, item.id)
+        only, = item_materials.listing(scope, time.monotonic() + 5)["materials"]
+        self.assertEqual(saved["evidence_run_no"], 1)
+        self.assertEqual(only["evidence_run_no"], 2)
+        self.assertTrue(only["inherited"])
+        self.assertFalse(only["referenced"])
+        self.assertFalse(only["can_compare"])
+
+    def test_materials_repeated_quote_without_origin_is_not_marked_unreferenced(self):
+        from services import item_materials
+        archive = self.archive_dir / "original.zip"
+        self._write_pdf_archive(archive, "1.统一服务台/evidence.pdf", "repeat")
+        base, _ = self._save_full(archive, "evidence.pdf", "repeat")
+        self._write_pdf_archive(self.archive_dir / "revision.zip", "1.统一服务台/evidence.pdf", "repeat")
+        with self.Session() as db, patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir):
+            system_id = db.get(ReviewRun, base).system_id
+            report = self._report("repeat")
+            changed = self._run(system_id, 2, "recheck", report, report)
+            db.add(changed)
+            db.flush()
+            self._add_task(db, changed, "revision.zip", base_run_id=base)
+            item = self._item(system_id, changed.id, report["check_results"][0])
+            db.add(item)
+            db.flush()
+            scope = item_materials.snapshot(db, changed.id, item.id)
+        only, = item_materials.listing(scope, time.monotonic() + 5)["materials"]
+        self.assertIsNone(only["referenced"])
+
     def _save_full(self, archive: Path, source: str, quote: str) -> tuple[int, int]:
         report = self._report(quote)
         report["check_results"][0]["fields"]["负责人"]["source"] = source

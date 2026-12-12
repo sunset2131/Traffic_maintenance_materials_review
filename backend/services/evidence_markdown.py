@@ -109,7 +109,8 @@ def run_markdown_worker(workspace: Path, deadline: float):
     try:
         source = json.loads((workspace / "source.json").read_text(encoding="utf-8"))
         comparison = source.get("comparison")
-        source = evidence.EvidencePreviewSource(Path(source["archive"]), source["path"], "", source["exact_path"])
+        source = evidence.EvidencePreviewSource(Path(source["archive"]), source["path"], "", source["exact_path"],
+                                                source.get("stamp"), source.get("identity"))
 
         def gate(index):
             (workspace / f"ready.{index}").touch()
@@ -142,6 +143,7 @@ def read_in_worker(source, deadline, cancelled, authorize, *, comparison=None):
         with evidence._preview_workspace("review-read-") as workspace:
             (workspace / "source.json").write_text(json.dumps({
                 "archive": str(source.archive), "path": source.path, "exact_path": source.exact_path,
+                "stamp": source.stamp, "identity": source.identity,
                 "comparison": comparison,
             }), encoding="utf-8")
             with OwnedProcess("evidence-markdown", [str(workspace), str(deadline)], settings=snapshot,

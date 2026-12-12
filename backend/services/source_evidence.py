@@ -77,8 +77,10 @@ class EvidencePreviewError(Exception):
 class EvidencePreviewSource:
     archive: Path
     path: str
-    quote: str
+    quote: str | None
     exact_path: bool = False
+    stamp: tuple | None = None
+    identity: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,7 @@ class EvidenceRun:
     task: ReviewTask | None
     fields: dict
     full: bool = False
+    report_item: dict | None = None
 
 
 @settings_scope()
@@ -110,7 +113,7 @@ def list_item_evidence(db: Session, run_id: int, item_id: int) -> dict:
             status = "source_missing"
         elif origin is None:
             status = "archive_missing"
-        elif path.suffix.lower() not in SUPPORTED_PREVIEW_SUFFIXES:
+        elif path.suffix.lower() not in SUPPORTED_PREVIEW_SUFFIXES - LEGACY_OFFICE_SUFFIXES:
             status = "unsupported_format"
         else:
             if origin.id not in archive_status:
@@ -291,12 +294,13 @@ def _evidence_history(db: Session, run: ReviewRun, item: ReviewItem, item_data: 
             base_id = _load_object(current.merged_report_json).get("force_pass_base_run_id")
         elif current.review_type == "recheck":
             task = _claimed_task(db, current)
-            fields = _report_fields(current.raw_report_json, item.item_name)
-            history.append(EvidenceRun(current.id, current.run_no, task, fields))
+            data = _report_item(current.raw_report_json, item.item_name)
+            history.append(EvidenceRun(current.id, current.run_no, task, _fields(data), report_item=data))
             base_id = task.base_run_id if task else None
         elif current.review_type == "full":
-            fields = item_data["fields"] if current.id == run.id else _report_fields(current.merged_report_json, item.item_name)
-            history.append(EvidenceRun(current.id, current.run_no, _claimed_task(db, current), fields, full=True))
+            data = item_data if current.id == run.id else _report_item(current.merged_report_json, item.item_name)
+            history.append(EvidenceRun(current.id, current.run_no, _claimed_task(db, current), _fields(data),
+                                       full=True, report_item=data))
             break
         else:
             break
@@ -310,12 +314,16 @@ def _evidence_history(db: Session, run: ReviewRun, item: ReviewItem, item_data: 
     return history
 
 
-def _report_fields(report_json: str, item_name: str) -> dict:
+def _report_item(report_json: str, item_name: str) -> dict:
     items = _load_object(report_json).get("check_results")
     if not isinstance(items, list):
         return {}
     matches = [item for item in items if isinstance(item, dict) and item.get("item_name") == item_name]
-    fields = matches[0].get("fields") if len(matches) == 1 else None
+    return matches[0] if len(matches) == 1 else {}
+
+
+def _fields(data: dict) -> dict:
+    fields = data.get("fields")
     return fields if isinstance(fields, dict) else {}
 
 
@@ -451,6 +459,11 @@ def _matching_members(
         candidates = [(name, info) for name, info in candidates if ("/" + name.casefold()).endswith(suffix)]
     if not candidates:
         raise EvidencePreviewError("source_missing", "原始压缩包中找不到该来源文件。")
+    if source.identity is not None:
+        from services.asset_documents import _archive_stamp, _identity
+        if (len(candidates) != 1 or _identity(candidates[0][1]) != tuple(source.identity)
+                or _archive_stamp(zipped.fp) != tuple(source.stamp)):
+            raise EvidencePreviewError("source_missing", "材料已变化，请刷新材料清单。")
     return candidates
 
 
@@ -573,12 +586,12 @@ def _service_preview_error(error: document_service_client.DocumentServiceError, 
 
 
 def _annotate_pdf(
-    content: bytes, quote: str, *, deadline: float | None = None,
+    content: bytes, quote: str | None, *, deadline: float | None = None,
 ) -> tuple[bytes, list[tuple[int, int, int]]]:
     deadline = preview_deadline() if deadline is None else deadline
     _remaining(deadline)
     normalized = _normalize_quote(quote)
-    if not normalized:
+    if quote is not None and not normalized:
         raise EvidencePreviewError("evidence_missing", "该字段没有已保存的证据原句。")
     matches = []
     has_text = False
@@ -588,6 +601,8 @@ def _annotate_pdf(
                 raise EvidencePreviewError("conversion_failed", "PDF 文件已加密，无法预览。")
             if not document.is_pdf or not len(document):
                 raise EvidencePreviewError("conversion_failed", "PDF 文件无法打开。")
+            if quote is None:  # Verified material opened without a field quotation.
+                return content, []
             for page_number, page in enumerate(document, start=1):
                 _remaining(deadline)
                 has_text = has_text or bool(page.get_text("text").strip())
@@ -627,6 +642,7 @@ def render_evidence_preview_in_worker(
         with _preview_workspace("review-preview-") as workspace:
             (workspace / "source.json").write_text(json.dumps({
                 "archive": str(source.archive), "path": source.path, "quote": source.quote, "exact_path": source.exact_path,
+                "stamp": source.stamp, "identity": source.identity,
             }, ensure_ascii=False), encoding="utf-8")
             with OwnedProcess(
                 "evidence-preview", [str(workspace), str(deadline)], settings=values,
@@ -639,7 +655,7 @@ def render_evidence_preview_in_worker(
                 return None
             if exit_code != 0:
                 raise _worker_failed()
-            result = _read_worker_result(workspace)
+            result = _read_worker_result(workspace, unmarked=source.quote is None)
             _remaining(deadline)
             return result
     except EvidencePreviewError:
@@ -673,7 +689,7 @@ def run_evidence_preview_worker(workspace: Path, deadline: float) -> None:
         raise SystemExit(1) from None
 
 
-def _read_worker_result(workspace: Path) -> PreviewResult:
+def _read_worker_result(workspace: Path, *, unmarked=False) -> PreviewResult:
     data = _load_object((workspace / "result.json").read_text(encoding="utf-8"))
     error = data.get("error")
     if isinstance(error, dict):
@@ -683,7 +699,8 @@ def _read_worker_result(workspace: Path) -> PreviewResult:
         raise _worker_failed()
     status, matches, size = data.get("status"), data.get("matches"), data.get("size")
     if (not isinstance(status, str) or status not in READABLE_STATUSES or not isinstance(matches, list)
-            or (status == "ready") != bool(matches) or type(size) is not int or not 0 < size <= MAX_SOURCE_MEMBER_BYTES):
+            or (status == "ready") != (bool(matches) or unmarked) or (unmarked and matches)
+            or type(size) is not int or not 0 < size <= MAX_SOURCE_MEMBER_BYTES):
         raise _worker_failed()
     if any(not isinstance(point, list) or len(point) != 3 or any(type(value) is not int for value in point)
            or point[0] < 1 or point[1] < 0 or point[2] < 0 for point in matches):

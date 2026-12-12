@@ -2,7 +2,7 @@
   <section class="flex min-h-0 min-w-0 flex-1 flex-col bg-white" aria-label="材料正文" :aria-busy="loading">
     <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-2">
       <button v-if="row.status === 'ready'" type="button" class="btn btn-soft h-8 px-2 text-xs" @click="emit('preview')">
-        <FileText :size="14" />查看版式
+        <FileText :size="14" />原生格式展示
       </button>
       <template v-if="documentData">
         <button v-if="outline.length" type="button" class="btn btn-soft h-8 px-2 text-xs"
@@ -22,7 +22,7 @@
         </div>
       </template>
     </div>
-    <p v-if="loading" role="status" class="m-auto p-6 text-sm text-slate-500">正在读取并排版正文…</p>
+    <ReadingLoading v-if="loading" :label="phase === 'layout' ? '正在排版正文…' : '正在读取正文…'" />
     <div v-else-if="failure" role="alert" class="m-4 rounded-lg bg-amber-50 p-4 text-sm text-amber-950">
       <p>{{ failure }}</p>
       <button v-if="retryable" type="button" class="btn btn-soft mt-3 text-xs" :disabled="delay > 0" @click="load">
@@ -38,7 +38,7 @@
         </button>
       </nav>
       <div ref="pane" tabindex="0" class="reader min-h-0 flex-1 overflow-auto px-4 py-4 sm:px-6">
-        <p class="mb-4 border-l-2 border-blue-300 pl-3 text-xs leading-5 text-slate-500">
+        <p class="mb-4 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-500">
           正文已重新排版，图表、签章及原句请核对原件。{{ hasWarnings ? '部分内容可能未能提取。' : '' }}
         </p>
         <template v-for="(block, i) in documentData.blocks" :key="i">
@@ -68,14 +68,16 @@
 <script setup>
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ChevronUp, ChevronDown, Download, FileText, List } from 'lucide-vue-next'
-import { fetchEvidenceMarkdown } from '../../api'
+import { fetchSourceMarkdown } from '../../api'
 import { readErrorInfo, saveBlob } from '../../lib/format'
 import { downloadName, searchReading } from '../../lib/evidenceMarkdown'
+import ReadingLoading from './ReadingLoading.vue'
 
 const props = defineProps({ runId: [Number, String], itemId: [Number, String], row: Object })
 const emit = defineEmits(['preview'])
 const pane = ref(null)
 const loading = ref(true)
+const phase = ref('request')
 const failure = ref('')
 const retryable = ref(false)
 const delay = ref(0)
@@ -116,23 +118,36 @@ async function jump(index) {
   pane.value?.querySelector('[data-heading="' + index + '"]')?.scrollIntoView({ block: 'start' })
 }
 
+function resetReading() {
+  documentData.value = null
+  hasWarnings.value = false
+  query.value = ''
+  cursor.value = 0
+  outlineOpen.value = false
+  raw = ''
+  filename = ''
+}
+
 function finish(message = '') {
   clearTimeout(timeout)
   worker?.terminate()
   worker = null
-  if (message) raw = ''
   failure.value = message
+  if (message) resetReading()
   loading.value = false
+  phase.value = 'request'
 }
 
 async function load() {
   if (delay.value || controller.signal.aborted) return
   loading.value = true
+  phase.value = 'request'
   failure.value = ''
   retryable.value = false
+  resetReading()
   const { runId, itemId, row } = props
   try {
-    const data = await fetchEvidenceMarkdown(runId, itemId, row.id, controller.signal)
+    const data = await fetchSourceMarkdown(runId, itemId, row.id, controller.signal)
     if (controller.signal.aborted) return
     if (String(data?.run_id) !== String(runId) || String(data?.item_id) !== String(itemId)
         || data?.evidence_id !== row.id || !data.evidence_run_id || data.evidence_run_id !== row.evidence_run_id
@@ -150,6 +165,7 @@ async function load() {
       finish(result.error)
     }
     worker.onerror = () => finish('正文排版失败，请查看源文件。')
+    phase.value = 'layout'
     timeout = setTimeout(() => finish('正文排版超时，请查看源文件。'), 8000)
     worker.postMessage(raw)
   } catch (error) {

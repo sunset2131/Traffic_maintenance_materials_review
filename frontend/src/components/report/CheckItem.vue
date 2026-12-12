@@ -4,62 +4,67 @@
     class="transition-colors duration-300"
     :class="highlighted ? 'bg-blue-50/75 ring-2 ring-inset ring-blue-400/70' : ''"
   >
-    <div class="row flex-wrap items-start px-3.5 py-3 sm:flex-nowrap sm:px-5">
-      <div class="flex min-w-0 flex-1 items-start gap-2.5 sm:gap-3.5">
-        <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-sm font-bold" :class="scorePill">
-          {{ scoreText }}
-        </span>
+    <div :class="item.review_item_id && 'cursor-pointer row-hover'" @click="openFromBody">
+      <slot name="round" />
+      <div class="row flex-wrap items-start px-3.5 py-3 sm:flex-nowrap sm:px-5">
+        <div class="flex min-w-0 flex-1 items-start gap-2.5 sm:gap-3.5">
+          <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-sm font-bold" :class="scorePill">
+            {{ scoreText }}
+          </span>
 
-        <div class="min-w-0 flex-1">
-          <div class="flex min-w-0 flex-wrap items-center gap-2">
-            <span class="min-w-0 break-words text-sm font-semibold text-[color:var(--color-ink)]">{{ item.item_name || '未命名检查项' }}</span>
-            <StatusBadge v-if="item.score_level" kind="level" :value="item.score_level" />
-            <StatusBadge :value="conclusionStatus" />
-            <span v-if="item.inherited_from_run_no" class="break-words text-xs text-[color:var(--color-muted)]">沿用第 {{ item.inherited_from_run_no }} 轮，未重新审核</span>
-            <span
-              v-if="reviewStatus === 'warning'"
-              class="rounded-full bg-amber-50 px-2 py-0.5 text-[0.68rem] font-medium text-amber-700 border border-amber-200/60"
-            >
-              检查通过但存在预警提醒
-            </span>
+          <div class="min-w-0 flex-1">
+            <div class="flex min-w-0 flex-wrap items-center gap-2">
+              <span class="min-w-0 break-words text-sm font-semibold text-[color:var(--color-ink)]">{{ item.item_name || '未命名检查项' }}</span>
+              <StatusBadge v-if="item.score_level" kind="level" :value="item.score_level" />
+              <StatusBadge :value="conclusionStatus" />
+              <span v-if="item.inherited_from_run_no" class="break-words text-xs text-[color:var(--color-muted)]">沿用第 {{ item.inherited_from_run_no }} 轮，未重新审核</span>
+              <span
+                v-if="reviewStatus === 'warning'"
+                class="rounded-full bg-amber-50 px-2 py-0.5 text-[0.68rem] font-medium text-amber-700 border border-amber-200/60"
+              >
+                检查通过但存在预警提醒
+              </span>
+            </div>
+            <p
+              v-if="item.reason"
+              ref="reasonEl"
+              :class="{ 'cursor-help': !item.review_item_id }"
+              class="mt-1 line-clamp-2 break-words text-sm leading-6 text-[color:var(--color-muted)]"
+              @mouseenter="showReason"
+              @mouseleave="hideReason"
+            >{{ item.reason }}</p>
+            <p v-else class="mt-1 break-words text-sm leading-6 text-[color:var(--color-muted)]">暂无审核说明。</p>
           </div>
-          <p
-            v-if="item.reason"
-            ref="reasonEl"
-            class="mt-1 line-clamp-2 cursor-help break-words text-sm leading-6 text-[color:var(--color-muted)]"
-            @mouseenter="showReason"
-            @mouseleave="hideReason"
-          >{{ item.reason }}</p>
-          <p v-else class="mt-1 break-words text-sm leading-6 text-[color:var(--color-muted)]">暂无审核说明。</p>
         </div>
-      </div>
 
-      <div class="flex w-full shrink-0 items-center justify-end gap-1.5 sm:w-auto sm:gap-2">
-        <button
-          v-if="fieldEntries.length"
-          type="button"
-          class="btn btn-soft h-8 px-2.5 text-xs"
-          @click="$emit('open-fields', item)"
-        >
-          <ListTree :size="14" /> 证据
-        </button>
-        <button
-          v-if="item.review_item_id"
-          type="button"
-          class="btn btn-soft h-8 px-2.5 text-xs"
-          @click="$emit('open', item)"
-        >
-          <FileSearch :size="14" /> 源文件
-        </button>
-        <button
-          type="button"
-          class="btn btn-soft h-8 w-8 p-0"
-          :aria-expanded="expanded"
-          :aria-label="expanded ? '收起详情' : '展开详情'"
-          @click="expanded = !expanded"
-        >
-          <ChevronDown :size="16" class="transition-transform" :class="expanded && 'rotate-180'" />
-        </button>
+        <div class="flex w-full shrink-0 cursor-default items-center justify-end gap-1.5 sm:w-auto sm:gap-2" @click.stop>
+          <button
+            v-if="fieldEntries.length"
+            type="button"
+            class="btn btn-soft h-8 px-2.5 text-xs"
+            @click="$emit('open-fields', item)"
+          >
+            <ListTree :size="14" /> 证据
+          </button>
+          <button
+            v-if="item.review_item_id"
+            ref="sourceButton"
+            type="button"
+            class="btn btn-soft h-8 px-2.5 text-xs"
+            @click="$emit('open', item)"
+          >
+            <FileSearch :size="14" /> 源文件
+          </button>
+          <button
+            type="button"
+            class="btn btn-soft h-8 w-8 p-0"
+            :aria-expanded="expanded"
+            :aria-label="expanded ? '收起详情' : '展开详情'"
+            @click="expanded = !expanded"
+          >
+            <ChevronDown :size="16" class="transition-transform" :class="expanded && 'rotate-180'" />
+          </button>
+        </div>
       </div>
     </div>
 
@@ -156,7 +161,19 @@ const props = defineProps({
   highlighted: { type: Boolean, default: false },
 })
 
-defineEmits(['open', 'open-fields'])
+const emit = defineEmits(['open', 'open-fields'])
+
+const sourceButton = ref(null)
+
+function openFromBody(event) {
+  if (!sourceButton.value) return
+  // 拖选审核说明时保留选区，不触发抽屉。
+  const selection = window.getSelection()
+  if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return
+  hideReason()
+  sourceButton.value.focus({ preventScroll: true })
+  emit('open', props.item)
+}
 
 const expanded = ref(false)
 watch(
