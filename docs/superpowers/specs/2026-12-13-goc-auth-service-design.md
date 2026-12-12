@@ -18,9 +18,9 @@
 | 项目位置 | 相邻独立 Git 仓库 `D:/All/xinju/AI/10-goc-auth-service`，不并入本仓库 |
 | 技术栈 | Python 3.12、FastAPI（含 Pydantic）、httpx；测试用 `unittest` + `fastapi.testclient` |
 | 状态 | 无状态：不建数据库、不落本地文件、不做 token 缓存或会话，每次请求实时转发 GOC，避免失效 token 复用 |
-| 部署 | 独立 Linux Docker 镜像（`python:3.12-slim-bookworm`），单容器，非 root 运行（`USER 10001`），uvicorn 监听 `0.0.0.0:8000`（`--no-access-log --no-proxy-headers`）；容器 HEALTHCHECK 即探测 `/health/ready` |
+| 部署 | 独立 Linux Docker 镜像（`python:3.12-slim-bookworm`），单容器，非 root 运行（`USER 10001`），uvicorn 监听 `0.0.0.0:8000`（`--no-access-log --no-proxy-headers`）；容器 HEALTHCHECK 即探测 `/health/ready`（httpx 直连 `127.0.0.1`，`trust_env=False` 绕过代理环境变量） |
 | 网络 | 仅内网可达，不对外网暴露；出站仅允许 `GOC_VERIFY_URL` 指向的 GOC 服务 |
-| 生产加固 | `openapi_url=None`（`/docs`、`/redoc`、`/openapi.json` 均关闭），`redirect_slashes=False`（尾斜杠不重定向）；并发上限由容器/反代层负责，非本阶段验收项 |
+| 生产加固 | `openapi_url=None`（`/docs`、`/redoc`、`/openapi.json` 均关闭），`redirect_slashes=False`（尾斜杠不重定向）；应用文件与 `requirements.txt` 在镜像内 `chmod a-w` 只读；并发上限由容器/反代层负责，非本阶段验收项 |
 
 冻结文件清单（不设其他模块）：
 
@@ -80,7 +80,7 @@ verify 与健康检查的业务错误响应体固定为：
 { "detail": { "code": "<错误码>" } }
 ```
 
-无 message、不回显请求内容或上游响应片段。未知路径 404、方法不匹配 405 等框架级响应为 FastAPI 默认格式，不在本契约内。
+无 message、不回显请求内容或上游响应片段。未知路径 404、方法不匹配 405 等框架级响应体仍为框架默认格式（不在错误码契约内），但统一响应头同样生效：`Cache-Control: no-store` 与服务端重新生成的 `X-Request-ID`（忽略调用方传入值）。
 
 | HTTP | code | 触发条件 |
 | --- | --- | --- |
@@ -93,6 +93,7 @@ verify 与健康检查的业务错误响应体固定为：
 | 502 | `GOC_UNAVAILABLE` | 网络错误（连接、DNS 等），上游 HTTP 429 或 5xx |
 | 502 | `GOC_BAD_RESPONSE` | 其余一切上游异常：其他 HTTP 状态（含重定向）、压缩响应（`Content-Encoding` 非 `identity`）、非 JSON、超 256KiB、业务码非整数 200、未知业务码、矛盾码、`userInfo` 缺失或字段非法等 |
 | 504 | `GOC_TIMEOUT` | 超过出站总时限 |
+| 500 | `INTERNAL_ERROR` | 未捕获异常兜底；不回显异常细节，日志不落异常文本 |
 
 ### 响应头（成功与失败一律）
 
@@ -116,7 +117,7 @@ verify 与健康检查的业务错误响应体固定为：
 - **严格总时限**：`GOC_VERIFY_TIMEOUT`（默认 5 秒）约束整个上游交互（连接+发送+接收；实现为 `asyncio.timeout` 总闸并同值设为 httpx 客户端超时）；超时 → 504 `GOC_TIMEOUT`。
 - **禁止重定向**：`follow_redirects=False`；出现重定向不跟随 → 502 `GOC_BAD_RESPONSE`，且不产生第二次上游调用（修正旧实现 urllib 跟随重定向的行为）。
 - **禁用环境代理**：`trust_env=False`，不读 `HTTP_PROXY`/`HTTPS_PROXY` 等环境变量，出站只走配置的固定地址。
-- **不带调用方上下文**：不携带 Authorization、Cookie 等调用方请求头；`Accept: application/json`、`Accept-Encoding: identity`（明确不接收压缩响应）。
+- **不带调用方上下文**：不携带 Authorization、Cookie 等调用方请求头；`Accept: application/json`、`Accept-Encoding: identity`（明确不接收压缩响应）；另附 `Cache-Control: no-cache, no-store` 与 `Pragma: no-cache`，禁上游缓存。
 - **响应体上限**：上游响应体最大 256KiB，按未压缩原始字节流边收边计，超限即中断 → 502 `GOC_BAD_RESPONSE`；响应头 `Content-Encoding` 非 `identity`（即压缩响应）同样 502 `GOC_BAD_RESPONSE`。
 
 ### 解析与业务判定
@@ -156,14 +157,15 @@ HTTP 200 响应体必须为未压缩、无重复键的 JSON 对象且携带业�
 与 `tests/test_service.py` 一一对应，unittest 全量通过即视为第一阶段完成：
 
 1. **配置无效矩阵**：空映射、短密钥、两调用方同密钥、JSON 重复键、URL 带 userinfo、URL 带查询串、URL 主机无效、URL 端口为 0、timeout 为 `0`/`nan` —— 各场景 `/health/live` 200、`/health/ready` 503、verify 503 `SERVICE_NOT_CONFIGURED`，且无出站调用；配置有效时 `/health/ready` 200。
-2. **成功归一化**：响应体三字段精确匹配；整数 `userId=42` → `"42"`；`alias` → `display_name`；查询参数按原值正确编码传递；上游请求为 GET 且不带 Authorization。
-3. **兜底与隔离**：`userName` 作为 username 来源、`nickname` 作为 display_name 来源、`alias`/`nickname` 均缺失时兜底 `username` 均生效；仅 `code:200`（无 `msgCode`）的成功响应同样接受；`userId` 缺失 → `null`；不同调用方的请求 Cookie 隔离（上游 `Set-Cookie` 不外带）。
-4. **前置失败不出站**：错误密钥或重复 Authorization 头 → 401 `CLIENT_UNAUTHORIZED`；Content-Type 非 `application/json` → 415 `INVALID_CONTENT_TYPE`；空 token、纯空白、非字符串（数字/数组）、含换行、8193 字节 → 400 `INVALID_REQUEST`（8192 字节恰可接受）；非 JSON、JSON 键重复、多余字段 → 400；20000 字节 token（体超 16KiB）→ 413 `REQUEST_TOO_LARGE`；以上均无出站调用。
-5. **上游失败矩阵**：业务码 `msgCode=401`、上游 HTTP 401/403 → 403 `GOC_TOKEN_INVALID`；上游 HTTP 429/500、连接失败 → 502 `GOC_UNAVAILABLE`；数组响应、`{"code":200}`（无 `msgCode` 且缺 `data`）、空白或非字符串 `username`、`username`/`userName` 冲突、布尔/数组 `userId`、非整数业务码（浮点/字符串）、`msgCode=200` 且 `code=401` 矛盾码、非字符串 `alias`、300KB 字段（超 256KiB）→ 502 `GOC_BAD_RESPONSE`。
-6. **重定向与超时**：上游 302 → 502 `GOC_BAD_RESPONSE` 且仅一次上游调用；响应体慢速到达时按 `GOC_VERIFY_TIMEOUT` 判 504 `GOC_TIMEOUT`。
-7. **统一错误体与响应头**：所有错误响应体精确为 `{"detail":{"code":…}}`，带 `Cache-Control: no-store` 与非空且每次请求不同的 `X-Request-ID`。
-8. **日志审计**：token、调用方密钥、上游响应内敏感值（如 `certification.token`）、异常消息原文均不出现在日志。
-9. **部署**：Dockerfile 构建成功、容器监听 8000。
+2. **成功归一化**：响应体三字段精确匹配；整数 `userId=42` → `"42"`；`alias` → `display_name`；查询参数按原值正确编码传递；上游请求为 GET 且不带 Authorization；出站带 `Cache-Control: no-cache, no-store` 与 `Pragma: no-cache`。
+3. **框架错误兜底**：未知路径（含已关闭的 `/docs`）404 与方法不匹配 405 响应带统一响应头（`Cache-Control: no-store`、服务端重新生成的 `X-Request-ID`，忽略调用方传入值）；未捕获异常统一 500 `INTERNAL_ERROR`，异常文本不出现在响应或日志。
+4. **兜底与隔离**：`userName` 作为 username 来源、`nickname` 作为 display_name 来源、`alias`/`nickname` 均缺失时兜底 `username` 均生效；仅 `code:200`（无 `msgCode`）的成功响应同样接受；`userId` 缺失 → `null`；不同调用方的请求 Cookie 隔离（上游 `Set-Cookie` 不外带）。
+5. **前置失败不出站**：错误密钥或重复 Authorization 头 → 401 `CLIENT_UNAUTHORIZED`；Content-Type 非 `application/json` → 415 `INVALID_CONTENT_TYPE`；空 token、纯空白、非字符串（数字/数组）、含换行、8193 字节 → 400 `INVALID_REQUEST`（8192 字节恰可接受）；非 JSON、JSON 键重复、多余字段 → 400；20000 字节 token（体超 16KiB）→ 413 `REQUEST_TOO_LARGE`；以上均无出站调用。
+6. **上游失败矩阵**：业务码 `msgCode=401`、上游 HTTP 401/403 → 403 `GOC_TOKEN_INVALID`；上游 HTTP 429/500、连接失败 → 502 `GOC_UNAVAILABLE`；数组响应、`{"code":200}`（无 `msgCode` 且缺 `data`）、空白或非字符串 `username`、`username`/`userName` 冲突、布尔/数组 `userId`、非整数业务码（浮点/字符串）、`msgCode=200` 且 `code=401` 矛盾码、非字符串 `alias`、300KB 字段（超 256KiB）→ 502 `GOC_BAD_RESPONSE`。
+7. **重定向与超时**：上游 302 → 502 `GOC_BAD_RESPONSE` 且仅一次上游调用；响应体慢速到达时按 `GOC_VERIFY_TIMEOUT` 判 504 `GOC_TIMEOUT`。
+8. **统一错误体与响应头**：所有错误响应体精确为 `{"detail":{"code":…}}`，带 `Cache-Control: no-store` 与非空且每次请求不同的 `X-Request-ID`。
+9. **日志审计**：token、调用方密钥、上游响应内敏感值（如 `certification.token`）、异常消息原文均不出现在日志。
+10. **部署**：Dockerfile 构建成功、容器监听 8000。
 
 ## 现场待核实（不阻塞本阶段验收）
 
