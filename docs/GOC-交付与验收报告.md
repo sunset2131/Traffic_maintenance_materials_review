@@ -17,23 +17,23 @@
 
 ## 二、交付清单
 
-- 对外联调只需提供 `outputs/GOC-Linux-amd64-20261213.zip` 和 `outputs/GOC-Linux-amd64-20261213.zip.sha256`。包内已有[现场手册](../deploy/GOC-HANDOFF.md)。本报告供项目内部验收。
-- ZIP 根：GOC-HANDOFF.md、manifest.json、review-images.tar 及其校验、deploy 五文件。
+- 对外联调只需提供 `outputs/GOC-Linux-amd64-20261213-r2.zip` 和 `outputs/GOC-Linux-amd64-20261213-r2.zip.sha256`。包内已有[现场手册](../deploy/GOC-HANDOFF.md)与[部署拓扑图](../deploy/goc-topology.svg)。本报告供项目内部验收。
+- ZIP 根目录包含手册、拓扑图、`manifest.json`、`review-images.tar` 及其校验文件，另有 `deploy/` 下五个部署文件。
 - 镜像：前后端统一 :goc 标签；goc-auth-service:1.0.0；document-processing-service:offline-review-aa57d2e90b5c。
 - 端口：仅前端回环端口；现场要求同机 HTTPS Nginx 与外接 PostgreSQL。
 - 范围外：Windows 不交付；AIOS 未改；Mock 门户不入正式包。
 
 ### 正式包实测记录
 
-交付包共 468,089,091 字节。Linux 和 Windows 计算的 SHA-256 均为：
+R2 补充同机反向代理配置速查和独立拓扑图。已核对四个镜像的 ID、配置摘要和五个部署文件的 SHA-256，均与原包一致。下表中的容器启动与登录演练沿用原包结果。R2 共 468,092,289 字节，Linux 和 Windows 计算的 SHA-256 一致。
 
 ```text
-d3a7d8bece5d42bcd36ecfff6dfe36e15781ee5397fee201ddcdf2b107e72f16
+e7452ad71cc204108d10d59aecce15b80ad5b0da50a7675e5f7cfc53c7cc2e7e
 ```
 
 | 验收项 | 2026-12-13 本地结果 |
 | --- | --- |
-| 下载后校验步骤 | 已从正式 ZIP 解压 9 个成员，执行随包手册的两段 Python 校验脚本。外层校验文件、镜像归档及清单记录的 8 个成员全部通过。临时副本中改动一个部署文件后，校验脚本准确指出文件名并以非零状态退出。 |
+| 下载后校验步骤 | 已从 R2 解压 10 个成员，执行随包手册的两段 Python 校验脚本。外层校验文件、镜像归档及清单记录的 9 个成员全部通过。临时副本中改动拓扑图后，校验脚本准确指出文件名并以非零状态退出。 |
 | 镜像与启动配置 | 已在构建机用 `docker load` 重新导入四个镜像，逐一核对 Linux/amd64 和 ID。未覆盖镜像变量时，包内 Compose 默认选择四个交付标签，无构建段，仅前端发布 `127.0.0.1:8080`。 |
 | 从解压目录演练 | 在包外增加一次性测试编排，提供 PostgreSQL 15.9、Nginx、测试证书与模拟 GOC。四个交付服务禁用构建和拉取，迁移、版本检查、TLS、菜单换登、会话恢复、失效拒绝、异常恢复、退出和日志检查均通过。测试环境已清理。 |
 | 仍需现场验收 | 真实 GOC、现场数据库和入口证书尚未接入。未在全新离线服务器上安装，也未对生产数据执行升级或回滚。 |
@@ -41,7 +41,7 @@ d3a7d8bece5d42bcd36ecfff6dfe36e15781ee5397fee201ddcdf2b107e72f16
 ## 三、阶段变化与关键决策
 
 - 阶段 1 将 GOC 返回格式适配集中在无状态的 Python 3.12、FastAPI 和 HTTPX 服务中。平台持 Bearer 服务密钥请求 `POST /v1/auth/verify`，JSON 仅含 `snc_token`。服务参考 `217b5be`，向固定的 `findUserByToken` 地址发送 GET，查询参数为 URL 编码的 `token`。禁止跟随重定向、读取环境代理及跨请求复用 Cookie。总时限 5 秒，成功仅回传 `user_id`、`username`、`display_name`。现场字段发生变化时，优先核对独立服务的 `app/goc.py`。
-- 阶段 2 增加仅供本地联调的模拟门户。手动演示默认监听 `127.0.0.1:18081`，自动测试使用随机回环端口。Alice 和 Bob 同权，另覆盖 invalid、expired、missing、timeout、malformed、unavailable。模拟服务不入正式包。
+- 阶段 2 增加仅供本地联调的模拟门户。手动演示默认监听 `127.0.0.1:18081`，自动测试使用随机回环端口。两个测试账号同权，另覆盖 invalid、expired、missing、timeout、malformed、unavailable。模拟服务不入正式包。
 - 阶段 3 将菜单入口切换到 `/smc/?isAddShsncToken=true`。页面提取 `snc-token` 或 `snc_token`，立即清理地址并禁止发送 Referer。换登请求 `POST /smc_api/auth/goc` 先撤销原会话，失败不回退。无令牌时仅尝试恢复已有会话。同一浏览器换人后其他标签重新获取身份并同步切换。退出只终止本平台会话。已移除本地密码入口，所有 GOC 用户同权，台账和只读机器接口仍独立鉴权。
 - 数据库：迁移 20261213_01 建 platform_auth.goc_sessions，仅存平台随机 Cookie 摘要、身份与 8h 到期；Cookie 为 HttpOnly、SameSite=Lax、Path=/smc_api、HTTPS Secure；旧表不删。
 - 部署：新装 init_env.py 并填 GOC_VERIFY_URL；升级先停写并备份旧镜像/env/卷/DB，保留项目名与旧密钥，新增 GOC_AUTH_CLIENT_KEY 与鉴权地址，执行迁移 upgrade/check，失败恢复配套旧环境。

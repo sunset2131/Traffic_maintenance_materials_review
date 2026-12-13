@@ -2,7 +2,7 @@
 
 请先准备 Linux x86-64 主机、Docker Engine、带 `--wait` 和 `--pull never` 的 Compose 插件、Python 3、unzip、sha256sum 及 curl。确认可访问外接 PostgreSQL、现场 GOC，并为解压文件、镜像导入与升级备份预留空间。安装命令遇到校验失败或非零退出码时，请先排查再继续。
 
-本手册随交付包发布，自包含：现场只需本包内文件与本机环境，无需外网、无需构建、无需源码。文中命令均按 Linux 服务器现场编写；`<尖括号>` 为现场填写的占位符，请替换为实际值。下文以 `GOC-Linux-amd64-20261213.zip` 为例，实际文件名以交付为准。
+本手册随交付包发布。安装无需联网下载镜像或构建源码。命令中的 `<尖括号>` 表示现场填写的占位符。下文以 `GOC-Linux-amd64-20261213-r2.zip` 为例。
 
 **平台形态速记**：本包为 Linux/amd64 四容器离线包，登录统一从 GOC 门户菜单进入，平台内无任何密码入口；所有 GOC 用户登录后权限相同。真实 GOC 校验地址由现场提供并在配置中填写。
 
@@ -13,9 +13,31 @@
 | 只做回滚 | 第 11 节 |
 | 安装后验证与反馈 | 第 10、12、13 节 |
 
+## 先看懂请求怎么走
+
+**浏览器到同机 Nginx 用 HTTPS，Nginx 到前端容器用 HTTP。** 证书只配在入口 Nginx。把 `deploy/nginx-goc.conf` 引入已有的 HTTPS 站点，保留两个路径前缀，统一转到 `http://127.0.0.1:8080`。
+
+![同机 Nginx 与四容器部署拓扑](./goc-topology.svg)
+
+打开 `/smc/` 时，前端返回页面。页面请求 `/smc_api/` 时，前端把前缀改成 `/api/` 再发给后端。登录时后端请鉴权服务向 GOC 核实身份，成功后在 PostgreSQL 中建立平台会话。上传材料时，后端再调用文档解析服务。
+
+### 一份配置文件，哪些需要改
+
+新装按第 5 节运行 `python3 init_env.py` 生成 `~/.config/regulatory-review/review.env`。升级先看第 9 节，保留原配置和密钥。
+
+| 项目 | 现场怎么填 |
+| --- | --- |
+| 浏览器入口 | `PUBLIC_ORIGIN=https://goc.example.com` 换成实际域名，非默认端口也要写。不要带 `/smc/` 或末尾斜杠。 |
+| 同机转发 | `PUBLISH_ADDRESS=127.0.0.1`、`PUBLISH_PORT=8080`、`TLS_ENABLED=false`、`FRONTEND_BEHIND_PROXY=true`。按前端实际看到的代理来源设置 `NGINX_TRUSTED_CIDRS`，默认网络示例为 `172.30.249.1/32`。 |
+| 数据库 | 初始化时输入 `DATABASE_URL`。格式见第 4 节，主机地址须从后端容器可达，不能填 `localhost`。 |
+| GOC | 填写 `GOC_VERIFY_URL` 的完整校验地址，不附令牌。菜单地址为 `{PUBLIC_ORIGIN}/smc/?isAddShsncToken=true`。 |
+| 容器内部 | Compose 已配好 `backend:8000`、`goc-auth:8000` 和 `document-service:8000`。无需额外映射端口。新装时自动生成的三项密钥请原样保留。 |
+
+> 本图适用于宿主机上的 Nginx 或采用宿主机网络的 Nginx。若 Nginx 在独立桥接容器中，`127.0.0.1` 指向该容器自身，需要另行配置可达的上游地址和可信代理来源。
+
 ## 1. 交付包内容
 
-ZIP 内共九个成员，逐项说明：
+ZIP 内共十个成员，逐项说明：
 
 | 成员 | 说明 |
 | --- | --- |
@@ -23,6 +45,7 @@ ZIP 内共九个成员，逐项说明：
 | `review-images.tar.sha256` | 归档的 SHA-256 校验文件 |
 | `manifest.json` | 平台/架构、`images`/`config_ids`（键均为完整镜像标签，值分别为镜像 ID 与 config 摘要）、除 manifest 自身外成员的 SHA-256 |
 | `GOC-HANDOFF.md` | 本手册 |
+| `goc-topology.svg` | 部署拓扑图，可用浏览器离线打开 |
 | `deploy/compose.yaml` | 四服务编排（无构建段，前后端镜像默认 `:goc`） |
 | `deploy/listeners.yaml` | 前端监听形态（HTTP 8080 / HTTPS 8443 选择器） |
 | `deploy/init_env.py` | 私有配置初始化脚本 |
@@ -56,17 +79,17 @@ ZIP 内共九个成员，逐项说明：
 先把 ZIP 与旁边的 `…zip.sha256` 放到同一目录，依次执行（在 ZIP 所在目录）：
 
 ```bash
-sha256sum -c GOC-Linux-amd64-20261213.zip.sha256
-# 预期输出：GOC-Linux-amd64-20261213.zip: OK
+sha256sum -c GOC-Linux-amd64-20261213-r2.zip.sha256
+# 预期输出：GOC-Linux-amd64-20261213-r2.zip: OK
 
-unzip -q GOC-Linux-amd64-20261213.zip -d goc-delivery
+unzip -q GOC-Linux-amd64-20261213-r2.zip -d goc-delivery
 cd goc-delivery
 
 sha256sum -c review-images.tar.sha256
 # 预期输出：review-images.tar: OK
 ```
 
-再核对包内成员与 `manifest.json` 记录一致。manifest 的 `sha256` 表覆盖除 `manifest.json` 自身外的其余 8 个成员（含本手册与五个 deploy 文件；manifest 自身的完整性由上面的 ZIP 旁车校验覆盖）。核对为流式读取，任一失败即退出码非零：
+清单 `manifest.json` 记录其余 9 个文件的 SHA-256，包括手册和拓扑图。清单自身由外层 ZIP 校验覆盖。以下命令逐个检查，失败时返回非零退出码。
 
 ```bash
 python3 - <<'PY'
@@ -422,7 +445,7 @@ else:
 ```text
 站点/环境：
 日期：
-交付包文件名与 SHA-256 前 8 位：GOC-Linux-amd64-20261213.zip /
+交付包文件名与 SHA-256 前 8 位：GOC-Linux-amd64-20261213-r2.zip /
 安装类型：新装 / 升级（原版本：____）
 
 步骤核对（是/否/不适用）：

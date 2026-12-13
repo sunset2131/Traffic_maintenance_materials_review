@@ -62,6 +62,24 @@ B 与 M 共用模板，分别保存审核历史。S-OS 对应 S 业务域的 OS 
 
 ## 系统组成
 
+部署前可先看[同机 Nginx 配置速查与现场交接手册](deploy/GOC-HANDOFF.md)。浏览器通过 HTTPS 访问 Nginx，Nginx 通过 HTTP 转发到同机的 `127.0.0.1:8080`。
+
+![GOC 入口、四个容器与外接服务的部署拓扑](deploy/goc-topology.svg)
+
+### 跟着一次登录读代码
+
+| 顺序 | 先看这里 | 这一步做什么 |
+| --- | --- | --- |
+| 1 | [入口参数](frontend/src/auth/entryToken.js) 的 `readEntry` | 从 GOC 跳转地址读取令牌，立即清理地址栏。 |
+| 2 | [登录组件](frontend/src/components/auth/AuthGate.vue) 和 [前端接口](frontend/src/api/index.js) | 有新令牌就换登，没有令牌才查询已有会话。 |
+| 3 | [Nginx 配置](deploy/nginx-goc.conf) 和 [前端代理](backend/frontend_server.py) 的 `proxy_api` | Nginx 保留路径转给前端容器，前端代理把 `/smc_api/auth/goc` 转给后端的 `/api/auth/goc`。 |
+| 4 | [登录路由](backend/auth_router.py) 的 `goc_login` | 先撤销旧会话，再调用独立鉴权服务。校验失败时不会恢复上一个用户。 |
+| 5 | [会话服务](backend/services/authentication.py) 的 `verify_snc_token` 和 `issue` | 鉴权服务向 GOC 查到用户后，平台生成自己的随机会话凭证。浏览器保留 Cookie，数据库只保存它的摘要、用户身份和到期时间。 |
+
+四个服务的连接地址可在 [Compose 编排](deploy/compose.yaml) 中核对。独立鉴权服务的上游适配在另一个仓库，平台端只需要调用它的 `/v1/auth/verify`。
+
+### 业务调用关系
+
 ```mermaid
 flowchart LR
     Portal["GOC 门户菜单"] --> UI["浏览器 /smc/"]

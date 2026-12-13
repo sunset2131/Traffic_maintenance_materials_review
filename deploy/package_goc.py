@@ -19,6 +19,7 @@ IMAGES = {
     "document-service": "document-processing-service:offline-review-aa57d2e90b5c",
 }
 FILES = ("compose.yaml", "listeners.yaml", "init_env.py", ".env.example", "nginx-goc.conf")
+GUIDE = ("GOC-HANDOFF.md", "goc-topology.svg")
 TAR = "review-images.tar"
 # Only reviewed, non-site-specific settings belong in the public template.
 DEFAULTS = (
@@ -51,7 +52,7 @@ def sha(path):
 def prepare(root):
     deploy = root / "deploy"
     deploy.mkdir()
-    for name in (*FILES, "GOC-HANDOFF.md"):
+    for name in (*FILES, *GUIDE):
         source = HERE / name
         require(source.is_file() and not source.is_symlink(), f"Invalid source: {name}")
         content = source.read_text(encoding="utf-8")
@@ -162,7 +163,7 @@ def export(root, archive):
     configs = verify_tar(root / TAR, images)
     tar_digest = sha(root / TAR)
     (root / (TAR + ".sha256")).write_text(f"{tar_digest}  {TAR}\n")
-    files = [TAR, TAR + ".sha256", "GOC-HANDOFF.md", *("deploy/" + name for name in FILES)]
+    files = [TAR, TAR + ".sha256", *GUIDE, *("deploy/" + name for name in FILES)]
     hashes = {name: tar_digest if name == TAR else sha(root / name) for name in files}
     manifest = {"platform": "linux/amd64", "images": images, "config_ids": configs, "sha256": hashes}
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

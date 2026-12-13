@@ -6,7 +6,7 @@
 
 第三阶段完成后平台已无本地密码登录，仅能从 GOC 门户菜单进入；GOC 现场需要一份不联网、不在现场构建、不含凭证的 Linux/amd64 离线包。本阶段产出与目标：
 
-1. **一条命令出包**：`python3 deploy/package_goc.py outputs/GOC-Linux-amd64-20261213.zip`，同时产出旁边同名 `.zip.sha256`。
+1. **一条命令出包**：`python3 deploy/package_goc.py outputs/GOC-Linux-amd64-20261213-r2.zip`，同时产出旁边同名 `.zip.sha256`。
 2. **只封四个运行镜像**：`regulatory-review-frontend:goc`、`regulatory-review-backend:goc`、`goc-auth-service:1.0.0`、`document-processing-service:offline-review-aa57d2e90b5c`；不含模拟、私有 env、数据库、Nginx 镜像、源码仓库、凭证或样本材料。
 3. **自包含现场手册**：`GOC-HANDOFF.md` 随包置于根目录，现场只看包内文件即可完成校验、导入、配置、启动、升级、回滚与脱敏反馈；手册不提本机路径与内部历史。
 4. **真实 GOC 留现场**：包内不含任何真实 GOC 地址；`GOC_VERIFY_URL` 由现场填写，字段与返回码按手册现场核实清单核对。
@@ -19,21 +19,22 @@
 | `review-images.tar.sha256` | `sha256sum` 旁车（仅含 `review-images.tar` 文件名） |
 | `manifest.json` | `platform`（linux/amd64）、`images`/`config_ids`（键均为完整镜像标签，绝非服务名）、除 manifest 自身外 8 成员的 SHA-256 |
 | `GOC-HANDOFF.md` | 现场手册（自包含外发文件） |
+| `goc-topology.svg` | 同机 Nginx 与四容器部署拓扑 |
 | `deploy/compose.yaml` | 去掉 `build`，前后端默认镜像 `:local`→`:goc` |
 | `deploy/listeners.yaml` | 前端监听形态选择（原样携带） |
 | `deploy/init_env.py` | 私有配置初始化（原样携带） |
 | `deploy/.env.example` | 空密钥位模板，镜像注释同步 `:goc` |
 | `deploy/nginx-goc.conf` | 外置 Nginx include 片段（原样携带） |
 
-旁车 `outputs/GOC-Linux-amd64-20261213.zip.sha256` 仅含 `<sha256>  GOC-Linux-amd64-20261213.zip` 一行，供 `sha256sum -c`。ZIP 内不含上述之外任何文件。
+旁车 `outputs/GOC-Linux-amd64-20261213-r2.zip.sha256` 仅含 `<sha256>  GOC-Linux-amd64-20261213-r2.zip` 一行，供 `sha256sum -c`。ZIP 内不含上述之外任何文件。
 
 ## 三、打包脚本行为（deploy/package_goc.py）
 
-命令：`python3 deploy/package_goc.py outputs/GOC-Linux-amd64-20261213.zip`（Python 3.12；目标 ZIP 与旁车必须均不存在，否则拒绝且不留半成品）。脚本分四步，任一步失败立即中止并清理临时目录：
+命令：`python3 deploy/package_goc.py outputs/GOC-Linux-amd64-20261213-r2.zip`（Python 3.12；目标 ZIP 与旁车必须均不存在，否则拒绝且不留半成品）。脚本分四步，任一步失败立即中止并清理临时目录：
 
-1. **prepare（文件改写与守卫）**：把 `deploy/` 下五个文件与 `GOC-HANDOFF.md` 复制进临时 staging，`GOC-HANDOFF.md` 置于包根目录；`compose.yaml` 删除恰好两个 `build:` 块（数量不符即拒绝）；`compose.yaml` 与 `.env.example` 中两个平台镜像 `:local` 各恰出现一次后替换为 `:goc`；`.env.example` 的非注释有效行必须与原始 9 行原值逐字一致（`DATABASE_URL=`、`PUBLISH_ADDRESS=127.0.0.1`、`PUBLIC_ORIGIN=http://127.0.0.1:8080`、`SETTINGS_ENCRYPTION_KEY=`、`DOCUMENT_SERVICE_DEFAULT_TOKEN=`、`GOC_AUTH_CLIENT_KEY=`、`GOC_VERIFY_URL=`、`DOCUMENT_CLIENT_TOKENS=…`、`TLS_ENABLED=false`）：填入密钥值或新增生效变量都拒绝打包。
+1. **prepare（文件改写与守卫）**：把 `deploy/` 下五个部署文件、手册和拓扑图复制到临时目录，手册与拓扑图置于包根目录；`compose.yaml` 删除恰好两个 `build:` 块（数量不符即拒绝）；`compose.yaml` 与 `.env.example` 中两个平台镜像 `:local` 各恰出现一次后替换为 `:goc`；`.env.example` 的非注释有效行必须与原始 9 行原值逐字一致（`DATABASE_URL=`、`PUBLISH_ADDRESS=127.0.0.1`、`PUBLIC_ORIGIN=http://127.0.0.1:8080`、`SETTINGS_ENCRYPTION_KEY=`、`DOCUMENT_SERVICE_DEFAULT_TOKEN=`、`GOC_AUTH_CLIENT_KEY=`、`GOC_VERIFY_URL=`、`DOCUMENT_CLIENT_TOKENS=…`、`TLS_ENABLED=false`）：填入密钥值或新增生效变量都拒绝打包。
 2. **镜像导出与自检**。用 `docker image inspect` 确认四个镜像均为 `linux/amd64`，记录 `{{.Id}}`，再用 `docker image save` 生成 `review-images.tar`。传统归档按 `manifest.json` 核对标签、层文件和配置摘要。只有 OCI 索引时，按 `index.json` 逐个核对四个标签、清单与配置摘要、层文件是否存在，镜像 ID 须匹配清单或配置摘要。混合归档的配置摘要与打包机 ID 不同时，继续核对 OCI 索引，并比对两种格式下的配置摘要。
-3. **清单与 ZIP**：写 `review-images.tar.sha256` 与 `manifest.json`（`platform`/`images`/`config_ids`/`sha256` 四键；`images`/`config_ids` 均以完整镜像标签为键——前者是 `inspect .Id`，后者是 tar 内 config 摘要；`sha256` 覆盖除 manifest 自身外的 8 个成员），独占模式建 ZIP（DEFLATE，共 9 成员），再重开 ZIP 校验成员清单与逐成员 SHA-256，解包除 tar 外全部成员。
+3. **清单与 ZIP**：写 `review-images.tar.sha256` 与 `manifest.json`（`platform`/`images`/`config_ids`/`sha256` 四键；`images`/`config_ids` 均以完整镜像标签为键——前者是 `inspect .Id`，后者是 tar 内 config 摘要；`sha256` 覆盖除 manifest 自身外的 9 个成员），独占模式建 ZIP（DEFLATE，共 10 个成员），再重开 ZIP 校验成员清单与逐成员 SHA-256，解包除 tar 外全部成员。
 4. **离线编排核验**：在仅保留 `PATH/HOME/DOCKER_HOST/XDG_RUNTIME_DIR` 的干净环境里，用解包出的 `init_env.py` `render` 生成指向 `db.invalid`、`GOC_VERIFY_URL=https://goc.invalid/...` 的临时 env，对包内 `compose.yaml` 执行 `docker compose --env-file … config --format json`：四服务镜像精确等于交付标签、无任何 `build`、端口恰为 `[("frontend","127.0.0.1","8080",8080)]`。
 
 成功后以硬链接落盘 ZIP 与旁车（先临时目录后链接，防半成品），打印 `PASS image IDs, ZIP hashes, offline Compose, loopback ports` 与旁车内容。
@@ -68,8 +69,8 @@
 
 ## 六、验收条件
 
-1. `python3 deploy/package_goc.py outputs/GOC-Linux-amd64-20261213.zip` 产出 ZIP 与旁车；目标已存在时拒绝且不产生半成品。
-2. ZIP 成员恰为第二节九项；全新目录解压后 `sha256sum -c` 两份旁车与 manifest 成员哈希（除 manifest 自身外 8 项）全部通过。
+1. `python3 deploy/package_goc.py outputs/GOC-Linux-amd64-20261213-r2.zip` 产出 ZIP 与旁车；目标已存在时拒绝且不产生半成品。
+2. ZIP 成员恰为第二节十项；全新目录解压后 `sha256sum -c` 两份旁车与 manifest 成员哈希（除 manifest 自身外 9 项）全部通过。
 3. `manifest.json` 的 `images`/`config_ids` 以完整镜像标签为键；`docker load` 后各标签实际 `.Id` 与两键之一相符、架构均 `linux/amd64`。
 4. 包内 `compose.yaml` 无 `build`、前后端默认镜像为 `:goc`、`.env.example` 无任何已填密钥；渲染 env 后 `docker compose config` 镜像精确等于四标签、端口仅 `127.0.0.1:8080→8080`。
 5. `python3 -m unittest discover -s deploy` 通过；构建机 `deploy/check_goc_stack.py` 对同一组镜像回归通过（Mock GOC，不计真实 GOC 验收）。

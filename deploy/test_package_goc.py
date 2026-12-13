@@ -19,9 +19,8 @@ class PackageTests(unittest.TestCase):
         self.root = Path(folder.name)
         self.source = self.root / "source"
         self.source.mkdir()
-        for name in release.FILES:
+        for name in (*release.FILES, *release.GUIDE):
             shutil.copy(release.HERE / name, self.source / name)
-        (self.source / "GOC-HANDOFF.md").write_text("test")
         (self.source / ".env").write_text("must not ship")
         patcher = patch.object(release, "HERE", self.source)
         patcher.start()
@@ -30,6 +29,9 @@ class PackageTests(unittest.TestCase):
     def test_prepare_only_runtime_files(self):
         release.prepare(self.root)
         deploy = self.root / "deploy"
+        guide = (self.root / "GOC-HANDOFF.md").read_text(encoding="utf-8")
+        self.assertIn("(./goc-topology.svg)", guide)
+        self.assertTrue((self.root / "goc-topology.svg").is_file())
         self.assertEqual({p.name for p in deploy.iterdir()}, set(release.FILES))
         config = (deploy / "compose.yaml").read_text(encoding="utf-8")
         self.assertNotIn("build:", config)
