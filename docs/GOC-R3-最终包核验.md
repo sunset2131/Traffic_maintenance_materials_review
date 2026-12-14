@@ -4,9 +4,10 @@
 
 ## 一、交付物
 
-- `GOC-Linux-amd64-R3.zip` 共 471,791,661 字节，含 11 项内容与 5 个 Linux amd64 镜像。
-- SHA-256 为 `7f0cf1a11b8dabaea9e20b0f6ce73156dd341e782438bd5db51e1cedb6c26c99`。
-- 安装器对应 `c2531f2`，[手册](../deploy/GOC-HANDOFF.md)与[拓扑图](../deploy/goc-topology.svg)对应 `dbd183c`。
+- **现场请使用 `GOC-Linux-amd64-R3-doc1.zip`**，共 471,421,049 字节，含 11 个成员与 5 个 Linux amd64 镜像。
+- 修订版 SHA-256 为 `443f900ab6cba858f6c45c8e5ed6e05a2cc92a2f60080694b6089d6705df530c`。
+- 修订版只更新了[手册](../deploy/GOC-HANDOFF.md)的回退说明和对应的 `manifest.json`。已运行安装器内置校验，逐项比对其余 9 个文件，五镜像归档、安装器、编排、配置模板及[拓扑图](../deploy/goc-topology.svg)均与原版逐字节一致。
+- 以下冷安装和升级演练使用原版 `GOC-Linux-amd64-R3.zip`，安装器对应 `c2531f2`，原版 SHA-256 为 `7f0cf1a11b8dabaea9e20b0f6ce73156dd341e782438bd5db51e1cedb6c26c99`。手册修订后未重复部署。
 
 ## 二、实测结论
 

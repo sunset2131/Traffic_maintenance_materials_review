@@ -50,8 +50,8 @@ ZIP 共 11 个成员，均带 SHA-256 清单（`manifest.json` 记录除自身�
 先把 ZIP 与旁车 `.zip.sha256` 放同一目录，依次执行（ZIP 所在目录）：
 
 ```bash
-sha256sum -c GOC-Linux-amd64-R3.zip.sha256
-unzip -q GOC-Linux-amd64-R3.zip -d goc-r3
+sha256sum -c GOC-Linux-amd64-R3-doc1.zip.sha256
+unzip -q GOC-Linux-amd64-R3-doc1.zip -d goc-r3
 cd goc-r3
 ```
 
@@ -136,7 +136,7 @@ include /现场路径/nginx-goc.conf;   # proxy_pass http://127.0.0.1:8080
 | `Host` 一致 | 片段透传浏览器 `Host`（含端口），平台要求其与 `PUBLIC_ORIGIN` 完全一致，否则返回 400。固定一种访问形式（域名或 IP）并同步菜单登记。 |
 | 日志 | 片段对两个前缀关闭 `access_log` 并静默 `error_log`：菜单回调查询串含 snc-token，任何记录完整请求的日志都会落 token。不要为这两个前缀重新开启访问日志。 |
 | TLS | 使用现场入口既有证书，覆盖浏览器访问的域名/IP；自签内网证书需提前在用户终端信任。 |
-| 来源限制 | 平台不做浏览器来源限制，登录后所有 GOC 用户同权，入口即权限边界。在 Nginx（allow/deny）或防火墙限制两个前缀的来源网段，并保持 8080 仅本机可达。 |
+| 来源限制 | 平台校验 Host、代理转发头和写请求的 Origin，设置页还受来源网段约束。所有 GOC 用户同权，请在 Nginx 或防火墙限制两个前缀的来源网段，并保持 8080 仅本机可达。 |
 | 出站管控 | 入口限制只管浏览器入站：平台容器经 ingress 网络仍可访问外部数据库等现场资源，放行范围须现场在宿主机防火墙或 ACL 配置，安装器不代配。后端不得直连 AIOS 或模型：AIOS 与模型出站仅限适配器容器，GOC 验票出站仅限 goc-auth。 |
 
 ## 安装后核验
