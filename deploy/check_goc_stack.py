@@ -35,6 +35,7 @@ def check(condition, label):
 def test_http(origin, mock, cert, *, profiles=False):
     jar = CookieJar()
     upload_tags = set()
+    cookies = set()
     browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(jar), NoRedirect(),
                            HTTPSHandler(context=ssl.create_default_context(cafile=str(cert))))
 
@@ -82,6 +83,9 @@ def test_http(origin, mock, cert, *, profiles=False):
         if expected == 200:
             cookie = headers.get("set-cookie", "").lower()
             check(all(s in cookie for s in ("secure", "httponly", "samesite=lax", "path=/smc_api")), "cookie")
+            value = next(c.value for c in jar if c.name == "goc_review_session")
+            check(value and value not in cookies, "each login rotates the cookie")
+            cookies.add(value)
             if profiles:
                 tag = headers.get("x-upload-session-tag", "")
                 check(len(tag) == 32 and tag not in upload_tags, "fresh upload recovery tag")
@@ -120,7 +124,7 @@ def test_http(origin, mock, cert, *, profiles=False):
     request("/smc_api/auth/logout", 200, {})
     anonymous()
     print("PASS TLS, GOC menu, sessions, user switch, rejection, failure recovery and logout")
-    return old, upload_tags
+    return cookies, upload_tags
 
 
 def run(folder, source, args):
@@ -214,7 +218,7 @@ def run(folder, source, args):
         compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "100")
         compose("exec", "-T", "edge", "nginx", "-t")
         mock = "http://" + compose("port", "mock-goc", "8000").strip()
-        old, upload_tags = test_http(origin, mock, cert, profiles=args.verify_profiles)
+        cookies, upload_tags = test_http(origin, mock, cert, profiles=args.verify_profiles)
         if args.verify_profiles:
             counts = compose("exec", "-T", "pg", "psql", "-U", "postgres", "-Atc",
                              "SELECT count(*),count(*) FILTER (WHERE (username,goc_user_id) IN "
@@ -223,7 +227,8 @@ def run(folder, source, args):
             check(counts.strip() == "2|2|0", "verified profiles and logout")
             print("PASS two profiles across three sign-ins, distinct upload tags, no session after logout")
         logs = compose("logs", "--no-color").lower()
-        check(all(s not in logs for s in (old.lower(), "snc-token=", "mock+/", "mock%2b%2f",
+        check(all(c.lower() not in logs for c in cookies), "session cookie privacy")
+        check(all(s not in logs for s in ("snc-token=", "mock+/", "mock%2b%2f",
                                            db_password, "mock-certification", *upload_tags)), "log privacy")
         print("PASS isolated PostgreSQL migration, Nginx config and log privacy")
     finally:

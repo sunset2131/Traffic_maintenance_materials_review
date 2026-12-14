@@ -25,6 +25,7 @@ async function check(browser) {
   let ticketCount = 0
   let tagOverride
   let busyAtPut = false
+  let retryAt = 0
   let releasePut
   let holdPut
   const attemptHeaders = []
@@ -66,6 +67,15 @@ async function check(browser) {
       uploads.push(request.method() + ' ' + p)
       attemptHeaders.push(request.headers()['x-expected-upload-session'])
       if (request.method() === 'PUT') {
+        if (retryAt === -1) {
+          retryAt = Date.now()
+          return route.fulfill({ status: 429, headers: { 'Retry-After': '1' }, json: { detail: { code: 'UPLOAD_BUSY' } } })
+        }
+        if (retryAt > 0) {
+          return route.fulfill({ json: { upload: {
+            id: 'active', status: 'awaiting_confirmation', can_continue: true, file_name: 'synthetic.zip',
+          } } })
+        }
         if (busyAtPut) {
           account = 'bob'
           tag = 'b'.repeat(32)
@@ -194,11 +204,12 @@ async function check(browser) {
   tag = 'a'.repeat(32)
   console.log('PASS session change between verification and DELETE does not trigger a follow-up lookup')
   // Hold the PUT open. Compare a valid cancellation with a missed change broadcast.
-  for (const scenario of ['normal', 'changed', 'busy']) {
+  for (const scenario of ['normal', 'changed', 'retry', 'busy']) {
     account = 'alice'
     tag = 'a'.repeat(32)
     const attemptTag = tag
     busyAtPut = scenario === 'busy'
+    retryAt = scenario === 'retry' ? -1 : 0
     holdPut = new Promise(resolve => { releasePut = resolve })
     await a.goto(entry)
     await ready(a)
@@ -213,6 +224,15 @@ async function check(browser) {
       a.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith('/active/content')),
       a.getByRole('button', { name: '开始完整审核', exact: true }).click(),
     ])
+    if (scenario === 'retry') {
+      await a.getByRole('button', { name: '继续预审', exact: true }).waitFor()
+      assert.ok(retryAt > 0 && Date.now() - retryAt >= 950, 'respect Retry-After')
+      assert.deepEqual(uploads.splice(0).map(item => item.split(' ')[0]), ['POST', 'PUT', 'GET', 'PUT'])
+      assert.deepEqual(attemptHeaders.splice(0), Array(4).fill(attemptTag))
+      await a.evaluate(k => sessionStorage.removeItem(k), key)
+      console.log('PASS same-session 429 content retry')
+      continue
+    }
     if (scenario === 'changed') {
       account = 'bob'
       tag = 'b'.repeat(32)
