@@ -33,7 +33,7 @@ const QUARANTINED = {
 }
 const MISSING = {
   code: 'SUMMARY_SOURCE_MISSING',
-  message: '该轮没有可用于生成概述的清单来源，请重新提交对应清单。',
+  message: '无法确认概述来源。请在新一轮审核中重新提交对应清单。',
 }
 
 const statusOf = (summary) => summaryStatusText(summary.status, summaryBodyText(summary), summary.error)
@@ -41,6 +41,7 @@ const statusOf = (summary) => summaryStatusText(summary.status, summaryBodyText(
 // --- 单域 ---------------------------------------------------------------------------------
 const quarantined = { status: 'unavailable', text: null, source_run_id: 12, error: QUARANTINED }
 assert.equal(statusOf(quarantined), '无法生成', '隔离来源必须是最终不可用状态')
+assert.equal(summaryStatusLabel(quarantined), '无法生成', '单域顶层状态同样不能显示“暂未生成”')
 assert.equal(summaryReasonText(quarantined), QUARANTINED.message, '必须展示服务端真实原因')
 assert.equal(summaryBodyText(quarantined), '')
 assert.equal(summaryCanRetry(quarantined), false, '隔离来源不能重试')
@@ -64,6 +65,7 @@ assert.equal(summaryNeedsBackfill(failed), false)
 
 const ready = { status: 'ready', text: '历史轮次已生成的系统概述。', source_run_id: 9, error: null }
 assert.equal(statusOf(ready), '已生成')
+assert.equal(summaryStatusLabel(ready), '已生成')
 assert.equal(summaryBodyText(ready), ready.text, '已有 ready 历史正文保持可用')
 assert.equal(summaryCanRetry(ready), false)
 assert.equal(summaryNeedsBackfill(ready), false)
