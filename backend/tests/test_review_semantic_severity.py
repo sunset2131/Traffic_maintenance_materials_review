@@ -115,7 +115,9 @@ class SemanticSeverityTests(unittest.TestCase):
         raw = json.dumps({"score_detail": {"compliance": 30, "evidence_quality": 15, "defect_risk": 15}, "reason": "仅普通提醒", "missing_fields": [], "suggestions": [], "semantic_findings": [self.finding()]}, ensure_ascii=False)
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=raw))])
         with patch("pipeline.ai_decision.create_chat_completion", return_value=response) as request:
-            result = make_decision(rule, extracted, [], self.evidence)
+            # Use the document boundary emitted by the production orchestrator.
+            source, contents = self.evidence.split(" ", 1)
+            result = make_decision(rule, extracted, [], f"--- {source} ---\n{contents}")
         self.assertTrue(result["pass"])
         self.assertEqual(result["review_status"], "warning")
         self.assertEqual(result["score"], 100)
