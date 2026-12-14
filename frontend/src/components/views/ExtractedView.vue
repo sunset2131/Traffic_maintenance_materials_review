@@ -48,7 +48,7 @@
                   class="rounded-full px-2 py-0.5 text-xs font-medium border"
                   :class="summaryStatusBadgeClass(assetSummary.status)"
                 >
-                  {{ summaryStatusText(assetSummary.status, assetSummary.text) }}
+                  {{ assetSummaryStatusLabel }}
                 </span>
                 <span v-if="isMerged" class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500">
                   各域概述合并
@@ -64,7 +64,7 @@
           </div>
 
           <!-- 合并模式下重试必须逐来源轮次发起，撤掉这里的整体重试入口 -->
-          <div v-if="!isMerged && assetSummary.status === 'failed'" class="flex items-center gap-2">
+          <div v-if="!isMerged && summaryCanRetry(assetSummary)" class="flex items-center gap-2">
             <button
               type="button"
               class="btn h-7.5 px-3 text-xs text-rose-700 border border-rose-200 bg-rose-50/80 hover:bg-rose-100"
@@ -90,7 +90,7 @@
                   {{ reviewDomainLabel(section.reviewDomain) }}
                 </span>
                 <span class="rounded-full px-2 py-0.5 text-xs font-medium border" :class="summaryStatusBadgeClass(section.status)">
-                  {{ summaryStatusText(section.status, section.text) }}
+                  {{ summaryStatusText(section.status, section.text, section.error) }}
                 </span>
                 <span v-if="section.runText" class="text-xs text-slate-400">{{ section.runText }}</span>
               </div>
@@ -113,10 +113,10 @@
               <span>该域概述正在生成，稍后自动刷新…</span>
             </div>
             <p v-else-if="section.status === 'failed'" class="mt-2 text-xs text-rose-600">
-              {{ section.error || '该域系统概述生成失败' }}{{ section.canRetry ? '，可单独重试该来源轮次。' : '。' }}
+              {{ section.error?.message || '该域系统概述生成失败' }}{{ section.canRetry ? '，可单独重试该来源轮次。' : '。' }}
             </p>
-            <p v-else-if="section.status === 'unavailable'" class="mt-2 text-xs text-slate-400">
-              该域概述暂未生成，历史轮次会由后台按批次补充，稍后刷新即可查看。
+            <p v-else-if="section.status === 'unavailable'" class="mt-2 text-xs" :class="section.error?.final ? 'text-amber-700' : 'text-slate-400'">
+              {{ section.reason || '该域概述暂未生成。' }}
             </p>
             <p v-else class="mt-2 text-xs text-slate-400">该域暂无概述内容。</p>
           </div>
@@ -124,8 +124,8 @@
 
         <!-- 单轮模式：沿用原有整段渲染 -->
         <div v-else class="pt-3">
-          <p v-if="assetSummary.text" class="text-sm leading-6 text-slate-700 whitespace-pre-wrap">
-            {{ assetSummary.text }}
+          <p v-if="assetSummaryText" class="text-sm leading-6 text-slate-700 whitespace-pre-wrap">
+            {{ assetSummaryText }}
           </p>
           <div v-else-if="assetSummary.status === 'pending' || assetSummary.status === 'generating'" class="flex items-center gap-2 py-2 text-xs text-slate-400">
             <RotateCw :size="13" class="animate-spin text-blue-500" />
@@ -134,8 +134,8 @@
           <p v-else-if="assetSummary.status === 'failed'" class="text-xs text-rose-600">
             {{ assetSummary.error?.message || '系统概述生成失败，请稍后点击重试。' }}
           </p>
-          <p v-else-if="assetSummary.status === 'unavailable'" class="text-xs text-slate-400">
-            概述暂未生成，历史轮次会由后台按批次补充，稍后刷新即可查看。
+          <p v-else-if="assetSummary.status === 'unavailable'" class="text-xs" :class="assetSummary.error?.message ? 'text-amber-700' : 'text-slate-400'">
+            {{ assetSummaryReason || '概述暂未生成。' }}
           </p>
           <p v-else class="text-xs text-slate-400">暂无概述内容。</p>
         </div>
@@ -710,6 +710,7 @@ import LedgerHistoryDrawer from '../assets/LedgerHistoryDrawer.vue'
 import TopologySheet from './TopologySheet.vue'
 import { downloadSystemExtractionsXlsx, fetchAssetSummary, fetchExtractionMetadata, fetchExtractionRows, retryAssetSummary, scopeParams } from '../../api'
 import { readBlobError, readError, reviewDomainLabel, reviewDomainOf, saveBlob } from '../../lib/format'
+import { buildSummarySections, summaryBodyText, summaryCanRetry, summaryNeedsBackfill, summaryReasonText, summaryRetryFailure, summaryStatusLabel, summaryStatusText } from '../../lib/extractionSummary'
 // 语言包与完整 CSS 由共享模块安装。
 import '../../lib/vxe'
 
@@ -794,8 +795,8 @@ let pollTimer = null
 let pollCount = 0
 // 概述生成包含 AI 排队与调用，4 秒间隔最多轮询约 3 分钟。
 const MAX_POLLS = 45
-// 历史“仅接口表、无概述”轮次由后台按批回填；summary 还不存在时做少量低频探测，
-// 避免用户必须手动刷新页面才能看到后台补入的概述。
+// 历史“仅接口表、无概述”轮次可能由后台按批回填；仅在还没有最终原因时做少量低频探测，
+// 已判定来源隔离/无来源记录的概述不会再变化，不再探测。
 let probeCount = 0
 const MAX_PROBES = 6
 const PROBE_INTERVAL_MS = 15000
@@ -871,6 +872,9 @@ const categoryOptions = computed(() => [
 
 const currentRunNo = computed(() => extractions.value?.run_no || null)
 const assetSummary = computed(() => extractions.value?.summary || null)
+const assetSummaryText = computed(() => summaryBodyText(assetSummary.value))
+const assetSummaryReason = computed(() => summaryReasonText(assetSummary.value))
+const assetSummaryStatusLabel = computed(() => summaryStatusLabel(assetSummary.value, isMerged.value))
 
 const hasAnyWorkbookData = computed(() => {
   const wb = workbooks.value
@@ -894,28 +898,8 @@ const assetSummaryRoundText = computed(() => {
   return text ? `概述生成于 ${text}` : ''
 })
 
-// 使用各域当前查看的轮次作为重试目标，允许继承的概述独立重试。
-const summarySections = computed(() => {
-  const list = isMerged.value && Array.isArray(assetSummary.value?.domain_summaries)
-    ? assetSummary.value.domain_summaries
-    : []
-  return list.map((item, idx) => {
-    const domain = reviewDomainOf(item.review_domain)
-    const fromRun = sourceRuns.value.find((s) => reviewDomainOf(s.review_domain) === domain)
-    const retryRunId = fromRun?.review_run_id || null
-    const status = item.status || 'unavailable'
-    return {
-      key: `${domain}-${idx}`,
-      reviewDomain: domain,
-      status,
-      text: item.text || '',
-      error: item.error?.message || '',
-      runText: fromRun ? `域内第 ${fromRun.domain_run_no ?? fromRun.run_no} 轮` : '',
-      retryRunId,
-      canRetry: Boolean(retryRunId) && status === 'failed',
-    }
-  })
-})
+// 各域概述分段：隔离来源/无来源记录只展示服务端原因，且不提供重试入口。
+const summarySections = computed(() => buildSummarySections(assetSummary.value, sourceRuns.value))
 
 // 将各工作簿的 sheets 组合成台账；填写说明不属于台账内容，统一过滤。
 const allSheets = computed(() => {
@@ -1362,19 +1346,6 @@ function workbookStatusClass(status) {
   return 'bg-slate-100 text-slate-600 border-slate-200'
 }
 
-function summaryStatusText(status, text = '') {
-  // unavailable 既可能是“材料不足”（带说明正文），也可能是历史轮次尚未回填（无正文），
-  // 两者共用状态，按有无正文区分文案，避免把待补数据误报成材料不足。
-  if (status === 'unavailable') return text ? '材料不足' : '暂未生成'
-  const map = {
-    ready: '已生成',
-    pending: '排队中',
-    generating: '生成中',
-    failed: '生成失败',
-  }
-  return map[status] || status || '未就绪'
-}
-
 function summaryStatusBadgeClass(status) {
   if (status === 'ready') return 'bg-emerald-50 text-emerald-700 border-emerald-200/60'
   if (status === 'pending' || status === 'generating') return 'bg-blue-50 text-blue-700 border-blue-200/60'
@@ -1447,20 +1418,19 @@ async function pollSummary() {
   if (!controller.signal.aborted) schedulePoll()
 }
 
-// 历史轮次由后台按批回填接口清单概述：assets 行可能还不存在，summary 也可能为空；
-// 序列化会把“尚未生成”表达成无正文的 unavailable，同样值得继续探测。
-// 只在接口清单有数据、资产表缺失/解析失败时探测，避免对正常系统发无意义请求。
+// 历史轮次可能由后台按批回填接口清单概述：assets 行可能还不存在，summary 也可能为空。
+// 只有没有最终原因的“暂无正文”才继续探测；已判定隔离来源或无来源记录的概述不会再变化。
 function summaryAwaitingBackfill() {
   const wb = workbooks.value
   if (!wb.interfaces?.sheets?.length) return false
   if (wb.assets && !['missing', 'failed', 'ambiguous'].includes(wb.assets.status)) return false
   const summary = assetSummary.value
-  if (!isMerged.value) return !summary || (summary.status === 'unavailable' && !summary.text)
+  if (!isMerged.value) return summaryNeedsBackfill(summary)
   const sections = summary?.domain_summaries || []
   return (wb.interfaces.sources || []).some((source) => {
     if (!['ready', 'inherited'].includes(source.status)) return false
     const entry = sections.find((item) => item.review_domain === source.review_domain)
-    return !entry || (entry.status === 'unavailable' && !entry.text)
+    return summaryNeedsBackfill(entry)
   })
 }
 
@@ -1476,7 +1446,7 @@ function schedulePoll() {
     }
     return
   }
-  // 有正文的 unavailable 是最终结论（材料不足），不再探测。
+  // 有正文或已给出最终原因的 unavailable 是最终结论，不再探测。
   if (summaryAwaitingBackfill() && probeCount < MAX_PROBES) {
     probeCount += 1
     pollTimer = setTimeout(() => {
@@ -1500,6 +1470,24 @@ async function downloadXlsx() {
   }
 }
 
+// 重试已被后端判定为隔离来源/无来源记录时，把 409 detail 的 code/message 落回对应概述卡片；
+// 不再显示排队中或可重试，也停止后台补算探测。
+function applySummaryRetryFailure(targetRunId, failure) {
+  const section = summarySections.value.find((item) => Number(item.retryRunId) === Number(targetRunId))
+  const domainSummaries = assetSummary.value?.domain_summaries
+  const entry = section && Array.isArray(domainSummaries)
+    ? domainSummaries.find((item) => reviewDomainOf(item.review_domain) === section.reviewDomain)
+    : assetSummary.value
+  if (!entry) {
+    error.value = failure.message
+    return
+  }
+  entry.status = 'unavailable'
+  entry.text = ''
+  entry.error = { code: failure.code, message: failure.message }
+  probeCount = MAX_PROBES
+}
+
 // 重试按来源轮次逐个发起：合并模式的每个概述分段传自己的 review_run_id，
 // 单轮模式不带参数，回落到当前查看的轮次。
 async function handleRetrySummary(retryRunId = null) {
@@ -1518,7 +1506,13 @@ async function handleRetrySummary(retryRunId = null) {
     probeCount = 0
     await pollSummary()
   } catch (err) {
-    if (!controller?.signal.aborted && dataController === controller) error.value = readError(err, '重试生成概述失败。')
+    if (controller?.signal.aborted || dataController !== controller) return
+    const failure = summaryRetryFailure(err)
+    if (failure.final) {
+      applySummaryRetryFailure(targetRunId, failure)
+      return
+    }
+    error.value = readError(err, '重试生成概述失败。')
   } finally {
     retryingRunId.value = null
   }
