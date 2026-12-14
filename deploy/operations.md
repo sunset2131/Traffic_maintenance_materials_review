@@ -1,5 +1,7 @@
 # 纳管平台容器运维
 
+> 当前源码为 R3 中间版本，只限隔离环境模拟测试：不作为现场升级指令，不允许试审、上传任何材料（含脱敏材料）或让审核直连旧模型。
+
 首次安装见[快速部署](README.md)。以下命令在 `deploy` 目录执行。请将配置文件路径改成这套部署实际使用的位置。旧版可能使用 `/etc/regulatory-review/review.env`。
 
 ```bash
@@ -131,7 +133,11 @@ sudo chmod 640 "$TLS_DIR/server.key"
 | `DOCUMENT_CLIENT_TOKENS` | 文档服务端的调用方映射。模板通过变量引用复用上述平台凭证。保留引用和定义顺序，不要给整个 JSON 再套单引号，否则引用不会展开。 |
 | `DOCUMENT_SERVICE_URL` 与 `DOCUMENT_SERVICE_TOKEN` | 手动部署锁定。一般保留注释。进程环境里即使是空字符串也会锁定对应字段。 |
 | `GOC_AUTH_CLIENT_KEY` | 平台调用 goc-auth-service 的专用密钥，编排会把同值登记到服务端 `GOC_CLIENT_TOKENS`。缺失时 Compose 在变量插值阶段即拒绝。升级旧部署时单独生成，勿复用其他密钥。 |
-| `GOC_VERIFY_URL` | goc-auth-service 转发校验的 GOC `findUserByToken` 完整地址，现场提供。缺失时 Compose 在变量插值阶段即拒绝；非空但格式非法时 `goc-auth` 就绪探针 503 `SERVICE_NOT_CONFIGURED`。 |
+| `GOC_VERIFY_URL` | goc-auth-service 转发校验的 GOC `findUserByToken` 完整地址，现场提供，不带凭据、查询参数或片段。新装由 `init_env.py` 第三项输入写入。缺失时 Compose 在变量插值阶段即拒绝；非空但格式非法时 `goc-auth` 就绪探针 503 `SERVICE_NOT_CONFIGURED`。 |
+| `REVIEW_ENVIRONMENT_ID` | 新装自动生成的环境标识，与项目名、GOC 来源指纹共同绑定数据库归属。 |
+| `REVIEW_GOC_SOURCE_SHA256` | `GOC_VERIFY_URL` 的 SHA-256 来源指纹，新装自动生成。`goc-auth` 启动即核对地址与指纹，不一致退出 `GOC source fingerprint mismatch`。 |
+
+Compose 还把实际项目名以 `REVIEW_PROJECT_NAME` 传给后端（默认 `regulatory-review`）。数据库首次执行 `upgrade` 时记录这组环境绑定；此后环境标识、项目名与 GOC 来源指纹三项任一与原值不一致，后端拒绝启动或升级并保留原绑定。后端只比对这三项，不直接看到校验地址；只改校验地址未改指纹时，是 `goc-auth` 启动即退出（`GOC source fingerprint mismatch`）。出现不一致时先按[开发只读观察](#开发只读观察)核对原配置，恢复原值重试；禁止直接修改数据库中的绑定，也不要改指纹迁就已改动的地址。
 
 **如何修改和恢复**
 
@@ -154,6 +160,25 @@ sudo chmod 640 "$TLS_DIR/server.key"
 - 同一数据库只运行一个协调器。多套环境应分开项目名、网段、端口、数据库和私有配置。保持原部署的 Compose 项目名以复用卷，默认名为 `regulatory-review`。
 - PostgreSQL 保存审核结果、台账、网页凭证密文和平台会话记录（`platform_auth.goc_sessions`，仅会话 Cookie 摘要、身份字段与到期时间）。保留 `uploads`、`outputs`、`logs`、`data`、`settings` 五个卷。网页部署设置位于 `/app/settings/.env`，文件日志位于 `/app/logs`。升级不要使用 `down -v`。
 - 文档服务默认 2 vCPU、2 GiB，单文件 40 MiB，PDF 300 页。服务故障时历史报告和原 PDF 仍可查看，Office 预览可能返回 503。服务恢复、连接测试通过后再提交失败的审核。
+
+## 开发只读观察
+
+排障先做只读观察，不改配置、不改数据库：
+
+```bash
+review_compose ps -a   # 列出含已退出在内的全部容器
+review_compose logs --tail=50 backend goc-auth
+```
+
+按服务区分环境绑定类退出：
+
+| 服务 | 现象 | 含义 |
+| --- | --- | --- |
+| backend | 报「数据库与当前部署环境不匹配」或「部署环境标识不完整」 | 环境绑定错误：环境标识、项目名或 GOC 来源与数据库已记录的原值不一致 |
+| goc-auth | 启动即退出，日志含 `GOC source fingerprint mismatch` | `GOC_VERIFY_URL` 与来源指纹不一致，按初始化时的原地址恢复 |
+
+禁止把明文配置（`review.env`、`config` 输出、密钥、连接串）写进日志、工单或对话；分享日志只保留最后一条相关报错并以 `***` 代替敏感字段。恢复原值后重试；绑定不一致不许直接改库。
+
 ## 网页部署参数在容器中何时生效
 
 设置接口在响应顶层返回部署模式 `deployment_mode`：`compose`（项目 `compose.yaml` 后端固定注入）、`container`（后端镜像预置，或存在 `/.dockerenv`、`/run/.containerenv` 时兜底识别）或 `native`。仅容器模式下的「部署参数」分组应用只读边界，其他分组与原生部署不受影响。网页保存仍写入后端 settings 卷的 `/app/settings/.env`，它与宿主机传给 Compose 的 `--env-file` 是两个文件，网页不会改写编排或重建容器。
@@ -178,6 +203,8 @@ sudo chmod 640 "$TLS_DIR/server.key"
 - 原生模式保存进程注入字段仍写入备用值；其余分组行为不变。
 
 ## 已有部署升级
+
+> **适用范围（历史 R2 操作说明）**：本节为 R2 交付包旧部署保留的升级说明，仅适用于 R2 四容器旧版；当前 R3 中间源码只限隔离模拟测试，不提供现场升级路径。
 
 1. 留存旧镜像、私有配置、设置加密密钥与证书。本版新增 `goc-auth` 容器和 `/smc/`、`/smc_api/` 前缀，须同时更新前后端镜像、导入 `goc-auth-service:1.0.0`。旧 HTTPS 配置可以沿用。新版 `compose.yaml` 要求 `GOC_AUTH_CLIENT_KEY` 与 `GOC_VERIFY_URL` 必填，先按第 2、3 步用旧配置停旧、备份并补齐变量，之后才换用新版编排文件。
 2. 暂停新提交，等待任务结束。用旧版编排文件和原配置执行 `review_compose stop frontend backend`，备份同一时点的 PostgreSQL 和持久卷。若从旧 Windows 部署迁入，先用 `project.bat --stop` 停旧服务（其流程见 main 分支），恢复原上传目录的相对路径。

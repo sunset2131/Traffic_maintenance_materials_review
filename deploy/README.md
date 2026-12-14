@@ -1,6 +1,8 @@
 # 在一台 Linux 服务器上部署纳管平台
 
-**新装只需输入数据库连接串和服务器 IP。** 本机使用时，IP 直接回车。登录统一从 GOC 菜单进入平台入口 `{PUBLIC_ORIGIN}/smc/`，启动前需在私有配置填写 GOC 校验地址 `GOC_VERIFY_URL`。文档服务自动接入，无需复制 Token 或准备 TLS 证书。
+> 当前源码为 R3 中间版本，只限隔离环境模拟测试：不作为现场升级指令，不允许试审、上传任何材料（含脱敏材料）或让审核直连旧模型。不要用 R2 手册升级本版源码，也不要将 R2 用于正式审核：R2 未接 AIOS，不能试审、不能调用旧模型；R2 交付包及随包手册仅适用于 R2 四容器旧部署的维护。
+
+**新装只需输入数据库连接串、服务器 IP 和 GOC 校验地址。** 本机使用时，IP 直接回车。登录统一从 GOC 菜单进入平台入口 `{PUBLIC_ORIGIN}/smc/`，校验地址与自动生成的环境标识由初始化脚本一并写入私有配置。文档服务自动接入，无需复制 Token 或准备 TLS 证书。
 
 | 你的场景 | 从哪里开始 |
 | --- | --- |
@@ -8,7 +10,7 @@
 | 办公电脑访问内网服务器 | 第 2 步输入服务器的内网 IP，放通对应的访问端口 |
 | 经外部 Nginx 统一入口对接 GOC 门户 | 第 2 步后按[外部 Nginx 统一入口](operations.md#外部-nginx-统一入口)调整平台配置 |
 | 要用 HTTPS，或外部程序要用台账专用凭证 | 第 2 步按 [HTTPS 设置](#启用-https)准备证书 |
-| 已有平台数据或旧版 HTTPS 部署 | 看[已有部署升级](operations.md#已有部署升级)，跳过空库初始化 |
+| 已有平台数据或旧版 HTTPS 部署 | [已有部署升级](operations.md#已有部署升级)为历史 R2 说明，仅适用于 R2 四容器旧版；当前源码不提供现场升级路径 |
 | 服务器不能联网 | 先[离线导入镜像](operations.md#离线交付)，再按数据库是否为空选择安装或升级 |
 
 ## 1. 准备环境
@@ -38,10 +40,11 @@ python3 init_env.py
 | --- | --- |
 | PostgreSQL 连接串 | `postgresql+psycopg://用户名:编码后的密码@数据库主机:5432/库名`。输入时屏幕不显示字符。数据库主机填容器能访问的地址，不能填 `127.0.0.1`。 |
 | 服务器 IPv4 | 只在本机使用时直接回车。局域网访问时填写服务器 IP，例如 `192.168.1.100`。 |
+| GOC 校验地址 | 现场提供的 `findUserByToken` 完整地址（如 `http://<goc-host>/user/passport/findUserByToken`），不带凭据、查询参数或片段。 |
 
-脚本会显示菜单地址，在 `~/.config/regulatory-review/review.env` 保存配置，并生成设置加密密钥、文档服务 Token 和 GOC 调用密钥 `GOC_AUTH_CLIENT_KEY`。**请妥善备份这个文件。** 再次执行不会覆盖已有文件。旧部署请继续使用原配置和原密钥，升级时另行[单独生成](operations.md#已有部署升级) `GOC_AUTH_CLIENT_KEY`。
+脚本会显示菜单地址，在 `~/.config/regulatory-review/review.env` 保存配置，并生成设置加密密钥、文档服务 Token、GOC 调用密钥 `GOC_AUTH_CLIENT_KEY`，以及环境标识 `REVIEW_ENVIRONMENT_ID` 和 GOC 来源指纹 `REVIEW_GOC_SOURCE_SHA256`。**请妥善备份这个文件，勿重新生成环境标识。** 再次执行不会覆盖已有文件。旧部署请继续使用原配置和原密钥；旧部署升级属 R2 交付包范围，按[已有部署升级](operations.md#已有部署升级)（历史 R2 说明）另行单独生成 `GOC_AUTH_CLIENT_KEY`。
 
-**启动前填写 `GOC_VERIFY_URL`**：GOC 校验接口 `findUserByToken` 的完整地址（如 `http://<goc-host>/user/passport/findUserByToken`），由现场提供。`GOC_VERIFY_URL` 或 `GOC_AUTH_CLIENT_KEY` 缺失时，Compose 在变量插值阶段即拒绝，容器不会被创建；非空但格式非法时，`goc-auth` 就绪探针返回 503 `SERVICE_NOT_CONFIGURED`，容器显示 `unhealthy`。
+**配置与环境绑定**：Compose 把 `REVIEW_ENVIRONMENT_ID`、`REVIEW_GOC_SOURCE_SHA256` 和 Compose 实际项目名（`REVIEW_PROJECT_NAME`，默认 `regulatory-review`）注入后端，数据库首次 `upgrade` 时记录这组绑定；此后环境标识、项目名与 GOC 来源指纹三项任一与原值不一致，后端拒绝启动或升级，不改写绑定，也不许直接改库。后端只比对这三项，不直接看到校验地址；只改校验地址未改指纹时，`goc-auth` 启动即退出（`GOC source fingerprint mismatch`）。私有配置缺失 `GOC_VERIFY_URL`、`GOC_AUTH_CLIENT_KEY` 或任一标识变量时，Compose 在变量插值阶段即拒绝，容器不会被创建；地址非空但格式非法时，`goc-auth` 就绪探针返回 503 `SERVICE_NOT_CONFIGURED`。
 
 默认使用 HTTP 8080，适用于本机或可信内网。若需要 [HTTPS](#启用-https) 或外部 Nginx 统一入口，请在下一步之前调整入口。
 
@@ -66,14 +69,17 @@ review_compose ps
 
 看到 `frontend`、`backend`、`goc-auth`、`document-service` 都为 `healthy` 后，浏览器打开 `{PUBLIC_ORIGIN}/smc/`，应显示「当前未登录本平台」并提示从 GOC 菜单进入，说明前端与后端链路已通。
 
-## 4. 登录并试一次预审
+## 4. 隔离模拟环境登录与观察
 
-1. 在 GOC 门户把应用地址登记为 `{PUBLIC_ORIGIN}/smc/?isAddShsncToken=true`，从菜单进入平台完成登录。浏览器直接打开 `{PUBLIC_ORIGIN}/smc/` 时，已有未过期的平台会话会直接恢复工作台，无会话才显示「当前未登录本平台」提示；本平台没有本地密码登录。
-2. 打开「系统设置 → 通用文档解析服务」，确认地址为 `http://document-service:8000`，Token 显示已配置。
-3. 直接测试「已保存设置」，应返回 `ok`。如需改用其他服务，在网页填写新地址和配套 Token，测试「当前草稿」后保存。
-4. 在「审核 AI」填好模型地址、模型名和 API Key。保存后上传一份脱敏材料，检查报告和证据预览。
+本节只在隔离模拟环境观察链路与既有数据：不接真实 GOC，不做生产验收，不配置审核模型，不上传任何材料（含脱敏材料）试审，也不改动文档服务配置。正式合成审核只能在接入 AIOS 并验收后进行。登录流程细节见 [GOC 单点登录运维](../docs/login-authentication.md)。
 
-到这里，本机安装已经完成。以下设置按需选用。
+1. 按独立验证服务的 Mock 门户约定登记应用地址 `{PUBLIC_ORIGIN}/smc/?isAddShsncToken=true`，从模拟菜单进入平台完成登录。浏览器直接打开 `{PUBLIC_ORIGIN}/smc/` 时，已有未过期的平台会话会直接恢复工作台，无会话才显示「当前未登录本平台」提示；本平台没有本地密码登录。
+2. 观察退出与换人：工作台「退出本平台」只删除本平台会话，门户登录状态不受影响；另一标签页换人从菜单进入时，平台撤销旧会话并换取新会话，换取失败不会恢复旧身份，须重新从菜单进入。
+3. 打开「系统设置 → 通用文档解析服务」，确认地址为 `http://document-service:8000`、Token 显示已配置，测试「已保存设置」应返回 `ok`。这仅验证文档服务连通，不涉及审核调用；不填写新地址或 Token，也不配置「审核 AI」。
+4. 在禁止出站前提下打开既有报告与证据预览，核对历史报告和「源文件」预览正常打开；无历史报告时如实记录「未验证」，不发起任何审核。
+5. 健康状态观察：`review_compose ps` 四个容器应为 `healthy`；`curl http://127.0.0.1:8080/smc_api/health`（`Host` 须与 `PUBLIC_ORIGIN` 一致）应返回 `{"service":"regulatory-review","status":"ok"}`；异常时查看 `review_compose logs --tail=50 <容器>`，参见[启动遇到问题](#启动遇到问题)，不要靠出站试调验证。
+
+到这里，本机隔离模拟环境的安装与观察已完成。以下设置按需选用。
 
 ## 可选设置
 
@@ -85,7 +91,7 @@ review_compose ps
 
 平台登录后，默认可以查看普通材料并下载 Markdown。升级后新报告直接显示姓名、联系方式和 IP。旧材料脱敏开关失效，请在开放局域网访问前确认可以进入平台的人员范围（以 GOC 为准）。
 
-升级本版时需同时更新前后端镜像并导入 `goc-auth-service:1.0.0`。使用原配置和原数据卷，按[升级步骤](operations.md)检查数据库。无需修改现有文档服务的地址和 Token。自选文档服务镜像须支持 `includeMarkdown=true`。
+旧部署升级属 R2 交付包范围：需同时更新前后端镜像并导入 `goc-auth-service:1.0.0`，使用原配置和原数据卷，按[已有部署升级](operations.md#已有部署升级)（历史 R2 说明）检查数据库，无需修改现有文档服务的地址和 Token；自选文档服务镜像须支持 `includeMarkdown=true`。当前源码只限隔离模拟测试，不提供现场升级路径。
 
 登录后点检查项的「源文件」，确认首份可预览材料自动打开。再切到「全部材料」，选择未引用的 DOCX，点击「md 格式展示」，检查加载动画、正文和「下载 Markdown」。复审中可用替换过的同路径文件验证「对比材料」。
 
@@ -123,8 +129,10 @@ TLS_DIR=/etc/regulatory-review/tls
 | --- | --- |
 | 网页打不开 | 运行 `review_compose ps` 和 `review_compose logs --tail=50 frontend`。检查浏览器地址和 `PUBLIC_ORIGIN` 的协议、主机、端口是否一致，末尾不要加斜杠。 |
 | 数据库连接失败 | 确认后端容器可访问目标数据库，并检查库名、权限及密码中的特殊字符是否已做 URL 编码。 |
-| `review_compose config` 或 `up` 报缺少变量 | `GOC_VERIFY_URL` 或 `GOC_AUTH_CLIENT_KEY` 未填写，Compose 在配置插值阶段即拒绝。在 `review.env` 补齐后重新执行。 |
+| `review_compose config` 或 `up` 报缺少变量 | `GOC_VERIFY_URL`、`GOC_AUTH_CLIENT_KEY` 或环境标识未填写，Compose 在配置插值阶段即拒绝。新装先执行 `init_env.py`；旧配置请直接补齐缺失变量，原值不动（R2 四容器旧部署的维护见[已有部署升级](operations.md#已有部署升级)，历史 R2 说明）。 |
 | `goc-auth` 一直未就绪（`unhealthy`） | `GOC_VERIFY_URL` 非空但格式非法（就绪探针 503 `SERVICE_NOT_CONFIGURED`）。核对为完整的 http/https 地址、不含查询串后重启。 |
+| `goc-auth` 启动即退出（`GOC source fingerprint mismatch`） | `GOC_VERIFY_URL` 与初始化写入的来源指纹不一致。恢复原校验地址后重新 `up`；不要改 `REVIEW_GOC_SOURCE_SHA256` 迁就新地址。 |
+| 后端拒绝启动或升级，提示「数据库与当前部署环境不匹配」 | 环境绑定错误：环境标识、项目名或 GOC 来源与数据库已记录的原值不一致。按[开发只读观察](operations.md#开发只读观察)核对后恢复原值重试，不要直接改库。 |
 | 登录提示「请从 GOC 菜单重新进入」或换取会话失败 | 从 GOC 菜单重新进入；仍失败时核对 `GOC_AUTH_CLIENT_KEY` 是否与 goc-auth 服务端一致，检查 `review_compose logs --tail=100 goc-auth`。参见[登录说明](../docs/login-authentication.md)。 |
 | 文档服务无法连接或鉴权失败 | 新装无需手填 Token。检查是否有旧的网页覆盖、显式部署锁定，或启动终端的同名变量。参见[自动接入与换密](operations.md#自动接入与换密)。 |
 
