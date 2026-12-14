@@ -1,5 +1,6 @@
 """Exercise the packaged GOC stack in a disposable Linux Compose project."""
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -130,8 +131,8 @@ def run(folder, source, args):
     origin = f"https://127.0.0.1:{port}"
     db_password = secrets.token_hex(24)
     env_file = folder / "check.env"
-    contents, _ = init_env.render(f"postgresql+psycopg://postgres:{db_password}@pg:5432/postgres", "")
-    contents = contents.replace("GOC_VERIFY_URL=", "GOC_VERIFY_URL=http://mock-goc:8000/user/passport/findUserByToken")
+    source_url = "http://mock-goc:8000/user/passport/findUserByToken"
+    contents, _ = init_env.render(f"postgresql+psycopg://postgres:{db_password}@pg:5432/postgres", "", source_url)
     contents = contents.replace("PUBLIC_ORIGIN=http://127.0.0.1:8080", "PUBLIC_ORIGIN=" + origin)
     init_env.publish(env_file, contents)
     cert = folder / "cert.pem"
@@ -179,10 +180,13 @@ def run(folder, source, args):
                FRONTEND_BEHIND_PROXY="true", NGINX_TRUSTED_CIDRS="127.0.0.1/32", PUBLISH_PORT="0",
                INGRESS_PREFIX=f"172.29.{secrets.randbelow(220) + 10}")
 
-    def compose(*command):
+    def compose(*command, reject=None):
         result = subprocess.run(["docker", "compose", "-p", project, "--env-file", str(env_file),
                                  "-f", str(HERE / "compose.yaml"), "-f", str(overlay), *command],
                                 env=env, cwd=folder, capture_output=True, text=True)
+        if reject:
+            check(result.returncode != 0 and reject in result.stderr, "expected deployment identity rejection")
+            return
         if result.returncode:
             # Don't print config, logs, URLs, passwords or credentials from a failing container.
             raise RuntimeError(f"Compose {command[0]} failed: " + result.stderr.strip().split("\n")[-1].replace(db_password, "***")[:240])
@@ -193,6 +197,20 @@ def run(folder, source, args):
         compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "60", "pg", "mock-goc", "goc-auth")
         compose("run", "--rm", "--no-deps", "backend", "python", "scripts/manage_database.py", "upgrade")
         compose("run", "--rm", "--no-deps", "backend", "python", "scripts/manage_database.py", "check")
+        if args.verify_profiles:
+            identity = compose("exec", "-T", "pg", "psql", "-U", "postgres", "-Atc",
+                               "SELECT environment_id,project_name,goc_source FROM platform_auth.deployment_identity")
+            env_id = next(line.split("=", 1)[1] for line in contents.splitlines()
+                          if line.startswith("REVIEW_ENVIRONMENT_ID="))
+            check(identity.strip() == "|".join([env_id, project, hashlib.sha256(source_url.encode()).hexdigest()]),
+                  "Compose deployment identity")
+            for field, value in (("REVIEW_ENVIRONMENT_ID", "other"), ("REVIEW_PROJECT_NAME", "other"),
+                                 ("REVIEW_GOC_SOURCE_SHA256", "f" * 64)):
+                compose("run", "--rm", "--no-deps", "-e", field + "=" + value, "backend", "python",
+                        "scripts/manage_database.py", "check", reject="数据库与当前部署环境不匹配")
+            compose("run", "--rm", "--no-deps", "-e", "GOC_VERIFY_URL=http://other.invalid/verify",
+                    "goc-auth", reject="GOC source fingerprint mismatch")
+            print("PASS deployment binding and rejection of environment, project, fingerprint and endpoint changes")
         compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "100")
         compose("exec", "-T", "edge", "nginx", "-t")
         mock = "http://" + compose("port", "mock-goc", "8000").strip()

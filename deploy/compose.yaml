@@ -52,6 +52,9 @@ services:
         ENTITY_INFORMATION_ENABLED: ${ENTITY_INFORMATION_ENABLED:-false}
     environment:
       PLATFORM_DEPLOYMENT_MODE: compose
+      REVIEW_ENVIRONMENT_ID: ${REVIEW_ENVIRONMENT_ID:?Missing deployment identity}
+      REVIEW_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:?Missing Compose project name}
+      REVIEW_GOC_SOURCE_SHA256: ${REVIEW_GOC_SOURCE_SHA256:?Missing GOC source fingerprint}
       BACKEND_HOST: 0.0.0.0
       BACKEND_PORT: "8000"
       BACKEND_RELOAD: "false"
@@ -98,6 +101,18 @@ services:
       GOC_CLIENT_TOKENS: '{"review":"${GOC_AUTH_CLIENT_KEY:?Set the dedicated GOC caller key}"}'
       GOC_VERIFY_URL: ${GOC_VERIFY_URL:?Set the full GOC findUserByToken URL}
       GOC_VERIFY_TIMEOUT: "5"
+      REVIEW_GOC_SOURCE_SHA256: ${REVIEW_GOC_SOURCE_SHA256:?Missing GOC source fingerprint}
+    # Refuse an endpoint-only override before this container accepts any tickets.
+    command:
+      - python
+      - -c
+      - |
+        import hashlib, os, sys
+        source = hashlib.sha256(os.environ["GOC_VERIFY_URL"].encode()).hexdigest()
+        if source != os.environ["REVIEW_GOC_SOURCE_SHA256"]:
+            sys.exit("GOC source fingerprint mismatch")
+        os.execv(sys.executable, [sys.executable, "-m", "uvicorn", "app.main:app",
+                 "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-proxy-headers"])
 
   document-service:
     <<: *platform

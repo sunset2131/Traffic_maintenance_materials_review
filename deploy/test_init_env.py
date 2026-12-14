@@ -1,5 +1,6 @@
 """Run with python3 -m unittest discover -s deploy from the project root."""
 import base64
+import hashlib
 import contextlib
 import io
 import json
@@ -38,7 +39,7 @@ class InitEnvTests(unittest.TestCase):
 
     def test_generated_pair_and_ip(self):
         for address in ("", "192.168.1.100"):
-            content, origin = init_env.render(DSN, address)
+            content, origin = init_env.render(DSN, address, "https://goc.test/verify")
             fields = dict(line.split("=", 1) for line in content.splitlines() if line and not line.startswith("#"))
             self.assertEqual(fields["DATABASE_URL"], f"'{DSN}'")
             self.assertEqual(fields["PUBLISH_ADDRESS"], address or "127.0.0.1")
@@ -56,7 +57,13 @@ class InitEnvTests(unittest.TestCase):
             self.assertIn("DOCUMENT_SERVICE_DEFAULT_TOKEN", fields["DOCUMENT_CLIENT_TOKENS"])
             self.assertNotIn("DOCUMENT_SERVICE_TOKEN", fields)
             self.assertNotIn("DOCUMENT_SERVICE_URL", fields)
-            self.assertNotIn(token, init_env.render(DSN, address)[0])
+            self.assertNotIn(token, init_env.render(DSN, address, "https://goc.test/verify")[0])
+
+    def test_reject_goc_credentials_and_interpolation(self):
+        for invalid in ("", "https://user@goc.test", "https://goc.test/?token=x",
+                        "http://goc.test/$PATH", "http://goc.test/\nx", "http://goc.test/'"):
+            with self.assertRaisesRegex(ValueError, "GOC"):
+                init_env.render(DSN, "", invalid)
 
     def test_invalid_input_never_reports_dsn(self):
         for dsn in ("", DSN.replace("db.local", "127.0.0.1"), DSN + "\nEVIL=1",
@@ -67,18 +74,18 @@ class InitEnvTests(unittest.TestCase):
                     DSN.replace("%23", "%Z0"), DSN.replace("/review", "/"),
                     DSN.replace("postgresql+psycopg", "postgresql")):
             with self.assertRaises(ValueError) as error:
-                init_env.render(dsn, "")
+                init_env.render(dsn, "", "https://goc.test/verify")
             self.assertNotIn("opaque", str(error.exception))
         for ip in ("0.0.0.0", "224.1.1.1", "host:8080", "10.0.0.1\nTLS_ENABLED=true", "255.255.255.255"):
             with self.assertRaises(ValueError):
-                init_env.render(DSN, ip)
+                init_env.render(DSN, ip, "https://goc.test/verify")
 
     @unittest.skipUnless(shutil.which("docker"), "Docker CLI not installed")
     def test_compose_resolves_private_file_and_isolates_callers(self):
         if subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
             self.skipTest("Compose plugin not installed")
-        content, origin = init_env.render(DSN, "192.168.1.100")
-        content = content.replace("GOC_VERIFY_URL=", "GOC_VERIFY_URL=https://goc.test/findUserByToken")
+        address = "https://goc.test/findUserByToken"
+        content, origin = init_env.render(DSN, "192.168.1.100", address)
         variables = re.findall(r"^(?:# )?([A-Z_0-9]+)=", content, re.M)
         env = {k: v for k, v in os.environ.items() if k not in variables and not k.startswith("COMPOSE_")}
         env["PLATFORM_DEPLOYMENT_MODE"] = "native"  # The Compose marker is not a user-selectable setting.
@@ -95,6 +102,10 @@ class InitEnvTests(unittest.TestCase):
         goc = services["goc-auth"]["environment"]
         self.assertEqual(json.loads(goc["GOC_CLIENT_TOKENS"])["review"], backend["GOC_AUTH_CLIENT_KEY"])
         self.assertNotIn("GOC_VERIFY_URL", backend)
+        self.assertEqual(backend["REVIEW_PROJECT_NAME"], "regulatory-review")
+        self.assertRegex(backend["REVIEW_ENVIRONMENT_ID"], r"^[0-9a-f]{32}$")
+        self.assertEqual(backend["REVIEW_GOC_SOURCE_SHA256"], hashlib.sha256(address.encode()).hexdigest())
+        self.assertEqual(goc["GOC_VERIFY_URL"], address)
         self.assertFalse(services["goc-auth"].get("ports"))
         for other in (frontend, services["document-service"]["environment"]):
             self.assertNotIn(backend["GOC_AUTH_CLIENT_KEY"], json.dumps(other))
@@ -130,7 +141,7 @@ class InitEnvTests(unittest.TestCase):
         capture = io.StringIO()
         with patch("sys.argv", ["init_env.py", "--output", str(self.target)]), \
                 patch.object(init_env, "getpass", return_value=DSN) as prompt, \
-                patch("builtins.input", return_value=""), \
+                patch("builtins.input", side_effect=["", "https://goc.test/findUserByToken"]), \
                 contextlib.redirect_stdout(capture), contextlib.redirect_stderr(capture):
             self.assertEqual(init_env.main(), 0)
             original = self.target.read_bytes()

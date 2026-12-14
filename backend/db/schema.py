@@ -29,8 +29,8 @@ def _check_environment(connection, *, bind=False):
     current = connection.execute(text(
         "SELECT environment_id, project_name, goc_source FROM platform_auth.deployment_identity"
     )).one_or_none()
-    if current is None and not any(expected):
-        # Local test databases and installations predating the R3 installer are unbound.
+    if current is None and not any(expected) and os.getenv("PLATFORM_DEPLOYMENT_MODE") != "compose":
+        # Standalone development and test databases can remain unbound.
         return
     if not all(expected) or not re.fullmatch("[0-9a-f]{64}", expected[2]):
         raise SchemaStateError("部署环境标识不完整，无法确认数据库归属。")

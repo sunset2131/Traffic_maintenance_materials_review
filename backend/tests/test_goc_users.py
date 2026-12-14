@@ -105,6 +105,15 @@ class GocUsers(unittest.TestCase):
         with self.assertRaises(SchemaStateError):
             require_current_schema(self.engine)
 
+    def test_compose_cannot_upgrade_or_start_without_an_environment(self):
+        with patch.dict(os.environ, {"PLATFORM_DEPLOYMENT_MODE": "compose"}):
+            with self.assertRaises(SchemaStateError):
+                upgrade_schema(self.engine)
+        upgrade_schema(self.engine)
+        with patch.dict(os.environ, {"PLATFORM_DEPLOYMENT_MODE": "compose"}):
+            with self.assertRaises(SchemaStateError):
+                require_current_schema(self.engine)
+
     def test_invalid_binding_aborts_entire_upgrade(self):
         with self.engine.begin() as db:
             db.execute(text("INSERT INTO platform_auth.goc_sessions VALUES "

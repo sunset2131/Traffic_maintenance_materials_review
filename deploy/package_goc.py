@@ -30,6 +30,8 @@ DEFAULTS = (
     "DOCUMENT_SERVICE_DEFAULT_TOKEN=",
     "GOC_AUTH_CLIENT_KEY=",
     "GOC_VERIFY_URL=",
+    "REVIEW_ENVIRONMENT_ID=",
+    "REVIEW_GOC_SOURCE_SHA256=",
     'DOCUMENT_CLIENT_TOKENS={"platform":"${DOCUMENT_SERVICE_DEFAULT_TOKEN:?Run python3 init_env.py}"}',
     "TLS_ENABLED=false",
 )
@@ -142,9 +144,9 @@ def verify_compose(root):
     env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST", "XDG_RUNTIME_DIR") if k in os.environ}
     sample = root / "test.env"
     initializer = runpy.run_path(str(deploy / "init_env.py"))
-    content, _ = initializer["render"]("postgresql+psycopg://test@db.invalid/test", "")
-    initializer["publish"](sample, content.replace(
-        "GOC_VERIFY_URL=", "GOC_VERIFY_URL=https://goc.invalid/user/passport/findUserByToken"))
+    content, _ = initializer["render"]("postgresql+psycopg://test@db.invalid/test", "",
+                                       "https://goc.invalid/user/passport/findUserByToken")
+    initializer["publish"](sample, content)
     rendered = subprocess.check_output(["docker", "compose", "--env-file", str(sample),
                                         "-f", "compose.yaml", "config", "--format", "json"],
                                        cwd=deploy, env=env)

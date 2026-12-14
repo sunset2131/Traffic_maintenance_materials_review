@@ -3,6 +3,7 @@
 import argparse
 import base64
 from getpass import GetPassWarning, getpass
+import hashlib
 from ipaddress import IPv4Address, ip_address
 import os
 from pathlib import Path
@@ -49,8 +50,16 @@ def validate_database_url(value):
         raise ValueError("容器内的回环地址指向容器自身，请填写容器可访问的数据库主机地址。")
 
 
-def render(database_url, address):
+def render(database_url, address, goc_url):
     validate_database_url(database_url)
+    try:
+        url = urlsplit(goc_url)
+        if (url.scheme not in ("http", "https") or not url.hostname or url.port == 0
+                or url.username is not None or not goc_url.isprintable()
+                or re.search(r"[\s'\\?#$]", goc_url)):
+            raise ValueError
+    except ValueError:
+        raise ValueError("请填写完整的 GOC 校验地址，不带凭据、参数或片段。") from None
     try:
         ip = IPv4Address(address.strip() or "127.0.0.1")
     except ValueError:
@@ -66,6 +75,9 @@ def render(database_url, address):
         "SETTINGS_ENCRYPTION_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii"),
         "DOCUMENT_SERVICE_DEFAULT_TOKEN": secrets.token_hex(32),
         "GOC_AUTH_CLIENT_KEY": secrets.token_hex(32),
+        "GOC_VERIFY_URL": f"'{goc_url}'",
+        "REVIEW_ENVIRONMENT_ID": secrets.token_hex(16),
+        "REVIEW_GOC_SOURCE_SHA256": hashlib.sha256(goc_url.encode()).hexdigest(),
     }
     lines = TEMPLATE.read_text(encoding="utf-8").splitlines()
     for i, line in enumerate(lines):
@@ -103,7 +115,7 @@ def main():
             warnings.simplefilter("error", GetPassWarning)
             db = getpass("PostgreSQL 连接串（输入不回显）：")
         address = input("服务器 IPv4（直接回车使用 127.0.0.1）：")
-        content, origin = render(db, address)
+        content, origin = render(db, address, input("GOC findUserByToken 完整地址（不带参数）：").strip())
         publish(path, content)
     except FileExistsError:
         print("配置文件已存在，未覆盖或重新生成密钥。请沿用并备份原配置。", file=sys.stderr)
@@ -117,7 +129,7 @@ def main():
     except OSError:
         print("无法创建私有配置。请检查目录、文件权限及文件系统的硬链接支持。", file=sys.stderr)
         return 1
-    print(f"已创建 {path}。启动前请填写 GOC_VERIFY_URL，菜单地址为 {origin}/smc/?isAddShsncToken=true。请妥善备份配置，不要分享文件内容。")
+    print(f"已创建 {path}。菜单地址为 {origin}/smc/?isAddShsncToken=true。请备份原配置，勿重新生成环境标识或分享文件内容。")
     return 0
 
 
