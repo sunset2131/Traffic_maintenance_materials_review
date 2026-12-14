@@ -41,7 +41,7 @@ def _acquire(prefix, count):
     return None
 
 
-def execute_model_request(messages, *, purpose, deadline=None, before_send=None):
+def execute_model_request(messages, *, purpose, deadline=None):
     if purpose not in PURPOSES:
         raise ModelRequestError("INVALID_REQUEST")
     end = min(request_deadline(), deadline if deadline is not None else float("inf"))
@@ -64,8 +64,6 @@ def execute_model_request(messages, *, purpose, deadline=None, before_send=None)
             source, output = Path(temporary)/"request.json", Path(temporary)/"response.json"
             source.write_text(json.dumps(dict(messages=messages, purpose=purpose, deadline=end),
                                          ensure_ascii=False, allow_nan=False), encoding="utf-8")
-            if before_send:
-                before_send()
             with OwnedProcess("ai", [str(source), str(output)], settings={},
                               input_timeout=min(10, remaining(end))) as process:
                 process.wait(remaining(end))

@@ -1,3 +1,12 @@
+from unittest.mock import patch
+from types import SimpleNamespace
+from concurrent.futures import ThreadPoolExecutor
+import json
+
+from pipeline import material_index, ai_decision, ai_extractor
+from services import handover_profile
+
+
 import time
 import httpx
 import pytest
@@ -24,15 +33,6 @@ def test_no_send_past_deadline():
     with pytest.raises(client.ModelRequestError, match="BUDGET_EXHAUSTED"):
         client.send([], "probe", time.monotonic()-1, "a"*64,
                     transport=httpx.MockTransport(lambda r: pytest.fail("expired")))
-
-
-from unittest.mock import patch
-from types import SimpleNamespace
-from concurrent.futures import ThreadPoolExecutor
-import json
-
-from pipeline import material_index, ai_decision, ai_extractor
-from services import handover_profile
 
 
 def completion(data):
@@ -111,3 +111,11 @@ def test_prefill_needs_deployment_approval_and_closed_vocabulary():
             assert chosen is (candidates[1] if type(index) is int and index == 1 else None)
             assert send.call_args.kwargs["purpose"] == "handover_prefill"
             assert "private" not in str(send.call_args)
+
+
+def test_scoring_reference_is_bound_to_its_own_document():
+    body = "--- a.txt ---\nfirst\n\n--- b.txt ---\nsecond"
+    assert ai_decision._has_reference("a.txt", "first", body)
+    assert not ai_decision._has_reference("b.txt", "first", body)
+    assert not ai_decision._has_reference("a", "first", body)
+    assert "syntheticSecret" not in str(ai_decision._scrub_payload({"evidence":"password=syntheticSecret"}))

@@ -10,7 +10,6 @@
 - 输出标准化：{found, value, source, evidence, confidence}，支持可解释性与来源追溯；
   found/value 必填保持，source/evidence/confidence 可选，prescreen 仅读 found 不受影响。
 """
-import json
 import logging
 import re
 
@@ -19,6 +18,7 @@ from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
 from services.document_service_client import DocumentServiceError
 from services.handover_security import scrub_secret
+from .material_security import scrub_classification_text
 
 from .ai_client import ModelRequestError, create_chat_completion, validated_request
 
@@ -191,7 +191,7 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
 
     for _, doc, _score, _density in scored_docs:
         file_name = doc.get("file_name", "")
-        content, _findings = scrub_secret(str(doc.get("content", "")))
+        content = scrub_classification_text(str(doc.get("content", "")))
         if not content.strip():
             continue
 
@@ -274,7 +274,7 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
         return {f: _empty_entry() for f in required_fields}
 
     # 拼接文档前先按当前检查项字段相关性排序，避免关键材料被长文档截断挤出上下文。
-    joined = _build_evidence_text(docs, required_fields, synonyms or {})
+    joined = scrub_classification_text(_build_evidence_text(docs, required_fields, synonyms or {}))
     text, _was_truncated = truncate_text(joined, setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
 
     field_prompt = build_field_prompt(required_fields, synonyms or {})
@@ -576,18 +576,3 @@ def _norm_source(value) -> str:
 
 def _norm_body(value) -> str:
     return re.sub(r"\s+", "", str(value or ""))
-
-
-def _parse_ai_json(raw: str) -> dict:
-    """
-    从 AI 返回值中提取 JSON：去掉 markdown 代码块标记 → json.loads。
-    失败返回空 dict，由上层重试。
-    """
-    # 去掉 ```json ... ``` 包裹
-    match = re.search(r"\{[\s\S]*\}", raw)
-    if not match:
-        return {}
-    try:
-        return json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return {}

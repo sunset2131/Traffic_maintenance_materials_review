@@ -3,10 +3,10 @@ from services.ai_execution import execute_model_request, request_deadline
 from services.aios_client import ModelRequestError, strict_json
 
 
-def create_chat_completion(*, messages, purpose, attempt=1, deadline=None, before_send=None):
+def create_chat_completion(*, messages, purpose, attempt=1, deadline=None):
     if purpose.startswith("extract:"):
         purpose = "extract"
-    return execute_model_request(messages, purpose=purpose, deadline=deadline, before_send=before_send)
+    return execute_model_request(messages, purpose=purpose, deadline=deadline)
 
 
 def validated_request(send, purpose, messages, validate, attempts):

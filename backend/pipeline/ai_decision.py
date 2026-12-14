@@ -11,7 +11,8 @@ from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH, setting, settings_scope
 from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
 
-from .ai_client import ModelRequestError, create_chat_completion, validated_request
+from .ai_client import create_chat_completion, validated_request
+from .material_security import scrub_classification_text
 
 logger = logging.getLogger(__name__)
 
@@ -160,15 +161,21 @@ def _validate_decision(raw: dict) -> dict:
     return raw
 
 
-def _parse_decision_json(raw: str) -> dict:
-    """从 AI 返回值中提取 JSON（同 extractor 中的逻辑）"""
-    match = re.search(r"\{[\s\S]*\}", raw)
-    if not match:
-        return {}
-    try:
-        return json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return {}
+def _scrub_payload(value):
+    if isinstance(value, dict):
+        return {scrub_classification_text(k): _scrub_payload(v) for k,v in value.items()}
+    if isinstance(value, list):
+        return [_scrub_payload(v) for v in value]
+    return scrub_classification_text(value) if isinstance(value,str) else value
+
+
+def _has_reference(source, quote, evidence):
+    if not isinstance(source, str) or not source.strip() or not isinstance(quote, str) or not quote.strip():
+        return False
+    parts = re.split(r"(?m)^--- (.+?) ---\r?$", evidence)
+    return any(source in {title, title.replace(chr(92), "/").split("/")[-1]}
+               and _norm(quote) in _norm(body)
+               for title,body in zip(parts[1::2], parts[2::2]))
 
 
 def _request_ai_score(
@@ -183,7 +190,7 @@ def _request_ai_score(
 ) -> dict:
     """请求 AI 输出除完整性基础分外的评分依据，并允许语义补全建议。"""
     required_fields = check_item.get("required_fields", [])
-    evidence_text, _ = truncate_text(evidence or "", setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
+    evidence_text, _ = truncate_text(scrub_classification_text(evidence or ""), setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
 
     payload = {
         "item_name": check_item.get("name", ""),
@@ -221,7 +228,7 @@ def _request_ai_score(
         "语义疑点、待核实事项及普通提醒同样不得作为重大风险扣分或间接把分数压到不通过；扣分须有明确证据。reason只描述证据与不足，不自行宣布通过或不通过，由程序统一生成最终结论。\n"
         "若发现未关闭故障、遗留问题、安全风险、重大缺陷，应降低 defect_risk 分数并写入 deductions。\n\n"
         "【结构化输入】\n"
-        f"{json.dumps(payload, ensure_ascii=False)}\n\n"
+        f"{json.dumps(_scrub_payload(payload), ensure_ascii=False)}\n\n"
         "【材料证据】\n"
         f"{evidence_text}"
     )
@@ -237,9 +244,7 @@ def _request_ai_score(
                     raise ValueError
                 source, quote = ref.get("source"), ref.get("evidence")
                 if ref[flag] or source or quote:
-                    if (not isinstance(source, str) or not source.strip() or source not in evidence_text
-                            or not isinstance(quote, str) or not quote.strip()
-                            or _norm(quote) not in _norm(evidence_text)):
+                    if not _has_reference(source, quote, evidence_text):
                         raise ValueError
         return result
 

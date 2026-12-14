@@ -36,11 +36,10 @@ def main():
 
 
 def _configure_worker_targets(bootstrap_targets):
-    from services.runtime_settings.boundary import configure_bootstrap_targets, restore_bootstrap_targets
+    from services.runtime_settings.boundary import restore_bootstrap_targets
 
     if bootstrap_targets is not None:
         restore_bootstrap_targets(bootstrap_targets)
-        return
 
 
 def _run(operation, *arguments):
