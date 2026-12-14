@@ -47,7 +47,7 @@ async function check(browser) {
         return route.fulfill({ status: 409, json: { detail: { code: 'GOC_IDENTITY_CONFLICT' } } })
       }
       account = ticket
-      tag = 'b'.repeat(32)
+      tag = (account === 'alice' ? 'a' : 'b').repeat(32)
     }
     if (p === '/smc_api/auth/logout') {
       assert.equal(request.method(), 'POST')
@@ -59,7 +59,7 @@ async function check(browser) {
       const json = account ? {
         state: 'authenticated', username: account, display_name: account, user_id: account === 'alice' ? '101' : '102',
       } : { state: 'anonymous' }
-      const header = tagOverride && p !== '/smc_api/auth/goc' ? tag : tagOverride ?? tag
+      const header = tagOverride?.path === p ? tagOverride.value : tag
       return route.fulfill({ json, headers: account && header ? { 'X-Upload-Session-Tag': header } : {} })
     }
     if (p === '/smc_api/review-uploads' || p.includes('/review-uploads/active')) {
@@ -230,16 +230,24 @@ async function check(browser) {
     assert.deepEqual(attemptHeaders.splice(0), expected.map(() => attemptTag))
     console.log('PASS in-flight upload:', scenario)
   }
-  for (const viaMenu of [false, true]) {
+  for (const [path, value] of [
+    ['/smc_api/auth/session', ''],
+    ['/smc_api/auth/session', 'malformed'],
+    ['/smc_api/auth/goc', ''],
+    ['/smc_api/auth/goc', 'malformed'],
+  ]) {
+    const viaMenu = path === '/smc_api/auth/goc'
     let previousTab
     if (viaMenu) {
-      // Only the exchange loses its header. The old tab can still query the new session.
+      // Only the exchange header is affected. The old tab can still query the new session.
+      account = 'bob'
+      tag = 'b'.repeat(32)
       previousTab = await context.newPage()
       await previousTab.goto(entry)
       await previousTab.getByRole('button', { name: 'bob 账号操作' }).waitFor({ timeout: 7000 })
     }
     await seed(tag)
-    tagOverride = viaMenu ? 'malformed' : ''
+    tagOverride = { path, value }
     const ticketsBefore = ticketCount
     await a.goto(entry + (viaMenu ? '?snc-token=alice' : ''))
     await a.waitForLoadState('networkidle')
@@ -255,6 +263,7 @@ async function check(browser) {
     await a.getByRole('button', { name: '投递纳管材料' }).waitFor()
     assert.equal(ticketCount, ticketsBefore + Number(viaMenu), 'retry must not exchange a second ticket')
     assert.deepEqual(uploads, [])
+    console.log('PASS', path, value || 'missing', 'tag and retry')
   }
   console.log('PASS missing and malformed tags block upload until authenticated retry')
   await a.evaluate(() => history.pushState(history.state, '', '?view=synthetic'))
