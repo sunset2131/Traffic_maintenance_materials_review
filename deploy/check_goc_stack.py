@@ -97,8 +97,15 @@ def test_http(origin, mock, cert, *, profiles=False):
     request("/smc/settings")
     check(launch("alice")["username"] == "alice", "Alice")
     old = next(iter(jar)).value
+    old_tag = next(iter(upload_tags)) if profiles else None
     request("/smc_api/systems")
     check(launch("bob")["username"] == "bob", "Bob")
+    if profiles:
+        stale = {"X-Expected-Upload-Session": old_tag}
+        _, rejected = request("/smc_api/review-uploads", 409, {}, headers=stale)
+        check(json.loads(rejected)["detail"]["code"] == "UPLOAD_SESSION_CHANGED",
+              "stale upload blocked through Nginx")
+        print("PASS previous session cannot start an upload with the new cookie")
     check(launch("missing")["username"] == "bob", "restore")
     request("/smc_api/systems", 401, headers={"Cookie": "goc_review_session=" + old})
     request("/smc_api/auth/login", 404, {})
@@ -112,7 +119,7 @@ def test_http(origin, mock, cert, *, profiles=False):
     request("/smc_api/auth/logout", 200, {})
     anonymous()
     print("PASS TLS, GOC menu, sessions, user switch, rejection, failure recovery and logout")
-    return old
+    return old, upload_tags
 
 
 def run(folder, source, args):
@@ -189,7 +196,7 @@ def run(folder, source, args):
         compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "100")
         compose("exec", "-T", "edge", "nginx", "-t")
         mock = "http://" + compose("port", "mock-goc", "8000").strip()
-        old = test_http(origin, mock, cert, profiles=args.verify_profiles)
+        old, upload_tags = test_http(origin, mock, cert, profiles=args.verify_profiles)
         if args.verify_profiles:
             counts = compose("exec", "-T", "pg", "psql", "-U", "postgres", "-Atc",
                              "SELECT count(*),count(*) FILTER (WHERE (username,goc_user_id) IN "
@@ -199,7 +206,7 @@ def run(folder, source, args):
             print("PASS two profiles across three sign-ins, distinct upload tags, no session after logout")
         logs = compose("logs", "--no-color").lower()
         check(all(s not in logs for s in (old.lower(), "snc-token=", "mock+/", "mock%2b%2f",
-                                           db_password, "mock-certification")), "log privacy")
+                                           db_password, "mock-certification", *upload_tags)), "log privacy")
         print("PASS isolated PostgreSQL migration, Nginx config and log privacy")
     finally:
         failed = sys.exc_info()[0] is not None
