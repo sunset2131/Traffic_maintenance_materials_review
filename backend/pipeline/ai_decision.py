@@ -179,14 +179,26 @@ def scoring_evidence(docs):
     return "\n\n".join(chunks)
 
 
+_QUOTE_TRANSLATION = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
+_QUOTE_TRANSLATION.update(str.maketrans("−—–", "---"))
+
+
+def _quote_text(text):
+    # Unlike field names, quotations must retain punctuation and numeric signs.
+    return "".join(text.translate(_QUOTE_TRANSLATION).split()).lower()
+
+
 def _has_reference(source, quote, evidence):
     if not isinstance(source, str) or not source.strip() or not isinstance(quote, str) or not quote.strip():
         return False
     parts = re.split(r"(?m)^--- (.+?) ---\r?$", evidence)
-    # Only ignore layout whitespace. Field-name normalization strips minus signs.
-    needle = "".join(quote.split())
+    needle = _quote_text(quote)
+    # A quote starting or ending inside a signed or decimal number can flip its meaning.
+    left = r"(?<![\d+\-])(?<!\d\.)" if needle[0].isdigit() else ""
+    right = r"(?!\d|\.\d)" if needle[-1].isdigit() else ""
+    pattern = re.compile(left + re.escape(needle) + right)
     return any(source in {title, title.replace("\\", "/").split("/")[-1]}
-               and needle in "".join(body.split())
+               and pattern.search(_quote_text(body))
                for title, body in zip(parts[1::2], parts[2::2]))
 
 
@@ -224,6 +236,7 @@ def _request_ai_score(
         "你是交维材料 AI 评分决策模块。请基于证据评分，不要臆测。\n"
         "程序已负责总分汇总、pass 判定和 score_level 判定，你不要输出 pass 或总分。\n"
         "你可以对缺失字段做语义复核：如果材料中存在等价表达，请在 semantic_matches 中说明，必须给出 source/evidence/reason。\n"
+        "引用时 source 填材料标题中的文件名，evidence 逐字摘录该文件正文的连续原文，保留完整数值、正负号和小数点，不引用文件分隔行。\n"
         "必须逐条按 semantic_criteria 检查内容是否清楚、具体、完整、可执行，不能因关键词出现就判合格。输出 semantic_findings；不足时引用原文并说明缺少什么，材料未提供时明确标记 adequate=false。semantic_findings.field 必须使用检查项配置中的字段原名。\n"
         "关键字段必须提供，但关键字段存在疑点不等于关键语义问题。只有字段属于 semantic_critical_fields、证据能明确证明问题且实际影响交维时，才可阻断。每条不足须输出 certainty（confirmed或uncertain）和 impact（基于所引原文说明具体交维影响，无法确认则为空）。疑似、可能、建议核实等推测只能标为uncertain并预警；不得把数字URL路径、陌生命名、描述简略直接当作无效或测试数据。完整URL中的数字路径可以合法；地址单元格只有数字且无法识别主机或服务地址时，应基于该事实说明地址信息不足，不能推断生产服务不可用。明确空白、模板占位、不可识别地址或材料明确说明配置未完成，可按实际影响判断。不得进行联网探测或假定生产环境。\n"
         "请只返回 JSON 对象，结构如下：\n"
@@ -330,7 +343,7 @@ def _apply_ai_semantic_matches(
         source = _to_text(match.get("source"))
         if not (value and evidence and source):
             continue
-        if _norm(evidence) not in _norm(evidence_text):
+        if not _has_reference(source, evidence, evidence_text):
             continue
         fields[field] = {
             "found": True,
@@ -502,7 +515,6 @@ def _verified_semantic_findings(
     semantic_critical_fields: list[str],
 ) -> list[dict]:
     verified = []
-    normalized_source = _norm(evidence_text)
     for finding in findings:
         if not isinstance(finding, dict) or finding.get("adequate") is not False:
             continue
@@ -512,7 +524,7 @@ def _verified_semantic_findings(
         source = _to_text(finding.get("source"))
         if not (field and issue and evidence and source):
             continue
-        if _norm(evidence) not in normalized_source:
+        if not _has_reference(source, evidence, evidence_text):
             continue
         certainty = _to_text(finding.get("certainty"))
         impact = _to_text(finding.get("impact")) or ""

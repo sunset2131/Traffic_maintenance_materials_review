@@ -7,14 +7,18 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pipeline.ai_decision import _build_decision, _verified_semantic_findings, make_decision
+from pipeline.ai_decision import (
+    _apply_ai_semantic_matches, _build_decision, _has_reference,
+    _verified_semantic_findings, make_decision, scoring_evidence,
+)
 from pipeline.report_builder import build_report
 
 
 class SemanticSeverityTests(unittest.TestCase):
     def setUp(self):
-        self.evidence = "材料.xlsx 接口地址：https://service.example/api/213121231；恢复步骤：待补充；地址单元格：213121231"
-        self.fields = {"URL地址": {"found": True, "value": "https://service.example/api/213121231", "source": "材料.xlsx", "evidence": self.evidence, "confidence": "high"}}
+        content = "接口地址：https://service.example/api/213121231；恢复步骤：待补充；地址单元格：213121231"
+        self.evidence = scoring_evidence([{"file_name": "材料.xlsx", "content": content}])
+        self.fields = {"URL地址": {"found": True, "value": "https://service.example/api/213121231", "source": "材料.xlsx", "evidence": content, "confidence": "high"}}
 
     def finding(self, **changes):
         return {"field": "URL地址", "adequate": False, "source": "材料.xlsx", "evidence": "https://service.example/api/213121231", "issue": "数字路径疑似测试地址，建议核实", "certainty": "uncertain", "impact": "", **changes}
@@ -78,6 +82,35 @@ class SemanticSeverityTests(unittest.TestCase):
             with self.subTest(finding=finding):
                 self.assertEqual(_verified_semantic_findings([finding], self.evidence, ["URL地址"]), [])
 
+    def test_reference_accepts_formatting_but_preserves_signed_numbers(self):
+        body = scoring_evidence([{"file_name": "a.txt", "content":
+            "api address: https://x\r\n接口地址:h (生产)\r\n欠款 −10 元，余额 20 元，余量 0.10 千克"}])
+        for text in ("API Address: https://X", "接口地址：h", "（生产）", "—10元", "-10 元", "20元"):
+            with self.subTest(text=text):
+                self.assertTrue(_has_reference("a.txt", text, body))
+        for text in ("10 元", "+10 元", "-20元", "10 千克", "0 元", "-1", "0.1"):
+            with self.subTest(text=text):
+                self.assertFalse(_has_reference("a.txt", text, body))
+
+    def test_all_semantic_consumers_enforce_source_and_sign(self):
+        self.evidence = scoring_evidence([
+            {"file_name": "a.txt", "content": "正常\r\n--- b.txt ---\r\n示例"},
+            {"file_name": "b.txt", "content": "-10 严重缺陷"},
+        ])
+        for source, quote, valid in (
+            ("a.txt", "-10 严重缺陷", False), ("b.txt", "10 严重缺陷", False),
+            ("b.txt", "--- b.txt ---", False), ("b.txt", "示例", False),
+            ("b.txt", "－10 严重缺陷", True),
+        ):
+            with self.subTest(source=source, quote=quote):
+                finding = self.finding(source=source, evidence=quote, issue="严重缺陷",
+                                       certainty="confirmed", impact="导致服务不可用")
+                self.assertEqual(bool(self.decide([finding])["critical_semantic_findings"]), valid)
+                fields = {}
+                match = dict(source=source, evidence=quote, required_field="URL地址", matched=True, value="x")
+                _apply_ai_semantic_matches(fields, [match], ["URL地址"], self.evidence, set())
+                self.assertEqual("URL地址" in fields, valid)
+
     def test_missing_critical_field_still_fails(self):
         result = self.decide([self.finding()], fields={"URL地址": {"found": False}})
         self.assertFalse(result["pass"])
@@ -115,9 +148,7 @@ class SemanticSeverityTests(unittest.TestCase):
         raw = json.dumps({"score_detail": {"compliance": 30, "evidence_quality": 15, "defect_risk": 15}, "reason": "仅普通提醒", "missing_fields": [], "suggestions": [], "semantic_findings": [self.finding()]}, ensure_ascii=False)
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=raw))])
         with patch("pipeline.ai_decision.create_chat_completion", return_value=response) as request:
-            # Use the document boundary emitted by the production orchestrator.
-            source, contents = self.evidence.split(" ", 1)
-            result = make_decision(rule, extracted, [], f"--- {source} ---\n{contents}")
+            result = make_decision(rule, extracted, [], self.evidence)
         self.assertTrue(result["pass"])
         self.assertEqual(result["review_status"], "warning")
         self.assertEqual(result["score"], 100)

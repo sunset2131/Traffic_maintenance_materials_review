@@ -32,7 +32,9 @@ def test_extract_is_normalized_and_never_exposes_item_name():
         assert "private-name" not in str(request.call_args)
 
 
-def test_busy_global_slot_releases_purpose_and_times_out_without_child():
+def test_busy_global_slot_releases_purpose_and_times_out_without_child(monkeypatch, tmp_path):
+    # Isolate this test's named mutex from other checkouts and concurrent test runs.
+    monkeypatch.setattr("services.process_control.DATABASE_URL", str(tmp_path))
     slot = execution.InstanceLock("ai-global-0")
     assert slot.acquire()
     try:
