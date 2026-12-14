@@ -41,10 +41,13 @@ api.interceptors.response.use(response => response, async (error) => {
 
 // 只有业务接口返回 401 才说明平台会话失效；403 可能是同源/权限校验，不能据此反复恢复会话。
 // /auth/* 自身的失败由登录门禁处理，避免互相触发刷新。
+// AIOS_* 是适配器或上游鉴权的脱敏错误码，不属于平台登录凭证，不能据此刷新或清空登录。
 export function observeBusinessAuthFailure(onFailure) {
   const interceptor = api.interceptors.response.use(undefined, (error) => {
     const path = error.config?.url || ''
-    if (!path.startsWith('/auth/') && error.response?.status === 401) onFailure()
+    const code = error.response?.data?.detail?.code
+    const upstreamAios = typeof code === 'string' && code.startsWith('AIOS_')
+    if (!path.startsWith('/auth/') && error.response?.status === 401 && !upstreamAios) onFailure()
     throw error
   })
   return () => api.interceptors.response.eject(interceptor)

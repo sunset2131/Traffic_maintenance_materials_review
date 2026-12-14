@@ -140,6 +140,8 @@ async def _run_document_probe(group, payload, client, runtime, request):
 
 def _run_probe(group, payload, client, runtime):
     with _probe_slot(client):
+        if group == "review_ai" and payload != {"mode": "saved"}:
+            raise SettingsError("仅支持固定的 AIOS 试调。")
         values = runtime.probe_values(group, payload.get("mode", "saved"), payload.get("changes"))
         recipient = payload.get("recipient")
         if recipient is not None and (not isinstance(recipient, str) or len(recipient) > 320):

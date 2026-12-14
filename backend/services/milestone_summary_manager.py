@@ -13,6 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, load_only
 
 from config import NOTIFICATION_ENABLED, setting, settings_scope
+from services.summary_lease import authorized
 from services.notification_service import send_review_run_notification
 from db.models import ReviewMilestoneSummary, ReviewRun
 from db.transactions import begin_write
@@ -33,6 +34,7 @@ def discard_pending_notifications(db: Session) -> None:
     db.execute(
         update(ReviewMilestoneSummary)
         .where(
+            authorized(ReviewMilestoneSummary),
             ReviewMilestoneSummary.notification_requested.is_(True),
             ReviewMilestoneSummary.notification_dispatched.is_(False),
         )
@@ -103,7 +105,7 @@ class MilestoneSummaryManager:
                 try:
                     with settings_scope(values):
                         process_milestone_summary(self._session_factory, summary_id)
-                    self._dispatch_terminal_notification(summary_id)
+                    self._dispatch_terminal_notification(summary_id.row_id)
                 except Exception:
                     logger.exception("里程碑摘要处理失败: summary_id=%s", summary_id)
         except Exception:
@@ -114,7 +116,7 @@ class MilestoneSummaryManager:
     def _dispatch_terminal_notification(self, summary_id: int) -> None:
         with self._session_factory() as db:
             begin_write(db)
-            summary = db.get(ReviewMilestoneSummary, summary_id)
+            summary = db.scalar(select(ReviewMilestoneSummary).where(ReviewMilestoneSummary.id == summary_id, authorized(ReviewMilestoneSummary)).with_for_update())
             if (
                 summary is None or not summary.notification_requested or summary.notification_dispatched
                 or summary.status not in {"ready", "failed"}
@@ -157,6 +159,7 @@ class MilestoneSummaryManager:
             pending = db.execute(
                 select(ReviewMilestoneSummary.id)
                 .where(
+                    authorized(ReviewMilestoneSummary),
                     ReviewMilestoneSummary.notification_requested.is_(True),
                     ReviewMilestoneSummary.notification_dispatched.is_(False),
                     ReviewMilestoneSummary.status.in_(("ready", "failed")),
@@ -175,7 +178,7 @@ class MilestoneSummaryManager:
                     ReviewMilestoneSummary,
                     ReviewMilestoneSummary.review_run_id == ReviewRun.id,
                 )
-                .where(ReviewMilestoneSummary.id.is_(None))
+                .where(ReviewRun.ai_quarantined.is_(False), ReviewMilestoneSummary.id.is_(None))
                 .order_by(ReviewRun.id)
                 .limit(limit)
             ).scalars().all()
@@ -192,7 +195,7 @@ class MilestoneSummaryManager:
                         ReviewMilestoneSummary.review_run_id == ReviewRun.id,
                     )
                     .where(
-                        ReviewRun.id.in_(missing_ids),
+                        ReviewRun.ai_quarantined.is_(False), ReviewRun.id.in_(missing_ids),
                         ReviewMilestoneSummary.id.is_(None),
                     )
                     .order_by(ReviewRun.id)
@@ -210,7 +213,7 @@ class MilestoneSummaryManager:
 
     def _upgrade_legacy_batch(self, limit: int = 100) -> None:
         with self._session_factory() as db:
-            candidate = db.scalar(select(ReviewMilestoneSummary.id).where(ReviewMilestoneSummary.prompt_version.is_distinct_from(PROMPT_VERSION), ReviewMilestoneSummary.requested_prompt_version.is_distinct_from(PROMPT_VERSION), (ReviewMilestoneSummary.status != "generating") | (ReviewMilestoneSummary.lease_expires_at.is_(None)) | (ReviewMilestoneSummary.lease_expires_at <= datetime.utcnow())).limit(1))
+            candidate = db.scalar(select(ReviewMilestoneSummary.id).where(authorized(ReviewMilestoneSummary), ReviewMilestoneSummary.status == "ready", ReviewMilestoneSummary.prompt_version.is_distinct_from(PROMPT_VERSION), ReviewMilestoneSummary.requested_prompt_version.is_distinct_from(PROMPT_VERSION), (ReviewMilestoneSummary.status != "generating") | (ReviewMilestoneSummary.lease_expires_at.is_(None)) | (ReviewMilestoneSummary.lease_expires_at <= datetime.utcnow())).limit(1))
             if candidate is None:
                 return
         with self._session_factory() as db:
@@ -221,6 +224,7 @@ class MilestoneSummaryManager:
                     select(ReviewMilestoneSummary, ReviewRun.merged_report_json)
                     .join(ReviewRun, ReviewRun.id == ReviewMilestoneSummary.review_run_id)
                     .where(
+                        ReviewRun.ai_quarantined.is_(False), ReviewMilestoneSummary.status == "ready",
                         (ReviewMilestoneSummary.prompt_version.is_(None))
                         | (ReviewMilestoneSummary.prompt_version != PROMPT_VERSION),
                         (ReviewMilestoneSummary.requested_prompt_version.is_(None))
@@ -252,7 +256,7 @@ class MilestoneSummaryManager:
 
     def _recover_expired_claims(self) -> None:
         with self._session_factory() as db:
-            candidate = db.scalar(select(ReviewMilestoneSummary.id).where(ReviewMilestoneSummary.status == "generating", (ReviewMilestoneSummary.lease_expires_at.is_(None)) | (ReviewMilestoneSummary.lease_expires_at <= datetime.utcnow())).limit(1))
+            candidate = db.scalar(select(ReviewMilestoneSummary.id).where(authorized(ReviewMilestoneSummary), ReviewMilestoneSummary.status == "generating", (ReviewMilestoneSummary.lease_expires_at.is_(None)) | (ReviewMilestoneSummary.lease_expires_at <= datetime.utcnow())).limit(1))
             if candidate is None:
                 return
         with self._session_factory() as db:
@@ -260,7 +264,7 @@ class MilestoneSummaryManager:
             now = datetime.utcnow()
             expired = db.execute(
                 select(ReviewMilestoneSummary).where(
-                    ReviewMilestoneSummary.status == "generating",
+                    authorized(ReviewMilestoneSummary), ReviewMilestoneSummary.status == "generating",
                     (ReviewMilestoneSummary.lease_expires_at.is_(None))
                     | (ReviewMilestoneSummary.lease_expires_at <= now),
                 )
@@ -270,11 +274,8 @@ class MilestoneSummaryManager:
             for row in expired:
                 row.lease_expires_at = None
                 row.updated_at = now
-                if row.attempt_count >= MAX_ATTEMPTS:
-                    row.status = "failed"
-                    row.error_code = "MILESTONE_WORKER_INTERRUPTED"
-                    row.error_summary = "进度说明生成中断，请手动重试。"
-                else:
-                    row.status = "pending"
-                    row.next_attempt_at = now
+                row.status = "failed"
+                row.error_code = "MILESTONE_WORKER_INTERRUPTED"
+                row.error_summary = "进度说明生成中断，请手动重试。"
+                row.next_attempt_at = None
             db.commit()

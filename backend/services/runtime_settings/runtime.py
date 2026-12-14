@@ -27,9 +27,7 @@ from .env_file import read_env_file, save_env, update_text
 
 
 TARGETS = {
-    "AI_BASE_URL": ("AI_API_KEY",),
     "SMTP_HOST": ("SMTP_PASSWORD",),
-    "HANDOVER_PROFILE_AI_BASE_URL": ("HANDOVER_PROFILE_AI_API_KEY",),
 }
 DOCUMENT_GROUP = "document_tools"
 # Authenticate URL and token records under a separate name from raw credentials.
@@ -78,7 +76,7 @@ class SettingsRuntime:
     def _values(self, environment, rows, *, draft_credential=None):
         overrides = {}
         for row in rows.values():
-            overrides.update(row["values_json"])
+            overrides.update({k:v for k,v in row["values_json"].items() if k in FIELDS})
             if TOKEN_FIELD in row["values_json"]:
                 overrides[TOKEN_FIELD] = None
             for key, ciphertext in row["secrets_json"].items():
@@ -192,7 +190,8 @@ class SettingsRuntime:
     def view(self):
         with self.lock:
             built = self._read_built_values()
-            return {"deployment_mode": self.deployment_mode, "groups": [{
+            from .probes import aios_status
+            return {"aios": aios_status(), "deployment_mode": self.deployment_mode, "groups": [{
                 "key": group, "label": label, "version": self._group_version(group),
                 "effective_version": self._version(group, self.effective, self.sources),
                 "file_version": self._token(self.environment.content),
@@ -385,6 +384,8 @@ class SettingsRuntime:
                 raise SettingsError("ZIP 编码不可识别。", fields={"ZIP_FILENAME_ENCODING": "不支持此编码。"}) from None
 
     def save(self, group, payload, client):
+        if group == "review_ai":
+            raise SettingsError("AIOS 仅支持部署配置。")
         edits = self._instructions(group, payload.get("changes"))
         with self.lock:
             self.refresh()
@@ -464,6 +465,10 @@ class SettingsRuntime:
 
     def probe_values(self, group, mode, raw_edits):
         with self.lock:
+            if group == "review_ai":
+                if mode != "saved" or raw_edits is not None:
+                    raise SettingsError("AIOS 不支持草稿试调。")
+                return {}
             if group not in GROUPS or mode not in ("saved", "draft"):
                 raise SettingsError("设置测试参数无效。")
             if mode == "saved" or not raw_edits:

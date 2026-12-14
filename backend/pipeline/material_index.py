@@ -10,9 +10,9 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 
-from config import AI_API_KEY, AI_MAX_RETRIES, MATERIAL_CLASSIFICATION_CHUNK_SIZE, MATERIAL_CLASSIFICATION_CONCURRENCY, MATERIAL_CLASSIFICATION_MAX_CHUNKS, document_service_settings, setting, settings_scope, settings_values
+from config import AI_MAX_RETRIES, MATERIAL_CLASSIFICATION_CHUNK_SIZE, MATERIAL_CLASSIFICATION_CONCURRENCY, MATERIAL_CLASSIFICATION_MAX_CHUNKS, document_service_settings, setting, settings_scope, settings_values
 from services.document_service_client import DocumentServiceError
-from .ai_client import create_chat_completion
+from .ai_client import ModelRequestError, create_chat_completion, validated_request
 from .material_security import scrub_classification_text
 
 from .doc_parser import material_parse_error_hint, parse_material_directory, SUPPORTED_EXTS
@@ -121,8 +121,6 @@ class MaterialIndex:
 
     @settings_scope()
     def classify_with_ai(self) -> None:
-        if not setting("AI_API_KEY", AI_API_KEY):
-            return
         chunk_size = setting("MATERIAL_CLASSIFICATION_CHUNK_SIZE", MATERIAL_CLASSIFICATION_CHUNK_SIZE)
         max_chunks = setting("MATERIAL_CLASSIFICATION_MAX_CHUNKS", MATERIAL_CLASSIFICATION_MAX_CHUNKS)
         retries = max(1, setting("AI_MAX_RETRIES", AI_MAX_RETRIES))
@@ -132,7 +130,7 @@ class MaterialIndex:
         current = []
         size = 0
         for position, block in enumerate(self.blocks):
-            if not block.get("content"):
+            if not str(block.get("content") or "").strip():
                 continue
             if set(block["categories"]) == {"intro"}:
                 continue
@@ -154,32 +152,28 @@ class MaterialIndex:
         if current:
             batches.append(current)
         if len(batches) > max_chunks:
-            skipped = [entry for batch in batches[max_chunks:] for entry in batch]
-            locations = "、".join(f"{entry['file']}#{entry['id']}" for entry in skipped[:8])
-            self.warnings.append(f"分类预览超过处理上限，{len(skipped)} 个未处理块保留规则分类：{locations}。")
-            batches = batches[:max_chunks]
+            raise ModelRequestError("AI_CLASSIFICATION_LIMIT")
 
         def classify_batch(batch):
-            request_budget = [retries]
-            for _attempt in range(retries):
-                if request_budget[0] <= 0:
-                    break
-                try:
-                    response = create_chat_completion(messages=[
+            ids = {entry["id"] for entry in batch}
+
+            def validate(payload):
+                items = payload["blocks"]
+                if (not isinstance(items, list) or len(items) != len(ids)
+                        or {item["id"] for item in items} != ids):
+                    raise ValueError
+                for item in items:
+                    categories = item["categories"]
+                    if (type(item["id"]) is not int or type(item["concrete"]) is not bool
+                            or not isinstance(categories, list) or not categories
+                            or not set(categories) <= set(CATEGORY_TERMS) | {"other"}):
+                        raise ValueError
+                return items
+
+            return validated_request(create_chat_completion, "classification", [
                         {"role": "system", "content": '将文档内容块多标签分类。返回 {"blocks":[{"id":0,"categories":["asset_host"],"concrete":true}]}。类别仅 asset_host、interface、account、program、intro、other。介绍性架构/功能/集成段落标 intro；仅有具体清单、配置或部署数据才标 concrete=true。网址不是主机；人名不是账号。混合块可多标签。不要提取实体，不推测未出现的信息。'},
                         {"role": "user", "content": json.dumps(batch, ensure_ascii=False)},
-                    ], json_object=True, request_budget=request_budget, purpose="classification", attempt=_attempt + 1)
-                    payload = json.loads(response.choices[0].message.content or "{}")
-                    items = payload.get("blocks")
-                    ids = {entry["id"] for entry in batch}
-                    if not isinstance(items, list) or {item.get("id") for item in items if isinstance(item, dict)} != ids:
-                        raise ValueError("incomplete classification")
-                    if any(not isinstance(item.get("categories"), list) or not item["categories"] or not set(item["categories"]) <= set(CATEGORY_TERMS) | {"other"} or not isinstance(item.get("concrete"), bool) for item in items):
-                        raise ValueError("invalid classification")
-                    return items, None
-                except Exception as exc:
-                    logger.warning("classification_retry task_id=%s attempt=%s error_type=%s", os.environ.get("REVIEW_TASK_ID"), _attempt + 1, type(exc).__name__)
-            return [], "、".join(str(entry["file"]) + "#" + str(entry["id"]) for entry in batch[:3])
+                    ], validate, retries)
 
         if not batches:
             return
@@ -190,10 +184,7 @@ class MaterialIndex:
             for future in as_completed(futures):
                 results.append(future.result())
                 logger.info("classification_batch_finished task_id=%s batch=%s completed=%s total=%s", os.environ.get("REVIEW_TASK_ID"), futures[future] + 1, len(results), len(batches))
-        for items, error in results:
-            if error:
-                self.warnings.append(f"分类失败：{error}；保留规则结果并使用关键词检索。")
-                continue
+        for items in results:
             for item in items:
                 block = self.blocks[item["id"]]
                 categories = set(block["categories"]) | set(item["categories"])
@@ -257,6 +248,8 @@ class MaterialIndex:
 
     def expand(self):
         with self._lazy_lock:
+            if getattr(self, "_classification_error", None):
+                raise ModelRequestError(self._classification_error)
             if self._expansion_failure:
                 raise DocumentServiceError(*self._expansion_failure)
             if not self._pending_paths:
@@ -269,7 +262,11 @@ class MaterialIndex:
                     raise
                 extra = MaterialIndex(self.root_dir, extra_docs, extra_blocks)
                 if self._classify_ai:
-                    extra.classify_with_ai()
+                    try:
+                        extra.classify_with_ai()
+                    except ModelRequestError as exc:
+                        self._classification_error = exc.code
+                        raise
             expanded = MaterialIndex(self.root_dir, self.docs + extra.docs, self.blocks + extra.blocks)
             self.docs, self.blocks, self.files = expanded.docs, expanded.blocks, expanded.files
             self.warnings.extend(expanded.warnings)
@@ -300,8 +297,5 @@ def build_material_index(root_dir: str, classify_ai: bool = False, initial_direc
     index._classify_ai = classify_ai
     index._settings_snapshot = {**settings_values(), **document_service_settings()}
     if classify_ai:
-        try:
-            index.classify_with_ai()
-        except Exception:
-            index.warnings.append("材料分类异常，已保留规则结果并回退关键词检索。")
+        index.classify_with_ai()
     return index

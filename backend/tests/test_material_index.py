@@ -21,7 +21,7 @@ class MaterialIndexTests(unittest.TestCase):
     def test_ai_labels_update_both_block_and_file_labels(self):
         index = MaterialIndex("/tmp", [], [{"path": "其他.txt", "content": "gateway listens on 8080", "block_id": "line-1"}])
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"blocks":[{"id":0,"categories":["program"],"concrete":true}]}'))])
-        with patch.object(material_index, "AI_API_KEY", "key"), patch.object(material_index, "create_chat_completion", return_value=response):
+        with patch.object(material_index, "create_chat_completion", return_value=response):
             index.classify_with_ai()
         self.assertIn("program", index.blocks[0]["file_categories"])
         self.assertIn("program", index.files["其他.txt"]["categories"])
@@ -85,17 +85,16 @@ class MaterialIndexTests(unittest.TestCase):
         self.assertEqual(result["source_block_id"], "row-8")
         self.assertEqual(result["source_location"], enriched[-1]["source_location"])
 
-    def test_classification_failure_preserves_rule_labels_with_location_warning(self):
+    def test_classification_failure_is_terminal(self):
         index = MaterialIndex("/tmp", [], [{"path": "资产.txt", "content": "主机名：app01", "block_id": "line-1"}])
-        with patch.object(material_index, "AI_API_KEY", "key"), patch.object(material_index, "AI_MAX_RETRIES", 1), patch.object(material_index, "create_chat_completion", side_effect=RuntimeError("failure")):
-            index.classify_with_ai()
-        self.assertIn("asset_host", index.blocks[0]["categories"])
-        self.assertIn("资产.txt", index.warnings[0])
+        with patch.object(material_index, "AI_MAX_RETRIES", 1), patch.object(material_index, "create_chat_completion", side_effect=RuntimeError("failure")):
+            with self.assertRaisesRegex(material_index.ModelRequestError, "AIOS_UNAVAILABLE"):
+                index.classify_with_ai()
 
     def test_classification_preview_scrubs_encoded_password_and_plain_secrets(self):
         index = MaterialIndex("/tmp", [], [{"path": "部署.txt", "content": "Nginx 端口：8080 密码：SecretValue123 https://api.example/a?password=EncodedSecret999", "block_id": "line-1"}])
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"blocks":[{"id":0,"categories":["program"],"concrete":true}]}'))])
-        with patch.object(material_index, "AI_API_KEY", "key"), patch.object(material_index, "create_chat_completion", return_value=response) as client:
+        with patch.object(material_index, "create_chat_completion", return_value=response) as client:
             index.classify_with_ai()
         sent = str(client.call_args.kwargs["messages"])
         self.assertNotIn("SecretValue123", sent)

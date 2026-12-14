@@ -529,6 +529,7 @@ import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDo
 import { isSettingsPath as isSettingsLocation, withBase } from './lib/basePath.js'
 import { rememberUploadSession, readUploadSession, forgetUploadSession, normalizeUploadSessionTag } from './lib/uploadSession'
 import { UPLOAD_SESSION_CHANGED_MESSAGE, isUploadSessionChanged, verifyUploadSessionForRecovery } from './lib/uploadRecovery'
+import { requestAuthSessionRefresh } from './auth/authSession.js'
 
 const props = defineProps({
   username: { type: String, default: '' },
@@ -1422,6 +1423,7 @@ async function canResendContent(attempt) {
     return upload.status === 'created'
   } catch (error) {
     if (isUploadSessionChanged(error)) {
+      requestAuthSessionRefresh()
       abandonUploadAttempt(attempt)
       throw cancelledError()
     }
@@ -1782,6 +1784,7 @@ function abandonUploadAttempt(attempt, message = UPLOAD_SESSION_CHANGED_MESSAGE)
 // 有业务原因的优先展示业务原因。换人时只停本地，不补查旧上传。
 async function reportUploadFailure(attempt, error) {
   if (isUploadSessionChanged(error)) {
+    requestAuthSessionRefresh()
     abandonUploadAttempt(attempt)
     return
   }
@@ -1846,6 +1849,7 @@ async function reportUploadFailure(attempt, error) {
       forgetUploadSession(attempt.id)
     } catch (_error) {
       if (isUploadSessionChanged(_error)) {
+        requestAuthSessionRefresh()
         abandonUploadAttempt(attempt)
         return
       }
@@ -2055,6 +2059,7 @@ async function discardUploadConfirmation() {
 // 若 POST/DELETE 本身被前置条件判为换人（409），直接清本地，不重验、不补查。
 async function reconcileUploadConfirmation(confirmation, error, fallbackMessage) {
   if (isUploadSessionChanged(error)) {
+    requestAuthSessionRefresh()
     dropUploadConfirmation(confirmation, UPLOAD_SESSION_CHANGED_MESSAGE)
     return
   }
@@ -2074,6 +2079,7 @@ async function reconcileUploadConfirmation(confirmation, error, fallbackMessage)
   } catch (lookupError) {
     if (workbenchUnmounted) return
     if (isUploadSessionChanged(lookupError)) {
+      requestAuthSessionRefresh()
       dropUploadConfirmation(confirmation, UPLOAD_SESSION_CHANGED_MESSAGE)
       return
     }
@@ -2153,6 +2159,7 @@ async function cancelUpload() {
     } catch (error) {
       // 核验期间换了 Cookie：DELETE 被前置条件拒绝，只停本地，不再补查。
       if (isUploadSessionChanged(error)) {
+        requestAuthSessionRefresh()
         abandonUploadAttempt(attempt)
         return
       }
@@ -2184,6 +2191,7 @@ async function cancelUpload() {
       } catch (lookupError) {
         // 补查也被前置条件拒绝：不重试、不再查，只清本地旧记录。
         if (isUploadSessionChanged(lookupError)) {
+          requestAuthSessionRefresh()
           abandonUploadAttempt(attempt)
           return
         }
@@ -2355,6 +2363,7 @@ async function restoreUploadSession(saved, cancelActive, signal = undefined) {
     if (workbenchUnmounted) return
     if (confirmation && (uploadConfirmation.value !== confirmation || confirmation.confirming || confirmation.discarding)) return
     if (isUploadSessionChanged(error)) {
+      requestAuthSessionRefresh()
       dropChangedUploadLocally(saved, confirmation)
       return
     }
@@ -2384,6 +2393,7 @@ async function restoreUploadSession(saved, cancelActive, signal = undefined) {
       if (workbenchUnmounted) return
       // 前置条件判定换人：不补查、不重试，只清本地旧记录。
       if (isUploadSessionChanged(_error)) {
+        requestAuthSessionRefresh()
         dropChangedUploadLocally(saved, confirmation)
         return
       }
@@ -2393,6 +2403,7 @@ async function restoreUploadSession(saved, cancelActive, signal = undefined) {
       } catch (_error2) {
         if (workbenchUnmounted) return
         if (isUploadSessionChanged(_error2)) {
+          requestAuthSessionRefresh()
           dropChangedUploadLocally(saved, confirmation)
           return
         }

@@ -11,59 +11,82 @@ from pathlib import Path
 
 from openai.types.chat import ChatCompletion
 
-from config import AI_TOTAL_TIMEOUT, setting, settings_scope
+from config import AI_TOTAL_TIMEOUT, AIOS_MAX_CONCURRENCY
+from services.aios_client import ModelRequestError, PURPOSES
 from services.process_control import InstanceLock, OwnedProcess, _closing
 
 logger = logging.getLogger(__name__)
 
 
-class ModelRequestError(RuntimeError):
-    def __init__(self, result):
-        super().__init__("response_format unsupported" if result.get("unsupported") else result.get("error_type", "ModelRequestError"))
-        self.status_code = result.get("status_code")
+def request_deadline():
+    end = time.monotonic() + AI_TOTAL_TIMEOUT
+    return min(end, float(os.environ.get("REVIEW_TASK_DEADLINE", end)))
 
 
-@settings_scope()
-def execute_model_request(kwargs, *, purpose="review", attempt=1):
-    timeout = setting("AI_TOTAL_TIMEOUT", AI_TOTAL_TIMEOUT)
-    review = bool(os.environ.get("REVIEW_TASK_ID"))
-    slots = [InstanceLock(f"ai-review-{position}") for position in range(3)] if review else [InstanceLock("ai-summary")]
+def remaining(end):
+    seconds = end - time.monotonic()
+    if seconds < 0.001:
+        raise ModelRequestError("BUDGET_EXHAUSTED")
+    if _closing.is_set():
+        raise ModelRequestError("CLIENT_DISCONNECTED")
+    return seconds
+
+
+def _acquire(prefix, count):
+    for position in range(count):
+        slot = InstanceLock(f"ai-{prefix}-{position}")
+        if slot.acquire():
+            return slot
+        slot.close()
+    return None
+
+
+def execute_model_request(messages, *, purpose, deadline=None, before_send=None):
+    if purpose not in PURPOSES:
+        raise ModelRequestError("INVALID_REQUEST")
+    end = min(request_deadline(), deadline if deadline is not None else float("inf"))
+    review = purpose in {"classification", "extract", "scoring"}
+    local = total = None
     started = time.monotonic()
-    logger.info("ai_slot_wait_started task_id=%s purpose=%s attempt=%s model=%s", os.environ.get("REVIEW_TASK_ID"), purpose, attempt, kwargs["model"])
-    acquired = None
+    code = "AIOS_UNAVAILABLE"
     try:
-        while acquired is None:
-            if _closing.is_set():
-                raise RuntimeError("服务正在停止")
-            for slot in slots:
-                if slot.acquire():
-                    acquired = slot
+        while True:
+            remaining(end)
+            local = _acquire("review", 3) if review else _acquire("summary", 1)
+            if local:
+                total = _acquire("global", AIOS_MAX_CONCURRENCY)
+                if total:
                     break
-                slot.close()
-            if acquired is None:
-                if time.monotonic() - started > timeout:
-                    raise TimeoutError("等待 AI 并发槽超时")
-                time.sleep(0.1)
-        wait_ms = round((time.monotonic() - started) * 1000)
-        started = time.monotonic()
-        logger.info("ai_request_started task_id=%s purpose=%s attempt=%s model=%s slot_wait_ms=%s", os.environ.get("REVIEW_TASK_ID"), purpose, attempt, kwargs["model"], wait_ms)
+                local.close()
+                local = None
+            time.sleep(min(0.05, remaining(end)))
         with tempfile.TemporaryDirectory(prefix="review-ai-", dir=os.environ.get("REVIEW_WORKSPACE_PARENT")) as temporary:
-            source, output = Path(temporary) / "request.json", Path(temporary) / "response.json"
-            source.write_text(json.dumps(kwargs, ensure_ascii=False), encoding="utf-8")
-            with OwnedProcess("ai", [str(source), str(output)], input_timeout=min(10, timeout)) as process:
-                try:
-                    process.wait(max(0, timeout - (time.monotonic() - started)))
-                except subprocess.TimeoutExpired as exc:
-                    raise TimeoutError("AI 请求超过整体响应时限") from exc
+            source, output = Path(temporary)/"request.json", Path(temporary)/"response.json"
+            source.write_text(json.dumps(dict(messages=messages, purpose=purpose, deadline=end),
+                                         ensure_ascii=False, allow_nan=False), encoding="utf-8")
+            if before_send:
+                before_send()
+            with OwnedProcess("ai", [str(source), str(output)], settings={},
+                              input_timeout=min(10, remaining(end))) as process:
+                process.wait(remaining(end))
                 result = json.loads(output.read_text(encoding="utf-8"))
-        if "error_type" in result:
-            raise ModelRequestError(result)
+        remaining(end)
+        if "error" in result:
+            raise ModelRequestError(result["error"])
         response = ChatCompletion.model_validate(result["response"])
-        logger.info("ai_request_finished task_id=%s model=%s elapsed_ms=%s response_characters=%s", os.environ.get("REVIEW_TASK_ID"), kwargs["model"], round((time.monotonic() - started) * 1000), sum(len(choice.message.content or "") for choice in response.choices))
+        code = "OK"
         return response
-    except Exception as exc:
-        logger.warning("ai_request_failed task_id=%s model=%s elapsed_ms=%s error_type=%s", os.environ.get("REVIEW_TASK_ID"), kwargs["model"], round((time.monotonic() - started) * 1000), type(exc).__name__)
+    except ModelRequestError as exc:
+        code = exc.code
         raise
+    except (subprocess.TimeoutExpired, TimeoutError):
+        code = "BUDGET_EXHAUSTED"
+        raise ModelRequestError(code) from None
+    except Exception:
+        raise ModelRequestError() from None
     finally:
-        for slot in slots:
-            slot.close()
+        if total:
+            total.close()
+        if local:
+            local.close()
+        logger.info("purpose=%s elapsed_ms=%s code=%s", purpose, round((time.monotonic()-started)*1000), code)

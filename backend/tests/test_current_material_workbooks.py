@@ -138,7 +138,7 @@ class CurrentMaterialWorkbookTests(unittest.TestCase):
         details.update(compliance=30)
         result = _finalize_decision({}, [], [], [], [], details, [], [], None, [], workbook)
         self.assertEqual((result["score"], result["review_status"]), (90, "warning"))
-        with patch("pipeline.ai_decision._request_ai_score", side_effect=RuntimeError("mock")):
+        with patch("pipeline.ai_decision._request_ai_score", return_value={"score_detail":{"compliance":30,"defect_risk":15,"evidence_quality":15}}):
             result = make_decision({"name": "资产配置管理"}, {}, [], "", workbook_score={"required_total": 20, "required_failed": 1, "ordinary_missing": {}})
         self.assertEqual((result["score"], result["review_status"]), (79, "failed"))
 

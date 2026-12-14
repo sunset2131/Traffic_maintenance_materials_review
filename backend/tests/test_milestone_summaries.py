@@ -93,6 +93,60 @@ class MilestoneSummaryTest(unittest.TestCase):
             db.refresh(run)
             return run.id
 
+    def test_restricted_start_and_old_run_quarantine_survive_activation(self):
+        from services.summary_lease import recover_abandoned
+        from services.milestone_summary_manager import discard_pending_notifications
+        saved = self._run()
+        absent = self._run()
+        with self.Session() as db:
+            run = db.get(ReviewRun, saved)
+            old = summary_service.ensure_milestone_summary(db, run, notification_requested=True)
+            old.status = "generating"
+            old.summary_text = "historical"
+            old.lease_expires_at = datetime.utcnow() - timedelta(minutes=5)
+            run.ai_quarantined = True
+            db.get(ReviewRun, absent).ai_quarantined = True
+            db.commit()
+
+        async def restricted_boot():
+            from fastapi import FastAPI
+            with patch.dict("os.environ", REVIEW_ACTIVATION_MODE="restricted"), patch.object(
+                    main_module, "init_db"), patch.object(main_module, "SettingsRuntime") as settings, patch.object(
+                    main_module,"recover_interrupted_tasks") as tasks, patch.object(
+                    main_module,"recover_interrupted_uploads") as uploads, patch.object(
+                    main_module,"SessionLocal",self.Session), patch("services.process_control.DATABASE_URL","test"):
+                async with main_module.lifespan(FastAPI()):
+                    self.assertTrue(main_module.restricted())
+                    settings.assert_not_called()
+                    tasks.assert_not_called()
+                    uploads.assert_not_called()
+
+        asyncio.run(restricted_boot())
+        manager = MilestoneSummaryManager(self.Session)
+        for _ in range(2):
+            recover_abandoned(self.Session)
+            manager._recover_expired_claims()
+            manager._upgrade_legacy_batch()
+            manager._backfill_batch()
+            with self.Session() as db:
+                discard_pending_notifications(db)
+                db.commit()
+                self.assertIsNone(summary_service.retry_milestone_summary(db, saved))
+                only = db.scalars(select(ReviewMilestoneSummary)).one()
+                self.assertEqual((only.status,only.summary_text,only.notification_dispatched),
+                                 ("generating","historical",False))
+            self.assertIsNone(summary_service.claim_next_summary(self.Session))
+        fresh = self._run()
+        manager._backfill_batch()
+        claim = summary_service.claim_next_summary(self.Session)
+        with self.Session() as db:
+            self.assertEqual(db.get(ReviewMilestoneSummary,claim.row_id).review_run_id, fresh)
+        recover_abandoned(self.Session)
+        self.assertIsNone(summary_service.claim_next_summary(self.Session))
+        with patch.object(summary_service, "generate_milestone_summary") as request:
+            summary_service.process_milestone_summary(self.Session, claim)
+            request.assert_not_called()
+
     def test_ensure_summary_is_idempotent_and_claimed_once(self):
         run_id = self._run()
         with self.Session() as db:
@@ -102,7 +156,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             db.commit()
             self.assertEqual(first.id, second.id)
         claimed_id = summary_service.claim_next_summary(self.Session)
-        self.assertEqual(claimed_id, first.id)
+        self.assertEqual(claimed_id.row_id, first.id)
         self.assertIsNone(summary_service.claim_next_summary(self.Session))
 
     def test_ai_receives_only_redacted_structured_facts(self):
@@ -111,7 +165,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             run = db.get(ReviewRun, run_id)
             captured = {}
             response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=VALID_SUMMARY))])
-            with patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+            with patch.object(
                 summary_service, "create_chat_completion", return_value=response
             ) as completion:
                 summary, model = summary_service.generate_milestone_summary(run)
@@ -123,7 +177,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             self.assertNotIn("secret evidence", prompt)
             self.assertNotIn("private.example.com", prompt)
             self.assertNotIn("\"fields\"", prompt)
-            self.assertEqual(model, summary_service.AI_MODEL)
+            self.assertEqual(model, "aios")
             self.assertIn("接口清单", summary)
 
     def test_incomplete_ai_summary_is_rejected(self):
@@ -131,7 +185,7 @@ class MilestoneSummaryTest(unittest.TestCase):
         with self.Session() as db:
             run = db.get(ReviewRun, run_id)
             response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=VALID_SUMMARY.replace("接口清单", "某检查项")))])
-            with patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+            with patch.object(
                 summary_service, "create_chat_completion", return_value=response
             ):
                 with self.assertRaises(summary_service.MilestoneSummaryError) as caught:
@@ -147,7 +201,7 @@ class MilestoneSummaryTest(unittest.TestCase):
         )
         run_id = self._run()
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=natural_summary))])
-        with self.Session() as db, patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+        with self.Session() as db, patch.object(
             summary_service, "create_chat_completion", return_value=response
         ) as completion:
             summary, _ = summary_service.generate_milestone_summary(db.get(ReviewRun, run_id))
@@ -169,7 +223,7 @@ class MilestoneSummaryTest(unittest.TestCase):
         )
         run_id = self._run()
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=summary))])
-        with self.Session() as db, patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+        with self.Session() as db, patch.object(
             summary_service, "create_chat_completion", return_value=response
         ):
             generated, _ = summary_service.generate_milestone_summary(db.get(ReviewRun, run_id))
@@ -198,7 +252,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             "未通过项：无。\n\n"
             "整改要求：无强制整改项。"
         )
-        with self.Session() as db, patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+        with self.Session() as db, patch.object(
             summary_service,
             "create_chat_completion",
             return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=summary_without_warning_name))]),
@@ -212,12 +266,12 @@ class MilestoneSummaryTest(unittest.TestCase):
             row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
             summary_id = row.id
             db.commit()
-        summary_service.claim_next_summary(self.Session)
+        claim = summary_service.claim_next_summary(self.Session)
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=VALID_SUMMARY))])
-        with patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+        with patch.object(
             summary_service, "create_chat_completion", return_value=response
         ):
-            summary_service.process_milestone_summary(self.Session, summary_id)
+            summary_service.process_milestone_summary(self.Session, claim)
         with self.Session() as db:
             row = db.get(ReviewMilestoneSummary, summary_id)
             run = db.get(ReviewRun, run_id)
@@ -225,27 +279,22 @@ class MilestoneSummaryTest(unittest.TestCase):
             self.assertEqual(run.status, "failed")
             self.assertIn("接口清单", row.summary_text)
 
-    def test_failed_ai_attempt_is_retried_and_ultimately_marked_failed(self):
+    def test_failed_ai_attempt_needs_explicit_retry(self):
         run_id = self._run()
         with self.Session() as db:
             row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
             summary_id = row.id
             db.commit()
-        with patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+        with patch.object(
             summary_service, "create_chat_completion", side_effect=RuntimeError("provider detail")
         ):
-            for attempt in range(summary_service.MAX_ATTEMPTS):
-                self.assertEqual(summary_service.claim_next_summary(self.Session), summary_id)
-                summary_service.process_milestone_summary(self.Session, summary_id)
-                with self.Session() as db:
-                    row = db.get(ReviewMilestoneSummary, summary_id)
-                    if attempt + 1 < summary_service.MAX_ATTEMPTS:
-                        row.next_attempt_at = summary_service.datetime.utcnow()
-                        db.commit()
+            claim = summary_service.claim_next_summary(self.Session)
+            summary_service.process_milestone_summary(self.Session, claim)
+            self.assertIsNone(summary_service.claim_next_summary(self.Session))
         with self.Session() as db:
             row = db.get(ReviewMilestoneSummary, summary_id)
             self.assertEqual(row.status, "failed")
-            self.assertEqual(row.attempt_count, summary_service.MAX_ATTEMPTS)
+            self.assertEqual(row.attempt_count, 1)
             self.assertNotIn("provider detail", row.error_summary)
 
     def test_backfill_is_idempotent_and_timeline_merges_task_with_run(self):
@@ -525,7 +574,7 @@ class MilestoneSummaryTest(unittest.TestCase):
         with self.Session() as db:
             self.assertTrue(db.get(ReviewMilestoneSummary, summary_id).notification_dispatched)
 
-    def test_retry_after_delivery_failure_reenables_one_notification_attempt(self):
+    def test_repeating_summary_does_not_repeat_notification(self):
         run_id = self._run()
         with self.Session() as db:
             row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id), notification_requested=True)
@@ -533,7 +582,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             row.notification_dispatched = True
             db.commit()
             row = summary_service.retry_milestone_summary(db, run_id)
-            self.assertFalse(row.notification_dispatched)
+            self.assertTrue(row.notification_dispatched)
             self.assertEqual(row.status, "pending")
 
     def test_four_paragraph_format_and_failed_item_coverage_are_enforced(self):
@@ -552,7 +601,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             run = db.get(ReviewRun, run_id)
             for content in invalid:
                 response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
-                with self.subTest(content=content), patch.object(summary_service, "AI_API_KEY", "test-key"), patch.object(
+                with self.subTest(content=content), patch.object(
                     summary_service, "create_chat_completion", return_value=response
                 ):
                     with self.assertRaises(summary_service.MilestoneSummaryError):
@@ -583,9 +632,9 @@ class MilestoneSummaryTest(unittest.TestCase):
             self.assertIsNone(row.generated_at)
             self.assertEqual(row.prompt_version, "milestone-progress-v1")
             self.assertIsNone(list_milestones(db)["items"][0]["summary_text"])
-        summary_service.claim_next_summary(self.Session)
-        with patch.object(summary_service, "AI_API_KEY", ""):
-            summary_service.process_milestone_summary(self.Session, summary_id)
+        claim = summary_service.claim_next_summary(self.Session)
+        with patch.object(summary_service, "create_chat_completion", side_effect=RuntimeError()):
+            summary_service.process_milestone_summary(self.Session, claim)
         MilestoneSummaryManager(self.Session)._upgrade_legacy_batch()
         with self.Session() as db:
             row = db.get(ReviewMilestoneSummary, summary_id)
@@ -595,9 +644,9 @@ class MilestoneSummaryTest(unittest.TestCase):
             summary_service.retry_milestone_summary(db, run_id)
             self.assertEqual(row.status, "pending")
             self.assertIsNone(row.summary_text)
-        summary_service.claim_next_summary(self.Session)
+        claim = summary_service.claim_next_summary(self.Session)
         with patch.object(summary_service, "generate_milestone_summary", return_value=(VALID_SUMMARY, "new-model")):
-            summary_service.process_milestone_summary(self.Session, summary_id)
+            summary_service.process_milestone_summary(self.Session, claim)
         with self.Session() as db:
             row = db.get(ReviewMilestoneSummary, summary_id)
             self.assertEqual(row.status, "ready")
@@ -612,6 +661,7 @@ class MilestoneSummaryTest(unittest.TestCase):
                 row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
                 row.prompt_version = None
                 row.requested_prompt_version = None
+                row.status = "ready"
                 if index == 0:
                     row.status = "generating"
                     row.lease_expires_at = datetime.utcnow() + timedelta(minutes=5)
@@ -628,7 +678,12 @@ class MilestoneSummaryTest(unittest.TestCase):
         manager._upgrade_legacy_batch()
         with self.Session() as db:
             self.assertTrue(all(db.get(ReviewMilestoneSummary, summary_id).requested_prompt_version == summary_service.PROMPT_VERSION
-                                for summary_id in summary_ids))
+                                for summary_id in summary_ids[1:]))
+            self.assertEqual(db.get(ReviewMilestoneSummary, summary_ids[0]).status, "generating")
+        manager._recover_expired_claims()
+        manager._upgrade_legacy_batch()
+        with self.Session() as db:
+            self.assertEqual(db.get(ReviewMilestoneSummary, summary_ids[0]).status, "failed")
 
     def test_stale_success_and_failure_do_not_overwrite_reclaimed_work(self):
         for raises_error in (False, True):
@@ -638,14 +693,20 @@ class MilestoneSummaryTest(unittest.TestCase):
                     row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
                     db.commit()
                     summary_id = row.id
-                self.assertEqual(summary_service.claim_next_summary(self.Session), summary_id)
+                claim = summary_service.claim_next_summary(self.Session)
+                self.assertEqual(claim.row_id, summary_id)
 
                 def reclaim(run):
                     with self.Session() as db:
                         row = db.get(ReviewMilestoneSummary, summary_id)
                         row.lease_expires_at = datetime.utcnow() - timedelta(seconds=1)
                         db.commit()
-                    self.assertEqual(summary_service.claim_next_summary(self.Session), summary_id)
+                    self.assertIsNone(summary_service.claim_next_summary(self.Session))
+                    MilestoneSummaryManager(self.Session)._recover_expired_claims()
+                    with self.Session() as db:
+                        summary_service.retry_milestone_summary(db, run_id)
+                    fresh = summary_service.claim_next_summary(self.Session)
+                    self.assertNotEqual(fresh.token, claim.token)
                     with self.Session() as db:
                         row = db.get(ReviewMilestoneSummary, summary_id)
                         row.summary_text = "保留的旧说明"
@@ -655,11 +716,11 @@ class MilestoneSummaryTest(unittest.TestCase):
                     return VALID_SUMMARY, "old-worker"
 
                 with patch.object(summary_service, "generate_milestone_summary", side_effect=reclaim):
-                    summary_service.process_milestone_summary(self.Session, summary_id)
+                    summary_service.process_milestone_summary(self.Session, claim)
                 with self.Session() as db:
                     row = db.get(ReviewMilestoneSummary, summary_id)
                     self.assertEqual(row.status, "generating")
-                    self.assertEqual(row.attempt_count, 2)
+                    self.assertEqual(row.attempt_count, 1)
                     self.assertEqual(row.summary_text, "保留的旧说明")
                     self.assertIsNone(row.error_code)
                     row.status = "ready"
@@ -673,7 +734,7 @@ class MilestoneSummaryTest(unittest.TestCase):
                     row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id))
                     db.commit()
                     summary_id = row.id
-                summary_service.claim_next_summary(self.Session)
+                claim = summary_service.claim_next_summary(self.Session)
 
                 def change_during_generation(run):
                     with self.Session() as db:
@@ -688,7 +749,7 @@ class MilestoneSummaryTest(unittest.TestCase):
                     return VALID_SUMMARY, "old-worker"
 
                 with patch.object(summary_service, "generate_milestone_summary", side_effect=change_during_generation):
-                    summary_service.process_milestone_summary(self.Session, summary_id)
+                    summary_service.process_milestone_summary(self.Session, claim)
                 with self.Session() as db:
                     row = db.get(ReviewMilestoneSummary, summary_id)
                     self.assertIsNone(row.summary_text)
@@ -721,7 +782,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             self.assertIsNone(row.requested_prompt_version)
         MilestoneSummaryManager(self.Session)._upgrade_legacy_batch()
         with self.Session() as db:
-            self.assertIsNone(db.scalars(select(ReviewMilestoneSummary)).one().summary_text)
+            self.assertEqual(db.scalars(select(ReviewMilestoneSummary)).one().summary_text, "历史正文")
 
 
 if __name__ == "__main__":

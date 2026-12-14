@@ -157,14 +157,17 @@ class OwnedProcess:
         workspace: Path | None = None,
     ):
         values = settings_values() if settings is None else settings
-        payload = None
-        if values:
-            from services.runtime_settings.boundary import capture_bootstrap_targets
+        from services import aios_client
+        from services.runtime_settings.boundary import capture_bootstrap_targets
 
-            payload = json.dumps(
-                {"settings": dict(values), "bootstrap_targets": capture_bootstrap_targets()},
-                ensure_ascii=False,
-            ).encode("utf-8")
+        def safe(key):
+            return not key.upper().startswith(("AI_", "OPENAI_", "AIOS_", "HANDOVER_PROFILE_AI_"))
+
+        payload = json.dumps({
+            "settings": {k: v for k, v in values.items() if safe(k)},
+            "bootstrap_targets": {k: v for k, v in (capture_bootstrap_targets() or {}).items() if safe(k)},
+            "adapter_key": aios_client._client_key if operation in {"ai", "review"} else "",
+        }, ensure_ascii=False).encode("utf-8")
         self.job = None
         self._assigned = False
         self._owner_fd = None
@@ -172,6 +175,8 @@ class OwnedProcess:
         self.process = None
         self._lock = threading.RLock()
         environment = dict(os.environ, **(env or {}))
+        environment = {k:v for k,v in environment.items() if safe(k) or k in {
+            "AIOS_TIMEOUT_SECONDS", "AIOS_MAX_CONCURRENCY", "AIOS_HANDOVER_ENABLED"}}
         workspace = workspace or environment.get("REVIEW_WORKSPACE_PARENT")
         self._directory = tempfile.TemporaryDirectory(prefix="review-process-", dir=workspace)
         gate = Path(self._directory.name) / "start"
@@ -216,6 +221,9 @@ class OwnedProcess:
                     finally:
                         os.close(read_fd)
                 _processes.add(self)
+                if operation == "ai":
+                    from services.summary_lease import check_current_claim
+                    check_current_claim()
                 gate.touch()
             if payload is not None:
                 self._send_settings(payload, input_timeout)

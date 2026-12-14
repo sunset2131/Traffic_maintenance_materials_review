@@ -2,6 +2,20 @@
 // 不从网址、URL 参数或本地存储里读取用户名/显示名。
 
 export const GOC_ENTRY_HINT = '请从 GOC 菜单重新进入本平台。'
+// 上传请求被 409 UPLOAD_SESSION_CHANGED 拒绝时，复用登录门禁已有的会话监听立刻重查会话；
+// 这里只发同标签页事件，不重试上传、不携带标签或用户信息。
+export const AUTH_SESSION_REFRESH_EVENT = 'smc-auth-session-refresh'
+
+export function requestAuthSessionRefresh() {
+  if (typeof window === 'undefined') return false
+  try {
+    window.dispatchEvent(new Event(AUTH_SESSION_REFRESH_EVENT))
+    return true
+  } catch (_error) {
+    return false
+  }
+}
+
 // 换登时同名账号已绑定另一个 GOC 身份：不自动重试，也不展示对方资料，只请现场核实。
 export const IDENTITY_CONFLICT_MESSAGE = '登录身份与平台已有账号不一致，本次登录未完成。请联系现场管理员核实账号后，再从 GOC 菜单重新进入本平台。'
 export const BLOCKED_ENTRY_MESSAGE = `检测到重复或空的登录凭证，已清除并结束当前平台会话。${GOC_ENTRY_HINT}`

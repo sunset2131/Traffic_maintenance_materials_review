@@ -260,7 +260,7 @@ class OSReviewTest(unittest.TestCase):
     def test_os_semantic_criteria_reach_field_extraction_prompt(self):
         rule = next(rule for rule in load_rules() if rule["name"] == "主机镜像配置")
         docs = [{"file_name": "源配置.txt", "path": "源配置.txt", "content": "Windows采用WSUS更新方案。"}]
-        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"镜像更新配置":{"found":false}}'))])
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({f:{"found":False} for k in ("required_fields","optional_fields","critical_fields") for f in rule.get(k,[])} )))])
         with patch.object(ai_extractor, "create_chat_completion", return_value=response) as request:
             ai_extractor.extract_fields(rule, docs, load_synonyms())
         prompt = request.call_args.kwargs["messages"][1]["content"]

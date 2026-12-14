@@ -829,20 +829,29 @@ class WorkbookExtractionTest(unittest.TestCase):
         summary_id = extraction.claim_summary(self.Session)
         self.assertIsNotNone(summary_id)
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="系统为订单系统。\n\n系统部署了 Nginx。"))])
-        with patch.object(extraction, "AI_API_KEY", "test"), patch("pipeline.ai_client.create_chat_completion", return_value=response):
+        with patch("pipeline.ai_client.create_chat_completion", return_value=response):
             extraction.process_summary(self.Session, summary_id)
         with self.Session() as db:
-            row = db.get(WorkbookExtraction, summary_id)
+            row = db.get(WorkbookExtraction, summary_id.row_id)
             self.assertEqual(row.summary_status, "ready")
             self.assertEqual(row.summary_text, "系统为订单系统。\n\n系统部署了 Nginx。")
             self.assertEqual(row.summary_prompt_version, extraction.PROMPT_VERSION)
             self.assertEqual(extraction.enqueue_summary_retry(db, system_id, run_id).summary_status, "pending")
-        self.assertEqual(extraction.claim_summary(self.Session), summary_id)
+        fresh = extraction.claim_summary(self.Session)
+        self.assertNotEqual(fresh.token, summary_id.token)
         with self.Session() as db:
-            row = db.get(WorkbookExtraction, summary_id)
+            row = db.get(WorkbookExtraction, summary_id.row_id)
             row.summary_lease_expires_at = datetime.utcnow() - timedelta(seconds=1)
             db.commit()
-        self.assertEqual(extraction.claim_summary(self.Session), summary_id)
+        self.assertIsNone(extraction.claim_summary(self.Session))
+        with self.Session() as db:
+            self.assertEqual(db.get(WorkbookExtraction, summary_id.row_id).summary_status, "failed")
+            extraction.enqueue_summary_retry(db, system_id, run_id)
+        newest = extraction.claim_summary(self.Session)
+        self.assertNotEqual(fresh.token, newest.token)
+        with patch("pipeline.ai_client.create_chat_completion") as request:
+            extraction.process_summary(self.Session, fresh)
+            request.assert_not_called()
 
     def test_current_os_overview_is_generated_inherited_exposed_and_retryable(self):
         workbook = Workbook()
@@ -882,7 +891,7 @@ class WorkbookExtractionTest(unittest.TestCase):
         summary_id = extraction.claim_summary(self.Session)
         self.assertIsNotNone(summary_id)
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="系统名称为运维测试系统。"))])
-        with patch.object(extraction, "AI_API_KEY", "test"), patch("pipeline.ai_client.create_chat_completion", return_value=response) as ai:
+        with patch("pipeline.ai_client.create_chat_completion", return_value=response) as ai:
             extraction.process_summary(self.Session, summary_id)
         self.assertIn("运维测试系统", ai.call_args.kwargs["messages"][-1]["content"])
 
@@ -903,7 +912,7 @@ class WorkbookExtractionTest(unittest.TestCase):
             self.assertEqual(retry.status_code, 202)
             self.assertEqual(retry.json()["status"], "pending")
         with self.Session() as db:
-            self.assertEqual(db.get(WorkbookExtraction, summary_id).summary_status, "ready")
+            self.assertEqual(db.get(WorkbookExtraction, summary_id.row_id).summary_status, "ready")
         self.assertIsNotNone(extraction.claim_summary(self.Session))
 
     def test_summary_input_redaction_uses_asset_column_names(self):

@@ -28,6 +28,8 @@ def parse_env(content):
         assignment = _ASSIGNMENT.match(line)
         if not assignment:
             raise SettingsError(f".env 第 {line_number} 行不是有效配置。")
+        if assignment[1].upper().startswith(("AI_", "AIOS_", "OPENAI_", "HANDOVER_PROFILE_AI_")):
+            continue
         value = line[assignment.end():].strip()
         if value.startswith(("'", '"')) and (len(value) < 2 or value[-1] != value[0]):
             raise SettingsError(f".env 第 {line_number} 行引号不完整。")

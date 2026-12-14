@@ -55,9 +55,9 @@ class InterfaceOverviewTests(unittest.TestCase):
         identifier = extraction.claim_summary(self.Session)
         self.assertIsNotNone(identifier)
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
-        with patch.object(extraction, "AI_API_KEY", "test"), patch("pipeline.ai_client.create_chat_completion", return_value=response) as request:
+        with patch("pipeline.ai_client.create_chat_completion", return_value=response) as request:
             extraction.process_summary(self.Session, identifier)
-        return identifier, request
+        return identifier.row_id, request
 
     def test_application_domains_queue_interface_only_and_preserve_asset_status(self):
         for domain in ("B", "M", "S"):

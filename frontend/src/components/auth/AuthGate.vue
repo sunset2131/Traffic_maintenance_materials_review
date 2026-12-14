@@ -104,7 +104,7 @@ import {
 } from '../../api'
 import { rescanEntryToken, takeEntryToken } from '../../auth/entryToken.js'
 import {
-  BLOCKED_ENTRY_MESSAGE, ENTRY_CLEANUP_FAILED_MESSAGE, GOC_ENTRY_HINT, authErrorMessage,
+  AUTH_SESSION_REFRESH_EVENT, BLOCKED_ENTRY_MESSAGE, ENTRY_CLEANUP_FAILED_MESSAGE, GOC_ENTRY_HINT, authErrorMessage,
   isCanceledRequest, normalizeSession,
 } from '../../auth/authSession.js'
 import { forgetUploadSession, normalizeUploadSessionTag, shouldResetUploadSession } from '../../lib/uploadSession.js'
@@ -505,6 +505,8 @@ onMounted(() => {
     refreshSession({ force: true })
   })
   window.addEventListener('storage', handleStorage)
+  // 上传 409 UPLOAD_SESSION_CHANGED 复用的就是这条已有的会话监听。
+  window.addEventListener(AUTH_SESSION_REFRESH_EVENT, handleOtherTabAuthChange)
   document.addEventListener('visibilitychange', checkVisibleSession)
   window.addEventListener('focus', checkVisibleSession)
   window.addEventListener('popstate', handleLocationChange)
@@ -525,6 +527,7 @@ onBeforeUnmount(() => {
   try { channel?.close() } catch { /* ignore */ }
   channel = null
   window.removeEventListener('storage', handleStorage)
+  window.removeEventListener(AUTH_SESSION_REFRESH_EVENT, handleOtherTabAuthChange)
   document.removeEventListener('visibilitychange', checkVisibleSession)
   window.removeEventListener('focus', checkVisibleSession)
   window.removeEventListener('popstate', handleLocationChange)

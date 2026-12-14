@@ -61,6 +61,8 @@ def _migrate_domain_replacement() -> None:
         for table in ("review_uploads", "review_tasks", "review_runs"):
             columns = {column["name"] for column in inspect(connection).get_columns(table)}
             additions = {"material_domain_action": "VARCHAR(24)", "source_review_domain": "VARCHAR(8)", "source_base_run_id": "INTEGER"}
+            if table == "review_runs":
+                additions["ai_quarantined"] = "BOOLEAN NOT NULL DEFAULT 1"
             if table != "review_uploads":
                 additions["domain_switch_applied"] = "BOOLEAN NOT NULL DEFAULT 0"
             for name, definition in additions.items():
@@ -195,6 +197,8 @@ def _migrate_milestone_requested_version() -> None:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         try:
             columns = {column["name"] for column in inspect(connection).get_columns("review_milestone_summaries")}
+            if "ai_claim_id" not in columns:
+                connection.exec_driver_sql("ALTER TABLE review_milestone_summaries ADD COLUMN ai_claim_id VARCHAR(32)")
             if "requested_prompt_version" not in columns:
                 connection.execute(text("ALTER TABLE review_milestone_summaries ADD COLUMN requested_prompt_version VARCHAR(64)"))
             if "notification_requested" not in columns:
@@ -246,6 +250,7 @@ def _migrate_workbook_extractions() -> None:
     additions = {
         "metadata_json": "TEXT NOT NULL DEFAULT '[]'",
         "comparison_json": "TEXT NOT NULL DEFAULT '[]'",
+        "ai_claim_id": "VARCHAR(32)",
         "summary_inherited": "BOOLEAN NOT NULL DEFAULT 0",
         "summary_source_run_id": "INTEGER",
     }

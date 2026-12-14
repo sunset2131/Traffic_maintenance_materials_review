@@ -65,6 +65,8 @@ def settings_scope(values=None):
 
 def _load_root_env() -> None:
     """Load root .env without overriding real environment variables."""
+    if os.environ.get("REVIEW_START_GATE"):
+        return
     env_path = ENV_FILE
     if not env_path.exists():
         return
@@ -77,7 +79,7 @@ def _load_root_env() -> None:
         key = key.strip()
         value = value.strip().strip('"').strip("'")
         # Resolve document settings from their original source layers below.
-        if key and key.upper() not in DOCUMENT_SERVICE_FIELDS:
+        if key and key.upper() not in DOCUMENT_SERVICE_FIELDS and not key.upper().startswith(("AI_", "AIOS_", "HANDOVER_PROFILE_AI_", "OPENAI_")):
             os.environ.setdefault(key, value)
 
 
@@ -124,7 +126,7 @@ def _database_from_env() -> str:
 _load_root_env()
 
 try:
-    _document_values = resolve_document_settings(STARTUP_ENV, read_env_file(ENV_FILE).values).snapshot()
+    _document_values = resolve_document_settings(STARTUP_ENV, {} if os.environ.get("REVIEW_START_GATE") else read_env_file(ENV_FILE).values).snapshot()
 except SettingsError:
     _document_values = {URL_FIELD: "", TOKEN_FIELD: "", CONFIG_INVALID: True}
 _deployment_document_settings = MappingProxyType(_document_values)
@@ -164,27 +166,13 @@ MATERIAL_CLASSIFICATION_CONCURRENCY = max(1, min(_int_from_env("MATERIAL_CLASSIF
 MATERIAL_CLASSIFICATION_CHUNK_SIZE = max(500, min(_int_from_env("MATERIAL_CLASSIFICATION_CHUNK_SIZE", 6000), 20000))
 MATERIAL_CLASSIFICATION_MAX_CHUNKS = max(1, min(_int_from_env("MATERIAL_CLASSIFICATION_MAX_CHUNKS", 200), 1000))
 
-# --- AI 服务配置（OpenAI 兼容接口）---
-AI_API_KEY = os.environ.get("AI_API_KEY", "")
-AI_BASE_URL = os.environ.get("AI_BASE_URL", "https://api.xiaomimimo.com/v1")
-AI_MODEL = os.environ.get("AI_MODEL", "mimo-v2.5")
-AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT", "600"))       # 单次 AI 请求超时（秒）
-AI_TOTAL_TIMEOUT = max(1, _int_from_env("AI_TOTAL_TIMEOUT", AI_TIMEOUT))
-AI_MAX_RETRIES = int(os.environ.get("AI_MAX_RETRIES", "3")) # JSON 解析失败重试次数
+# Only deployment parameters control the internal adapter.
+AI_TOTAL_TIMEOUT = max(1, _int_from_env("AIOS_TIMEOUT_SECONDS", 120))
+AIOS_MAX_CONCURRENCY = max(1, min(128, _int_from_env("AIOS_MAX_CONCURRENCY", 1)))
+AIOS_HANDOVER_ENABLED = _bool_from_env("AIOS_HANDOVER_ENABLED", False)
+AI_MAX_RETRIES = 3  # completed responses with invalid business JSON only
 # Deployment switch for evidence reading only. PDF remains independent.
 EVIDENCE_MARKDOWN_ENABLED = _bool_from_env("EVIDENCE_MARKDOWN_ENABLED", True)
-# GLM-5.3 / GLM-5.3-FLASH 仅支持 max、high、low；GLM-5.3 不能关闭思考。
-AI_THINKING_TYPE = os.environ.get("AI_THINKING_TYPE", "enabled").strip() or "enabled"
-AI_REASONING_EFFORT = os.environ.get("AI_REASONING_EFFORT", "low").strip() or "low"
-
-
-def openai_chat_extra_body() -> dict:
-    """OpenAI 兼容请求体扩展：开启 GLM 思考并以轻度推理运行。"""
-    return {
-        "thinking": {"type": AI_THINKING_TYPE},
-        "reasoning_effort": AI_REASONING_EFFORT,
-    }
-
 
 # --- 邮件通知配置 ---
 # 真实密钥建议统一放在项目根目录 .env 中；SMTP_* 为第一版标准名。
@@ -205,11 +193,6 @@ HANDOVER_TRUSTED_PROXY_CIDRS = os.environ.get("HANDOVER_TRUSTED_PROXY_CIDRS", ""
 HANDOVER_ALLOWED_ORIGINS = os.environ.get("HANDOVER_ALLOWED_ORIGINS", "")
 HANDOVER_ALLOW_NON_BROWSER_CLIENTS = _bool_from_env("HANDOVER_ALLOW_NON_BROWSER_CLIENTS", False)
 HANDOVER_AI_DIRECT_PREFILL_ENABLED = _bool_from_env("HANDOVER_AI_DIRECT_PREFILL_ENABLED", True)
-HANDOVER_PROFILE_AI_BASE_URL = os.environ.get("HANDOVER_PROFILE_AI_BASE_URL", "")
-HANDOVER_PROFILE_AI_MODEL = os.environ.get("HANDOVER_PROFILE_AI_MODEL", "")
-HANDOVER_PROFILE_AI_API_KEY = os.environ.get("HANDOVER_PROFILE_AI_API_KEY", "")
-HANDOVER_PROFILE_AI_ALLOWED_CIDRS = os.environ.get("HANDOVER_PROFILE_AI_ALLOWED_CIDRS", "")
-HANDOVER_PROFILE_AI_TIMEOUT = _int_from_env("HANDOVER_PROFILE_AI_TIMEOUT", 600)
 HANDOVER_PROFILE_LEASE_SECONDS = _int_from_env("HANDOVER_PROFILE_LEASE_SECONDS", 900)
 HANDOVER_DEFAULT_TEMPLATE_VERSION = os.environ.get("HANDOVER_DEFAULT_TEMPLATE_VERSION", "v1")
 HANDOVER_ATTACHMENT_DIR = _path_from_env("HANDOVER_ATTACHMENT_DIR", "data/handover_attachments")

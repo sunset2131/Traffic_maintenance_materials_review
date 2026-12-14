@@ -8,11 +8,7 @@ from config import (
     HANDOVER_ALLOW_NON_BROWSER_CLIENTS,
     HANDOVER_DELIVERY_ENABLED,
     HANDOVER_DEFAULT_TEMPLATE_VERSION,
-    HANDOVER_PROFILE_AI_ALLOWED_CIDRS,
-    HANDOVER_PROFILE_AI_API_KEY,
-    HANDOVER_PROFILE_AI_BASE_URL,
-    HANDOVER_PROFILE_AI_MODEL,
-    HANDOVER_PROFILE_AI_TIMEOUT,
+    AIOS_HANDOVER_ENABLED, AI_TOTAL_TIMEOUT,
     HANDOVER_PROFILE_LEASE_SECONDS,
     HANDOVER_REPLY_TO,
     SMTP_FROM,
@@ -45,12 +41,10 @@ def delivery_config_status() -> tuple[bool, list[str]]:
 
 
 def profile_ai_config_status() -> str:
-    values = (HANDOVER_PROFILE_AI_BASE_URL, HANDOVER_PROFILE_AI_MODEL, HANDOVER_PROFILE_AI_API_KEY)
-    if not any(values):
+    from services.aios_client import configured
+    if not AIOS_HANDOVER_ENABLED:
         return "deterministic"
-    if not all(values) or not HANDOVER_PROFILE_AI_ALLOWED_CIDRS.strip():
-        return "misconfigured"
-    if HANDOVER_PROFILE_AI_TIMEOUT <= 0 or HANDOVER_PROFILE_LEASE_SECONDS <= HANDOVER_PROFILE_AI_TIMEOUT:
+    if not configured() or HANDOVER_PROFILE_LEASE_SECONDS <= AI_TOTAL_TIMEOUT:
         return "misconfigured"
     return "configured"
 

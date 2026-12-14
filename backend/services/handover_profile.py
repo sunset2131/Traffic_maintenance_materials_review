@@ -2,33 +2,25 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
+import re
 import json
-import socket
 import uuid
 import logging
 from datetime import datetime, timedelta
-from urllib.parse import urlparse
 
-from openai import OpenAI
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from config import (
-    HANDOVER_PROFILE_AI_ALLOWED_CIDRS,
-    HANDOVER_PROFILE_AI_API_KEY,
-    HANDOVER_PROFILE_AI_BASE_URL,
-    HANDOVER_PROFILE_AI_MODEL,
-    HANDOVER_PROFILE_AI_TIMEOUT,
+    AIOS_HANDOVER_ENABLED, AI_TOTAL_TIMEOUT,
     HANDOVER_PROFILE_LEASE_SECONDS,
     setting,
     settings_scope,
-    settings_values,
 )
 from db.handover_models import SystemInformationProfile
 from db.models import ReviewRun
-from pipeline.ai_client import review_chat_extra_body
+from pipeline.ai_client import create_chat_completion, strict_json
 from .handover_errors import conflict, not_found
 from .handover_security import SECRET_RULE_VERSION, scan_secret
 
@@ -116,7 +108,7 @@ def generate_profile(db: Session, run_id: int, retry: bool = False) -> tuple[dic
         lease_expires_at=now + timedelta(seconds=setting("HANDOVER_PROFILE_LEASE_SECONDS", HANDOVER_PROFILE_LEASE_SECONDS)),
         source_report_hash=hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
         provider_type="internal_ai" if _internal_ai_available() else "deterministic",
-        model_name=setting("HANDOVER_PROFILE_AI_MODEL", HANDOVER_PROFILE_AI_MODEL) or None,
+        model_name="aios" if _internal_ai_available() else None,
         prompt_version=PROMPT_VERSION,
         profile_schema_version=PROFILE_SCHEMA_VERSION,
         profile_json="{}",
@@ -215,7 +207,7 @@ def _build_profile(report: dict, run: ReviewRun) -> tuple[dict, bool]:
     profile = {}
     partial = False
     for key, candidates in candidates_by_field.items():
-        entry = _merge_candidates(candidates, discarded_by_field[key])
+        entry = _merge_candidates(candidates, discarded_by_field[key], field=key)
         if entry["status"] != "resolved":
             partial = True
         profile[key] = entry
@@ -246,7 +238,7 @@ def _candidate(entry: dict, item_name: str) -> tuple[dict | None, bool]:
     }, False
 
 
-def _merge_candidates(candidates: list[dict], discarded_count: int = 0) -> dict:
+def _merge_candidates(candidates: list[dict], discarded_count: int = 0, *, field="") -> dict:
     unique = []
     seen = set()
     for item in candidates:
@@ -258,7 +250,7 @@ def _merge_candidates(candidates: list[dict], discarded_count: int = 0) -> dict:
         return _entry(None, [], "missing", "none", discarded_count)
     if len(unique) == 1:
         return _entry(unique[0], unique, "resolved", "unique", discarded_count)
-    selected = _resolve_with_internal_ai(unique)
+    selected = _resolve_with_internal_ai(unique, field)
     if selected:
         return _entry(selected, unique, "resolved", "internal_ai", discarded_count)
     return _entry(unique[0], unique, "conflict", "first_candidate_fallback", discarded_count)
@@ -480,84 +472,43 @@ def _profile_stats(profile: dict) -> dict:
     }
 
 
-@settings_scope()
-def _resolve_with_internal_ai(candidates: list[dict]) -> dict | None:
-    if not _internal_ai_available():
+# Only closed vocabularies can be disclosed. Never send evidence or free text.
+_ALLOWED = {
+    "system_level": r"[一二三四五1-5]级(?:系统)?",
+    "handover_duration": r"[1-9][0-9]?(?:天|周|个月|月)",
+    "handover_start_date": r"20[0-9]{2}[-年/][01]?[0-9][-月/][0-3]?[0-9]日?",
+}
+
+
+def _internal_ai_available():
+    from services.aios_client import configured
+    return (AIOS_HANDOVER_ENABLED and configured() and
+            setting("HANDOVER_PROFILE_LEASE_SECONDS", HANDOVER_PROFILE_LEASE_SECONDS) > AI_TOTAL_TIMEOUT)
+
+
+def _resolve_with_internal_ai(candidates, field=""):
+    if field not in _ALLOWED or not _internal_ai_available():
         return None
+    options = []
+    for i, candidate in enumerate(candidates):
+        value = candidate["value"]
+        if not re.fullmatch(_ALLOWED[field], value) or scan_secret(value):
+            return None
+        options.append({"index":i, "value":value, "confidence":candidate.get("confidence")
+                        if candidate.get("confidence") in ("high", "medium", "low") else None})
     try:
-        base_url = setting("HANDOVER_PROFILE_AI_BASE_URL", HANDOVER_PROFILE_AI_BASE_URL)
-        options = {}
-        if settings_values():
-            from services.runtime_settings.boundary import ai_http_client
-
-            options["http_client"] = ai_http_client(_managed_internal_endpoint(base_url))
-        payload = [{"index": i, "value": c["value"], "evidence": c["evidence"]} for i, c in enumerate(candidates)]
-        with OpenAI(
-            api_key=setting("HANDOVER_PROFILE_AI_API_KEY", HANDOVER_PROFILE_AI_API_KEY),
-            base_url=base_url,
-            timeout=setting("HANDOVER_PROFILE_AI_TIMEOUT", HANDOVER_PROFILE_AI_TIMEOUT),
-            **options,
-        ) as client:
-            response = client.chat.completions.create(
-                model=setting("HANDOVER_PROFILE_AI_MODEL", HANDOVER_PROFILE_AI_MODEL),
-                messages=[
-                    {"role": "system", "content": "只能依据候选证据选择一个候选索引；无法确定时返回 {\"index\":null}。只返回 JSON。"},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-                ],
-                temperature=0,
-                response_format={"type": "json_object"},
-                extra_body=review_chat_extra_body(),
-            )
-        parsed = json.loads(response.choices[0].message.content or "{}")
-        index = parsed.get("index")
-        return candidates[index] if isinstance(index, int) and 0 <= index < len(candidates) else None
-    except Exception:
-        # Internal AI is optional. Its failure must never fall back to the
-        # existing external review model; the conflict stays deterministic.
-        return None
-
-
-def _internal_ai_available() -> bool:
-    base_url = setting("HANDOVER_PROFILE_AI_BASE_URL", HANDOVER_PROFILE_AI_BASE_URL)
-    if not (base_url and setting("HANDOVER_PROFILE_AI_MODEL", HANDOVER_PROFILE_AI_MODEL) and setting("HANDOVER_PROFILE_AI_API_KEY", HANDOVER_PROFILE_AI_API_KEY)):
-        return False
-    timeout = setting("HANDOVER_PROFILE_AI_TIMEOUT", HANDOVER_PROFILE_AI_TIMEOUT)
-    if timeout <= 0 or setting("HANDOVER_PROFILE_LEASE_SECONDS", HANDOVER_PROFILE_LEASE_SECONDS) <= timeout:
-        return False
-    parsed = urlparse(base_url)
-    if parsed.scheme != "https" or not parsed.hostname:
-        return False
-    networks = _networks(setting("HANDOVER_PROFILE_AI_ALLOWED_CIDRS", HANDOVER_PROFILE_AI_ALLOWED_CIDRS))
-    if not networks:
-        return False
-    try:
-        if settings_values():
-            _managed_internal_endpoint(base_url)
-            return True
-        addresses = {item[4][0] for item in socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)}
-        return bool(addresses) and all(any(ipaddress.ip_address(address) in network for network in networks) for address in addresses)
-    except (OSError, ValueError):
-        return False
-
-
-def _managed_internal_endpoint(url):
-    from services.runtime_settings.boundary import validate_target
-
-    endpoint = validate_target("HANDOVER_PROFILE_AI_BASE_URL", url)
-    networks = _networks(setting("HANDOVER_PROFILE_AI_ALLOWED_CIDRS", HANDOVER_PROFILE_AI_ALLOWED_CIDRS))
-    if not any(ipaddress.ip_address(endpoint.ip) in network for network in networks):
-        raise ValueError("交维预填 AI 地址不在允许的网络内")
-    return endpoint
-
-
-def _networks(value: str) -> list:
-    result = []
-    for item in value.split(","):
-        try:
-            result.append(ipaddress.ip_network(item.strip(), strict=False))
-        except ValueError:
-            continue
-    return result
+        response = create_chat_completion(purpose="handover_prefill", messages=[
+            {"role":"system", "content":'按置信度选择唯一最可靠的候选。只返回 JSON {"index":整数}，无法确定时 index 为 null。'},
+            {"role":"user", "content":json.dumps({"field":field, "options":options}, ensure_ascii=False)},
+        ])
+        data = strict_json(response.choices[0].message.content)
+        if isinstance(data, dict) and set(data) == {"index"}:
+            index = data["index"]
+            if type(index) is int and 0 <= index < len(candidates):
+                return candidates[index]
+    except (RuntimeError, ValueError, TypeError, AttributeError, IndexError):
+        pass
+    return None
 
 
 def _matches(name: str, aliases: tuple[str, ...]) -> bool:

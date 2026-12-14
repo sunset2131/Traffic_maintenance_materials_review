@@ -109,7 +109,7 @@ class AssetWorkbookValidationTests(unittest.TestCase):
                             if validation.is_k8s_sheet_name(table["name"]):
                                 self.assertEqual(validation.inspect_table(table, "k8s_service")["violations"], [])
 
-    def test_program_findings_block_on_ai_fallback_and_exemptions_skip_scoring(self):
+    def test_program_findings_block_even_with_high_ai_scores_and_exemptions_skip_scoring(self):
         rule = next(item for item in orchestrator.load_rules() if item["name"] == "资产配置管理")
         profile = sheet("system_profile", {"system_name": "系统", "business_domain": "B"})
         extracted = {}
@@ -117,7 +117,7 @@ class AssetWorkbookValidationTests(unittest.TestCase):
         result, excluded = review_workbooks(rule, {"assets": workbook}, ("B",), extracted)
         self.assertFalse(result["violations"])
         self.assertTrue({"中间件路径", "证书清单", "主机交维情况"} <= excluded)
-        with patch.object(ai_decision, "_request_ai_score", side_effect=RuntimeError("离线")) as score:
+        with patch.object(ai_decision, "_request_ai_score", return_value={"score_detail":{"compliance":30, "defect_risk":15, "evidence_quality":15}}) as score:
             finding = {"field": "certificate", "issue": "缺少域名", "blocking": True, "verified_by": "program"}
             result = ai_decision.make_decision(rule, extracted, [], "", program_findings=[finding], not_applicable=excluded)
         self.assertFalse(result["pass"])

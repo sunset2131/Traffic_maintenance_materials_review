@@ -286,6 +286,42 @@ class ReviewTaskTest(unittest.TestCase):
                     self.assertIsNone(failed.review_run_id)
                     self.assertEqual(db.query(ReviewRun).count(), 1)
 
+    def test_required_ai_failure_keeps_safe_error_for_initial_and_recheck_tasks(self):
+        system_id = self._system_with_run(status="failed")
+        with self.Session() as db:
+            system = db.get(System, system_id)
+            baseline = system.latest_run_id
+        for task_type in ("new_full", "recheck"):
+            with self.subTest(task_type=task_type):
+                source = self._source_file(f"{task_type}-service-error.zip")
+                with self.Session() as db:
+                    task = create_review_task(
+                        db, task_type=task_type, system_id=system_id if task_type == "recheck" else None,
+                        base_run_id=baseline if task_type == "recheck" else None, source_file_name=source,
+                        source_file_path=source, source_file_size=3,
+                    )
+                    task_id = task.id
+                self.assertEqual(claim_next_task(self.Session), task_id)
+
+                def failed_service(*_args, **kwargs):
+                    self.assertEqual("target_item_names" in kwargs, task_type == "recheck")
+                    from services.aios_client import ModelRequestError
+                    raise ModelRequestError("AIOS_BAD_RESPONSE")
+
+                with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir):
+                    with patch("services.review_task_runner._persist_result") as save:
+                        run_review_task(self.Session, task_id, pipeline_runner=failed_service)
+                        save.assert_not_called()
+
+
+                with self.Session() as db:
+                    failed = db.get(ReviewTask, task_id)
+                    self.assertEqual(failed.status, "failed")
+                    self.assertEqual(failed.error_code, "AIOS_BAD_RESPONSE")
+                    self.assertEqual(db.get(System, system_id).latest_run_id, baseline)
+                    self.assertIsNone(failed.review_run_id)
+                    self.assertEqual(db.query(ReviewRun).count(), 1)
+
     def test_submission_route_returns_202_and_safe_task_resource(self):
         class Manager:
             accepting = True

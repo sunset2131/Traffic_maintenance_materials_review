@@ -15,6 +15,7 @@ from config import UPLOAD_DIR, settings_scope
 from db.models import ReviewRun, ReviewTask, System
 from db.transactions import begin_write
 from pipeline.orchestrator import run as run_pipeline
+from services.aios_client import ModelRequestError
 from services.contact_service import stage_replace_system_contacts
 from services.document_service_client import DocumentServiceError
 from services.recheck_service import (
@@ -90,6 +91,9 @@ def run_review_task(
         result = _calculate(task_input, session_factory, pipeline_runner)
         progress("persisting")
         run_id, run_no, system_id = _persist_result(session_factory, task_input, result)
+    except ModelRequestError as exc:
+        mark_task_failed(session_factory, task_id, exc.code, "AIOS 审核未完成，请核对服务或材料范围后重新提交。")
+        return
     except DocumentServiceError as exc:
         logger.warning("review_document_service_failed task_id=%s code=%s status=%s request_id=%s",
                        task_id, exc.code, exc.status, exc.request_id)
@@ -245,7 +249,7 @@ def _calculate(
             "target_item_names": basis["failed_item_names"],
             "extractions": parsed if parsed is not None else _extract_workbooks(zip_bytes, requested_review or raw_report.get("review_domain") or raw_report.get("domain")),
         }
-    except (DocumentServiceError, ReviewTaskRunError):
+    except (ModelRequestError, DocumentServiceError, ReviewTaskRunError):
         raise
     except (RecheckNotFoundError, RecheckStateError) as exc:
         raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已发生变化，请重新提交。") from exc

@@ -37,6 +37,7 @@ from .report_builder import build_report, analyze_coverage
 from .material_index import MaterialIndex, build_material_index, material_parse_warning
 from .workbook_review import current_review_rule, inferred_domain, review_workbooks, workbook_kinds
 from services.document_service_client import DocumentServiceError
+from services.aios_client import ModelRequestError
 from services.material_workbooks import TEMPLATE_VERSION
 from services.domain_catalog import business_domain
 from utils.time_utils import select_check_item_time
@@ -262,9 +263,11 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
     initial_directories = [item["dir"]["path"] for item in items if item["dir"].get("path")] if target_item_names is not None else None
     try:
         material_index = build_material_index(extract_dir, classify_ai=setting("MATERIAL_CLASSIFICATION_ENABLED", MATERIAL_CLASSIFICATION_ENABLED), initial_directories=initial_directories)
-    except DocumentServiceError:
+    except (DocumentServiceError, ModelRequestError):
         raise
     except Exception:
+        if setting("MATERIAL_CLASSIFICATION_ENABLED", MATERIAL_CLASSIFICATION_ENABLED):
+            raise ModelRequestError("AI_CLASSIFICATION_FAILED") from None
         logger.exception("material index build failed; using directory parsing")
         material_index = None
     progress("reviewing", current_file=None, completed_items=0, total_items=len(items))
@@ -295,6 +298,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
             },
         }
 
+    report["classification_source"] = "aios" if setting("MATERIAL_CLASSIFICATION_ENABLED", MATERIAL_CLASSIFICATION_ENABLED) else "rules"
     report["template_version"] = TEMPLATE_VERSION
     rule_snapshot["template_version"] = TEMPLATE_VERSION
     for decision in report.get("check_results", ()):
@@ -396,7 +400,7 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
         try:
             if material_index:
                 docs = material_index.documents_under(check_dir["path"])
-        except DocumentServiceError:
+        except (DocumentServiceError, ModelRequestError):
             raise
         except Exception:
             logger.warning("材料索引读取失败，使用原目录解析。", exc_info=True)

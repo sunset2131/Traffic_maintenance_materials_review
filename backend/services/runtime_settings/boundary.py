@@ -4,8 +4,6 @@ import socket
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-import httpcore
-import httpx
 
 from .catalog import SettingsError
 
@@ -137,8 +135,7 @@ def _endpoint(field, address, port):
 def configure_bootstrap_targets(values):
     targets = {}
     for field in (
-        "AI_BASE_URL", "SMTP_HOST", "DATABASE_URL", "VITE_API_PROXY_TARGET",
-        "HANDOVER_PROFILE_AI_BASE_URL",
+        "SMTP_HOST", "DATABASE_URL", "VITE_API_PROXY_TARGET",
     ):
         val = values.get(field)
         if val:
@@ -168,8 +165,8 @@ def validate_target(field, address, *, port=None):
         configure_bootstrap_targets({
             key: getattr(config, key, os.environ.get(key))
             for key in (
-                "AI_BASE_URL", "SMTP_HOST", "SMTP_PORT", "DATABASE_URL",
-                "VITE_API_PROXY_TARGET", "HANDOVER_PROFILE_AI_BASE_URL",
+                "SMTP_HOST", "SMTP_PORT", "DATABASE_URL",
+                "VITE_API_PROXY_TARGET",
             )
         })
     try:
@@ -185,19 +182,3 @@ def validate_target(field, address, *, port=None):
     except (OSError, ValueError):
         pass
     raise SettingsError("目标地址无法解析。", fields={field: "请检查目标地址或 DNS。"})
-
-
-class _PinnedNetwork(httpcore.SyncBackend):
-    def __init__(self, endpoint):
-        self.endpoint = endpoint
-
-    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
-        if host.rstrip(".").lower() != self.endpoint.host or port != self.endpoint.port:
-            raise httpcore.ConnectError("Unexpected settings target")
-        return super().connect_tcp(self.endpoint.ip, port, timeout, local_address, socket_options)
-
-
-def ai_http_client(endpoint):
-    transport = httpx.HTTPTransport(trust_env=False)
-    transport._pool._network_backend = _PinnedNetwork(endpoint)
-    return httpx.Client(transport=transport, trust_env=False, follow_redirects=False)

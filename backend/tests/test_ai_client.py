@@ -1,122 +1,49 @@
-import sys
-import unittest
-from pathlib import Path
-from unittest.mock import patch
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from pipeline import ai_client
-
-
-class _FakeTimeoutError(Exception):
-    pass
+import pytest
+from pipeline import ai_client as ai
+from services import ai_execution as execution
 
 
-class _FakeRateLimitError(Exception):
-    def __init__(self, message):
-        super().__init__(message)
-        self.status_code = 429
+def reply(text):
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
 
 
-class _FakeBadRequestError(Exception):
-    def __init__(self, message, status_code=400):
-        super().__init__(message)
-        self.status_code = status_code
+def test_invalid_completed_json_has_one_deadline():
+    fn = Mock(side_effect=[reply('{"a":1,"a":2}'), reply("not json"), reply('{"a":3}')])
+    assert ai.validated_request(fn, "scoring", [], lambda obj: obj["a"], 3) == 3
+    assert len({c.kwargs["deadline"] for c in fn.call_args_list}) == 1
 
 
-def _response(content="{}"):
-    message = type("Message", (), {"content": content})()
-    choice = type("Choice", (), {"message": message})()
-    return type("Response", (), {"choices": [choice]})()
+@pytest.mark.parametrize("code", ["BUDGET_EXHAUSTED", "AIOS_RATE_LIMITED", "AIOS_BAD_RESPONSE"])
+def test_no_retry_on_delivery_failure(code):
+    fn = Mock(side_effect=ai.ModelRequestError(code))
+    with pytest.raises(ai.ModelRequestError, match=code):
+        ai.validated_request(fn, "extract", [], dict, 3)
+    fn.assert_called_once()
 
 
-class _FakeClient:
-    def __init__(self, handler):
-        self.handler = handler
-        self.calls = []
-        self.chat = self
-        self.completions = self
-
-    def create(self, **kwargs):
-        self.calls.append(kwargs)
-        return self.handler(kwargs)
+def test_extract_is_normalized_and_never_exposes_item_name():
+    with patch.object(ai, "execute_model_request") as request:
+        ai.create_chat_completion(messages=[], purpose="extract:private-name")
+        assert request.call_args.kwargs["purpose"] == "extract"
+        assert "private-name" not in str(request.call_args)
 
 
-class AiClientTests(unittest.TestCase):
-    def setUp(self):
-        ai_client.reset_runtime_state()
-
-    def tearDown(self):
-        ai_client.reset_runtime_state()
-
-    def test_json_object_unsupported_is_cached_and_not_retried(self):
-        def handler(kwargs):
-            if kwargs.get("response_format") == {"type": "json_object"}:
-                raise _FakeBadRequestError("invalid parameter: response_format")
-            return _response('{"ok": true}')
-
-        client = _FakeClient(handler)
-        with patch.object(ai_client, "get_client", return_value=client):
-            first = ai_client.create_chat_completion(
-                messages=[{"role": "user", "content": "a"}],
-                json_object=True,
-            )
-            second = ai_client.create_chat_completion(
-                messages=[{"role": "user", "content": "b"}],
-                json_object=True,
-            )
-
-        self.assertEqual(first.choices[0].message.content, '{"ok": true}')
-        self.assertEqual(second.choices[0].message.content, '{"ok": true}')
-        self.assertFalse(ai_client.json_object_supported())
-        self.assertEqual(len(client.calls), 3)
-        self.assertEqual(client.calls[0].get("response_format"), {"type": "json_object"})
-        self.assertNotIn("response_format", client.calls[1])
-        self.assertNotIn("response_format", client.calls[2])
-
-    def test_json_object_supported_is_cached(self):
-        client = _FakeClient(lambda _kwargs: _response('{"ok": true}'))
-        with patch.object(ai_client, "get_client", return_value=client):
-            ai_client.create_chat_completion(
-                messages=[{"role": "user", "content": "a"}],
-                json_object=True,
-            )
-            ai_client.create_chat_completion(
-                messages=[{"role": "user", "content": "b"}],
-                json_object=True,
-            )
-
-        self.assertTrue(ai_client.json_object_supported())
-        self.assertEqual(len(client.calls), 2)
-        self.assertEqual(client.calls[0].get("response_format"), {"type": "json_object"})
-        self.assertEqual(client.calls[1].get("response_format"), {"type": "json_object"})
-
-    def test_timeout_does_not_disable_json_object_or_double_call(self):
-        def handler(_kwargs):
-            raise _FakeTimeoutError("Request timed out")
-
-        client = _FakeClient(handler)
-        with patch.object(ai_client, "get_client", return_value=client):
-            with self.assertRaises(_FakeTimeoutError):
-                ai_client.create_chat_completion(
-                    messages=[{"role": "user", "content": "a"}],
-                    json_object=True,
-                )
-
-        self.assertIsNone(ai_client.json_object_supported())
-        self.assertEqual(len(client.calls), 1)
-
-    def test_rate_limit_does_not_disable_json_object(self):
-        def handler(_kwargs):
-            raise _FakeRateLimitError("rate limited")
-
-        client = _FakeClient(handler)
-        with patch.object(ai_client, "get_client", return_value=client):
-            with self.assertRaises(_FakeRateLimitError):
-                ai_client.create_chat_completion(
-                    messages=[{"role": "user", "content": "a"}],
-                    json_object=True,
-                )
-
-        self.assertIsNone(ai_client.json_object_supported())
-        self.assertEqual(len(client.calls), 1)
+def test_busy_global_slot_releases_purpose_and_times_out_without_child():
+    slot = execution.InstanceLock("ai-global-0")
+    assert slot.acquire()
+    try:
+        with patch.object(execution, "OwnedProcess") as process, patch.object(execution,"AIOS_MAX_CONCURRENCY",1):
+            with pytest.raises(ai.ModelRequestError, match="BUDGET_EXHAUSTED"):
+                execution.execute_model_request([], purpose="asset_summary", deadline=time.monotonic()+0.15)
+            process.assert_not_called()
+            local = execution.InstanceLock("ai-summary-0")
+            try:
+                assert local.acquire()
+            finally:
+                local.close()
+    finally:
+        slot.close()

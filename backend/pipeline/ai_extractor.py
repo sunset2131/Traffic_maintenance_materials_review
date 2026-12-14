@@ -20,7 +20,7 @@ from utils.text_utils import truncate_text
 from services.document_service_client import DocumentServiceError
 from services.handover_security import scrub_secret
 
-from .ai_client import create_chat_completion
+from .ai_client import ModelRequestError, create_chat_completion, validated_request
 
 logger = logging.getLogger(__name__)
 
@@ -229,7 +229,7 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
             break
         try:
             candidates = docs if level == 3 else material_index.retrieve({**check_item, "required_fields": missing}, synonyms or {}, level=level, directory=directory, limit=setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
-        except DocumentServiceError:
+        except (DocumentServiceError, ModelRequestError):
             raise
         except Exception:
             logger.warning("材料索引检索失败，回退原检查项目录全文。", exc_info=True)
@@ -270,7 +270,7 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
     required_fields = check_item.get("required_fields", [])
 
     # docs 为空：直接降级，不调 AI（让 prescreen 判全 missing）
-    if not docs:
+    if not any(str(doc.get("content") or "").strip() for doc in docs):
         return {f: _empty_entry() for f in required_fields}
 
     # 拼接文档前先按当前检查项字段相关性排序，避免关键材料被长文档截断挤出上下文。
@@ -283,38 +283,36 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
         field_prompt += "\n有明确证据说明普通项不涉及时，保留其来源和证据，value填写不适用；不能将未填写或缺失猜测为不适用。密码字段不得提取。\n"
     user_msg = COMMON_PROMPT + field_prompt + "\n\n【材料内容】\n" + text
 
-    last_raw = ""
-    retries = setting("AI_MAX_RETRIES", AI_MAX_RETRIES)
-    request_budget = [retries]
-    for attempt in range(retries):
-        if request_budget[0] <= 0:
-            break
-        try:
-            resp = create_chat_completion(
-                messages=[
+    def validate(parsed):
+        if not set(required_fields) <= parsed.keys():
+            raise ValueError
+        for entry in parsed.values():
+            if not isinstance(entry, dict) or type(entry.get("found")) is not bool:
+                raise ValueError
+            if entry.get("confidence") not in (None, "", "low", "medium", "high"):
+                raise ValueError
+            if entry["found"]:
+                if any(not isinstance(entry.get(k), str) or not entry[k].strip()
+                       for k in ("value", "source", "evidence")):
+                    raise ValueError
+                evidence = _norm_body(entry["evidence"])
+                source = entry["source"]
+                if (not evidence or evidence not in _norm_body(text)
+                        or not any(source in {doc.get("path"), doc.get("file_name"),
+                                               str(doc.get("path") or "").split("/")[-1]}
+                                   and evidence in _norm_body(doc.get("content")) for doc in docs)):
+                    raise ValueError
+            elif entry.get("value") not in (None, ""):
+                raise ValueError
+        return _normalize_extracted(parsed, required_fields, docs)
+
+    return validated_request(create_chat_completion, "extract", [
                     {
                         "role": "system",
                         "content": "你是交维材料 AI 审核引擎的信息提取模块。严格按用户指令的 JSON 结构返回，只返回 JSON 对象，不要任何解释。",
                     },
                     {"role": "user", "content": user_msg},
-                ],
-                json_object=True,
-                request_budget=request_budget,
-                purpose="extract:" + str(check_item.get("name", "")),
-                attempt=attempt + 1,
-            )
-            last_raw = resp.choices[0].message.content or ""
-        except Exception as e:
-            logger.warning("AI 调用失败 (attempt %s/%s) error_type=%s", attempt + 1, retries, type(e).__name__)
-            last_raw = ""
-
-        parsed = _parse_ai_json(last_raw)
-        if parsed:
-            return _normalize_extracted(parsed, required_fields, docs)
-
-    # 重试耗尽：降级返回全 not found，不抛异常，保证管道继续
-    logger.error(f"extract_fields 重试耗尽，降级全 not found: {check_item.get('name')}")
-    return {f: _empty_entry() for f in required_fields}
+                ], validate, AI_MAX_RETRIES)
 
 
 def _empty_entry() -> dict:

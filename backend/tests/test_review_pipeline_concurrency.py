@@ -79,7 +79,11 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
             orchestrator.parse_material_directory.assert_called_once_with("/tmp/extract/监控服务", source_root="/tmp/extract")
             return {}
 
-        report = self._run_pipeline([_item("监控服务")], build_material_index=failed_index, extract_fields=extract_fields)
+        with self.assertRaisesRegex(RuntimeError, "AI_CLASSIFICATION_FAILED"):
+            self._run_pipeline([_item("监控服务")], build_material_index=failed_index)
+        with patch.object(orchestrator, "MATERIAL_CLASSIFICATION_ENABLED", False):
+            report = self._run_pipeline([_item("监控服务")], build_material_index=failed_index, extract_fields=extract_fields)
+        self.assertEqual(report["classification_source"], "rules")
         self.assertTrue(report["check_results"][0]["pass"])
         self.assertNotIn("extracted_information", report)
 
@@ -154,42 +158,14 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
         self.assertEqual(result["review_status"], "warning")
         self.assertEqual(result["deductions"][-1]["points"], 1)
 
-    def test_optional_missing_fields_are_capped_at_ten_points(self):
-        from pipeline.ai_decision import _fallback_decision
-
-        result = _fallback_decision(
-            fields={
-                "关键字段": {"found": True},
-                "普通字段一": {"found": False},
-                "普通字段二": {"found": False},
-            },
-            required_fields=["关键字段", "普通字段一", "普通字段二"],
-            critical_fields=["关键字段"],
-            optional_fields=["普通字段一", "普通字段二"],
-            semantic_critical_fields=["关键字段"],
-            completeness=40,
-            missing_fields=["普通字段一", "普通字段二"],
-            error="test",
-        )
-        passing_result = _fallback_decision(
-            fields={
-                "关键字段": {"found": True, "source": "清单.xlsx", "evidence": "关键字段有实际值", "confidence": "high"},
-                "普通字段一": {"found": False},
-                "普通字段二": {"found": False},
-            },
-            required_fields=["关键字段", "普通字段一", "普通字段二"],
-            critical_fields=["关键字段"],
-            optional_fields=["普通字段一", "普通字段二"],
-            semantic_critical_fields=["关键字段"],
-            completeness=40,
-            missing_fields=["普通字段一", "普通字段二"],
-            error="test",
-        )
-        self.assertEqual(result["score_detail"]["evidence_quality"], 4)
-        self.assertEqual(result["optional_missing_fields"], ["普通字段一", "普通字段二"])
-        self.assertTrue(passing_result["pass"])
-        self.assertEqual(passing_result["review_status"], "warning")
-        self.assertEqual(passing_result["score"], sum(passing_result["score_detail"].values()))
+    def test_ai_outage_never_fabricates_a_score(self):
+        from pipeline.ai_decision import make_decision
+        from pipeline.ai_client import ModelRequestError
+        for found in [True, False]:
+            with patch("pipeline.ai_decision.create_chat_completion", side_effect=TimeoutError()) as request:
+                with self.assertRaises(ModelRequestError):
+                    make_decision({"required_fields":["关键字段"]}, {"关键字段":{"found":found}}, [], "材料")
+                request.assert_called_once()
 
     def test_nonblocking_semantic_finding_is_advisory(self):
         from pipeline.ai_decision import _finalize_decision

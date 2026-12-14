@@ -26,6 +26,9 @@ def main():
                 raise ValueError()
         except (KeyError, OSError, TypeError, ValueError):
             raise RuntimeError("工作进程配置无效") from None
+        from services import aios_client
+        if sys.argv[1] in {"review", "ai"}:
+            aios_client._client_key = payload["adapter_key"]
         _configure_worker_targets(bootstrap_targets)
     from config import settings_scope
     with settings_scope(values):
@@ -38,13 +41,6 @@ def _configure_worker_targets(bootstrap_targets):
     if bootstrap_targets is not None:
         restore_bootstrap_targets(bootstrap_targets)
         return
-    from config import STARTUP_ENV
-    from services.runtime_settings.catalog import FIELDS
-
-    configure_bootstrap_targets({
-        field: STARTUP_ENV.get(field, FIELDS[field].default)
-        for field in ("AI_BASE_URL", "HANDOVER_PROFILE_AI_BASE_URL")
-    })
 
 
 def _run(operation, *arguments):
@@ -79,16 +75,13 @@ def _run(operation, *arguments):
         workspace, deadline = arguments
         run_evidence_preview_worker(Path(workspace), float(deadline))
     elif operation == "ai":
-        from config import AI_API_KEY, AI_BASE_URL, AI_TIMEOUT, setting
-        from pipeline.ai_client import build_openai_client
+        from services import aios_client
         source, output = arguments
         kwargs = json.loads(Path(source).read_text(encoding="utf-8"))
         try:
-            with build_openai_client("AI_BASE_URL", setting("AI_API_KEY", AI_API_KEY), setting("AI_BASE_URL", AI_BASE_URL), setting("AI_TIMEOUT", AI_TIMEOUT)) as client:
-                response = client.chat.completions.create(**kwargs)
-            result = {"response": response.model_dump(mode="json")}
-        except Exception as exc:
-            result = {"error_type": type(exc).__name__, "status_code": getattr(exc, "status_code", None), "unsupported": any(marker in str(exc).lower() for marker in ("response_format", "json_object", "unknown parameter", "extra_forbidden"))}
+            result = {"response": aios_client.send(**kwargs, key=aios_client._client_key)}
+        except aios_client.ModelRequestError as exc:
+            result = {"error": exc.code}
         Path(output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     else:
         raise ValueError("未知工作进程操作")

@@ -53,7 +53,7 @@ class Field:
 
 
 GROUPS = {
-    "review_ai": "审核 AI",
+    "review_ai": "AIOS",
     "mail": "邮件通道",
     "notifications": "通知策略",
     "document_tools": "通用文档解析服务",
@@ -73,18 +73,6 @@ def _define(group, rows, *, action="live", advanced=False, status="available"):
         )
 
 
-_define("review_ai", (
-    ("AI_BASE_URL", "服务地址", "https://api.xiaomimimo.com/v1"),
-    ("AI_MODEL", "模型", "mimo-v2.5"),
-    ("AI_API_KEY", "API Key", ""),
-    ("AI_THINKING_TYPE", "思考模式", "enabled"),
-    ("AI_REASONING_EFFORT", "推理强度", "low"),
-))
-_define("review_ai", (
-    ("AI_TIMEOUT", "请求超时（秒）", 600, 1),
-    ("AI_TOTAL_TIMEOUT", "请求整体超时（秒）", 600, 1),
-    ("AI_MAX_RETRIES", "最多请求次数", 3, 1),
-), advanced=True)
 _define("mail", (
     ("SMTP_HOST", "SMTP 服务器", ""),
     ("SMTP_PORT", "端口", 465, 1, 65535),
@@ -147,11 +135,6 @@ _define("deployment", (
     ("HANDOVER_ALLOWED_ORIGINS", "交维允许来源", ""),
     ("HANDOVER_ALLOW_NON_BROWSER_CLIENTS", "交维允许非浏览器请求", False),
     ("HANDOVER_AI_DIRECT_PREFILL_ENABLED", "交维 AI 自动预填", True),
-    ("HANDOVER_PROFILE_AI_BASE_URL", "交维预填 AI 地址", ""),
-    ("HANDOVER_PROFILE_AI_MODEL", "交维预填 AI 模型", ""),
-    ("HANDOVER_PROFILE_AI_API_KEY", "交维预填 AI API Key", ""),
-    ("HANDOVER_PROFILE_AI_ALLOWED_CIDRS", "交维预填 AI 网络范围", ""),
-    ("HANDOVER_PROFILE_AI_TIMEOUT", "交维预填 AI 超时（秒）", 600, 1),
     ("HANDOVER_PROFILE_LEASE_SECONDS", "交维预填任务时限（秒）", 900, 1),
     ("HANDOVER_DEFAULT_TEMPLATE_VERSION", "交维默认模板版本", "v1"),
     ("HANDOVER_ATTACHMENT_DIR", "交维附件目录", "data/handover_attachments"),
@@ -198,8 +181,6 @@ def resolve_values(process_env, file_values, overrides, *, document_service=None
         else:
             source = "default"
             raw = field.default
-            if key == "AI_TOTAL_TIMEOUT":
-                raw = values["AI_TIMEOUT"]
         try:
             values[key] = "" if field.secret and raw == "" else field.parse(raw)
         except ValueError:

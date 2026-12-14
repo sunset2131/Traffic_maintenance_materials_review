@@ -205,18 +205,18 @@ class PostgreSQLTests(unittest.TestCase):
         with self.Session() as db:
             system, run = self.make_run(db)
             ensure_milestone_summary(db, run)
-            db.add(WorkbookExtraction(system_id=system.id, review_run_id=run.id, workbook_type="assets", status="ready", summary_status="pending", summary_input_json="[]", summary_input_hash="test"))
+            db.add(WorkbookExtraction(system_id=system.id, review_run_id=run.id, workbook_type="assets", status="ready", summary_status="pending", summary_input_json="[]", summary_input_hash=__import__("hashlib").sha256(b"[]").hexdigest()))
             db.commit()
         summary_id = claim_next_summary(self.Session)
         with patch("services.milestone_summary_service.generate_milestone_summary", return_value=("当前材料：测试。\n\n已通过项：无。\n\n未通过项：无。\n\n整改要求：无。", "test")):
             process_milestone_summary(self.Session, summary_id)
         extraction_id = workbooks.claim_summary(self.Session)
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="第一段资产。\n\n第二段环境。"))])
-        with patch.object(workbooks, "AI_API_KEY", "test"), patch("pipeline.ai_client.create_chat_completion", return_value=response):
+        with patch("pipeline.ai_client.create_chat_completion", return_value=response):
             workbooks.process_summary(self.Session, extraction_id)
         with self.Session() as db:
-            self.assertEqual("ready", db.get(ReviewMilestoneSummary, summary_id).status)
-            self.assertEqual("ready", db.get(WorkbookExtraction, extraction_id).summary_status)
+            self.assertEqual("ready", db.get(ReviewMilestoneSummary, summary_id.row_id).status)
+            self.assertEqual("ready", db.get(WorkbookExtraction, extraction_id.row_id).summary_status)
 
     def test_review_worker_persists_result_without_real_ai(self):
         from review_report_fixture import scoped_report

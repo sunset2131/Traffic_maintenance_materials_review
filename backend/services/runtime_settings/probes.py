@@ -1,32 +1,26 @@
 """Isolated connectivity checks for the AI and SMTP settings groups."""
 from __future__ import annotations
 
-import json
-import logging
+from datetime import datetime, timezone
 import os
 import smtplib
 import threading
 import time
 from collections.abc import Mapping
-from contextlib import contextmanager
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from email.message import EmailMessage
 
 import httpx
 
-from pipeline.ai_client import opencode_go_headers
+from services import aios_client
 from services.email_service import EmailConfigError, smtp_session
-from services.runtime_settings import boundary
 from services.runtime_settings.catalog import SettingsError
 
 
 _PROBE_TIMEOUT = 10
 _MIN_INTERVAL = 5
-_MAX_AI_RESPONSE_BYTES = 64 * 1024
-_AI_FIELDS = {
-    "review_ai": ("AI_", ("AI_TIMEOUT", "AI_TOTAL_TIMEOUT")),
-}
+_last_ai = {"status":"untested", "message":"尚未试调", "checked_at":None}
 _SMTP_GROUPS = {"mail", "notifications"}
 _lock = threading.Lock()
 _last_started: dict[str, float] = {}
@@ -40,7 +34,7 @@ def probe(group: str, values: Mapping, recipient: str | None = None) -> dict:
             recipient = _allowed_recipient(recipient)
             if recipient is None:
                 return _result("invalid_recipient", "测试收件地址不在部署允许范围内。")
-    elif group in _AI_FIELDS:
+    elif group == "review_ai":
         channel = group
         if recipient is not None:
             return _result("invalid_recipient", "仅邮件测试支持指定收件地址。")
@@ -58,7 +52,7 @@ def probe(group: str, values: Mapping, recipient: str | None = None) -> dict:
         values = dict(values)
         if channel == "mail":
             return _probe_smtp(values, recipient)
-        return _probe_ai(group, values)
+        return _probe_ai()
     except SettingsError:
         return _result("invalid_target", "连接目标未通过部署校验。")
     except EmailConfigError:
@@ -117,75 +111,28 @@ def _probe_smtp(values: Mapping, recipient: str | None) -> dict:
     return _result("ok", "SMTP 连接测试成功。")
 
 
-@contextmanager
-def _suppress_probe_http_logs():
-    thread_id = threading.get_ident()
+def aios_status():
+    from config import AIOS_HANDOVER_ENABLED
+    with _lock:
+        return {"configured": aios_client.configured(), "handover_enabled": AIOS_HANDOVER_ENABLED,
+                "last_probe": dict(_last_ai)}
 
-    def keep_other_threads(_record):
-        return threading.get_ident() != thread_id
 
-    loggers = [logging.getLogger(name) for name in ("httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2")]
-    for logger in loggers:
-        logger.addFilter(keep_other_threads)
+def _probe_ai():
+    from pipeline.ai_client import create_chat_completion
+    result = _result("failed", "AIOS 试调失败，请核对部署配置和适配服务。")
     try:
-        yield
-    finally:
-        for logger in loggers:
-            logger.removeFilter(keep_other_threads)
-
-
-def _probe_ai(group: str, values: Mapping) -> dict:
-    prefix, timeout_fields = _AI_FIELDS[group]
-    endpoint_field = prefix + "BASE_URL"
-    base_url = values.get(endpoint_field)
-    model = values.get(prefix + "MODEL")
-    key = values.get(prefix + "API_KEY")
-    if not (base_url and model and key):
-        return _result("not_configured", "请先填写 AI 服务地址、模型与凭证。")
-
-    endpoint = boundary.validate_target(endpoint_field, base_url)
-    body = {
-        "model": model,
-        "messages": [{"role": "user", "content": "Reply with OK."}],
-        "temperature": 0,
-        "max_tokens": 256,
-    }
-    if thinking_type := values.get(prefix + "THINKING_TYPE"):
-        body["thinking"] = {"type": thinking_type}
-    if reasoning_effort := values.get(prefix + "REASONING_EFFORT"):
-        body["reasoning_effort"] = reasoning_effort
-    timeout = min(_PROBE_TIMEOUT, *(values.get(field, _PROBE_TIMEOUT) for field in timeout_fields))
-    deadline = time.monotonic() + timeout
-    with _suppress_probe_http_logs(), boundary.ai_http_client(endpoint) as client:
-        with client.stream(
-            "POST",
-            base_url.rstrip("/") + "/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Accept-Encoding": "identity", **opencode_go_headers(base_url)},
-            json=body,
-            timeout=timeout,
-            follow_redirects=False,
-        ) as response:
-            if response.status_code in {401, 403}:
-                return _result("auth_failed", "AI 服务拒绝认证，请检查凭证。")
-            if response.status_code == 402:
-                return _result("unavailable", "AI 服务要求付费，请检查服务地址与订阅是否匹配，以及账户余额。")
-            if response.status_code in {400, 404, 422}:
-                return _result("model_unavailable", "AI 服务拒绝了当前模型或调用参数。")
-            if response.status_code == 429:
-                return _result("rate_limited", "AI 服务对当前请求限流，请稍后再试。")
-            if not response.is_success:
-                return _result("unavailable", "AI 服务未能完成测试请求。")
-            content = bytearray()
-            for chunk in response.iter_raw(chunk_size=8192):
-                if time.monotonic() >= deadline:
-                    raise TimeoutError
-                content.extend(chunk)
-                if len(content) > _MAX_AI_RESPONSE_BYTES:
-                    return _result("unavailable", "AI 服务返回的测试响应超出限制。")
-
-    payload = json.loads(content)
-    choices = payload.get("choices") if isinstance(payload, dict) else None
-    if not (isinstance(choices, list) and choices and isinstance(choices[0], dict)
-            and isinstance(choices[0].get("message"), dict)):
-        return _result("unavailable", "AI 服务未返回有效的模型响应。")
-    return _result("ok", "AI 模型调用成功。")
+        answer = create_chat_completion(messages=[
+            {"role": "user", "content": '计算 17+25，只输出 JSON 对象，唯一字段 sum 为整数。'}
+        ], purpose="probe")
+        data = aios_client.strict_json(answer.choices[0].message.content)
+        if data == {"sum":42} and type(data["sum"]) is int:
+            result = _result("ok", "AIOS 试调成功，已核对计算结果。")
+    except aios_client.ModelRequestError as exc:
+        if exc.code == "BUDGET_EXHAUSTED":
+            result = _result("timeout", "AIOS 试调超时。")
+    except (TypeError, ValueError, IndexError, AttributeError):
+        pass
+    with _lock:
+        _last_ai.update(result, checked_at=datetime.now(timezone.utc).isoformat())
+    return result

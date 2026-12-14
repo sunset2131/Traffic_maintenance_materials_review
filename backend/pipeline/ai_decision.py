@@ -11,7 +11,7 @@ from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH, setting, settings_scope
 from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
 
-from .ai_client import create_chat_completion
+from .ai_client import ModelRequestError, create_chat_completion, validated_request
 
 logger = logging.getLogger(__name__)
 
@@ -89,58 +89,38 @@ def make_decision(
     computed_missing = _compute_missing(required_fields, fields)
     completeness = _calc_completeness(critical_fields, fields)
 
-    try:
-        ai_result = _request_ai_score(
-            check_item={**check_item, "required_fields": required_fields, "critical_fields": critical_fields,
-                        "optional_fields": optional_fields, "not_applicable_fields": sorted(excluded)} if excluded else check_item,
-            fields={field: value for field, value in fields.items() if field not in excluded},
-            extracted={field: value for field, value in extracted.items() if field not in excluded},
-            missing_fields=_compute_missing(critical_fields, fields),
-            optional_missing_fields=_compute_missing(optional_fields, fields),
-            semantic_critical_fields=semantic_critical_fields,
-            evidence=evidence,
-            synonyms=synonyms,
-        )
-        if excluded:
-            ai_result = {**ai_result, "semantic_findings": [
-                finding for finding in ai_result.get("semantic_findings", [])
-                if isinstance(finding, dict) and finding.get("field") not in excluded
-            ]}
-        _apply_ai_semantic_matches(fields, ai_result.get("semantic_matches", []), required_fields, evidence, program_fields)
-        computed_missing = _compute_missing(required_fields, fields)
-        completeness = _calc_completeness(critical_fields, fields)
-        decision = _build_decision(
-            fields=fields,
-            required_fields=required_fields,
-            critical_fields=critical_fields,
-            optional_fields=optional_fields,
-            semantic_critical_fields=semantic_critical_fields,
-            completeness=completeness,
-            ai_result=ai_result,
-            evidence=evidence,
-            missing_fields=computed_missing,
-            program_findings=program_findings,
-            workbook_score=workbook_score,
-        )
-    except Exception as e:
-        logger.warning("AI 评分决策失败，使用规则降级评分: %s error_type=%s", check_item.get("name"), type(e).__name__)
-        decision = _fallback_decision(
-            fields=fields,
-            required_fields=required_fields,
-            critical_fields=critical_fields,
-            optional_fields=optional_fields,
-            semantic_critical_fields=semantic_critical_fields,
-            completeness=completeness,
-            missing_fields=computed_missing,
-            error=str(e),
-            program_findings=program_findings,
-            workbook_score=workbook_score,
-        )
-        if decision.get("pass") is True:
-            decision["review_status"] = "warning"
-            decision["score_level"] = "warning"
-        decision["reason"] = f"AI 评分服务不可用，按规则降级评分；请留意本项结果。{decision['reason']}"
-
+    ai_result = _request_ai_score(
+        check_item={**check_item, "required_fields": required_fields, "critical_fields": critical_fields,
+                    "optional_fields": optional_fields, "not_applicable_fields": sorted(excluded)} if excluded else check_item,
+        fields={field: value for field, value in fields.items() if field not in excluded},
+        extracted={field: value for field, value in extracted.items() if field not in excluded},
+        missing_fields=_compute_missing(critical_fields, fields),
+        optional_missing_fields=_compute_missing(optional_fields, fields),
+        semantic_critical_fields=semantic_critical_fields,
+        evidence=evidence,
+        synonyms=synonyms,
+    )
+    if excluded:
+        ai_result = {**ai_result, "semantic_findings": [
+            finding for finding in ai_result.get("semantic_findings", [])
+            if isinstance(finding, dict) and finding.get("field") not in excluded
+        ]}
+    _apply_ai_semantic_matches(fields, ai_result.get("semantic_matches", []), required_fields, evidence, program_fields)
+    computed_missing = _compute_missing(required_fields, fields)
+    completeness = _calc_completeness(critical_fields, fields)
+    decision = _build_decision(
+        fields=fields,
+        required_fields=required_fields,
+        critical_fields=critical_fields,
+        optional_fields=optional_fields,
+        semantic_critical_fields=semantic_critical_fields,
+        completeness=completeness,
+        ai_result=ai_result,
+        evidence=evidence,
+        missing_fields=computed_missing,
+        program_findings=program_findings,
+        workbook_score=workbook_score,
+    )
     return decision
 
 
@@ -156,11 +136,21 @@ def _validate_decision(raw: dict) -> dict:
     if not isinstance(score_detail, dict):
         raise ValueError("AI 决策 score_detail 必须是对象")
 
-    raw["score_detail"] = {
-        "compliance": _clamp_score(score_detail.get("compliance", 0), SCORE_LIMITS["compliance"]),
-        "evidence_quality": _clamp_score(score_detail.get("evidence_quality", 0), SCORE_LIMITS["evidence_quality"]),
-        "defect_risk": _clamp_score(score_detail.get("defect_risk", 0), SCORE_LIMITS["defect_risk"]),
-    }
+    for key in ("compliance", "evidence_quality", "defect_risk"):
+        score = score_detail.get(key)
+        if type(score) is not int or not 0 <= score <= SCORE_LIMITS[key]:
+            raise ValueError
+    if not isinstance(raw["reason"], str) or not raw["reason"].strip():
+        raise ValueError
+    for key in ("missing_fields", "suggestions", "deductions", "semantic_matches", "semantic_findings"):
+        expected = str if key in ("missing_fields", "suggestions") else dict
+        if not isinstance(raw.get(key, []), list) or any(not isinstance(v, expected) for v in raw.get(key, [])):
+            raise ValueError
+    for d in raw.get("deductions", []):
+        if (d.get("dimension") not in SCORE_LIMITS or type(d.get("points")) is not int
+                or not 0 <= d["points"] <= SCORE_LIMITS[d["dimension"]]
+                or not isinstance(d.get("reason"), str)):
+            raise ValueError
     raw["reason"] = _to_text(raw.get("reason")) or "AI 已完成评分决策。"
     raw["missing_fields"] = _ensure_list(raw.get("missing_fields"))
     raw["suggestions"] = _ensure_list(raw.get("suggestions"))
@@ -236,36 +226,30 @@ def _request_ai_score(
         f"{evidence_text}"
     )
 
-    last_raw = ""
-    retries = setting("AI_MAX_RETRIES", AI_MAX_RETRIES)
-    request_budget = [retries]
-    for attempt in range(retries):
-        if request_budget[0] <= 0:
-            break
-        try:
-            resp = create_chat_completion(
-                messages=[
+    def validate(raw):
+        result = _validate_decision(raw)
+        if not set(result["missing_fields"]) <= set(required_fields):
+            raise ValueError
+        for group, field, flag in (("semantic_matches","required_field","matched"),
+                                   ("semantic_findings","field","adequate")):
+            for ref in result[group]:
+                if ref.get(field) not in required_fields or type(ref.get(flag)) is not bool:
+                    raise ValueError
+                source, quote = ref.get("source"), ref.get("evidence")
+                if ref[flag] or source or quote:
+                    if (not isinstance(source, str) or not source.strip() or source not in evidence_text
+                            or not isinstance(quote, str) or not quote.strip()
+                            or _norm(quote) not in _norm(evidence_text)):
+                        raise ValueError
+        return result
+
+    return validated_request(create_chat_completion, "scoring", [
                     {
                         "role": "system",
                         "content": "你是交维材料 AI 评分决策模块。严格返回 JSON 对象，不要输出解释文本。",
                     },
                     {"role": "user", "content": user_msg},
-                ],
-                json_object=True,
-                request_budget=request_budget,
-                purpose="scoring",
-                attempt=attempt + 1,
-            )
-            last_raw = resp.choices[0].message.content or ""
-        except Exception as e:
-            logger.warning("AI 决策调用失败 (attempt %s/%s) error_type=%s", attempt + 1, retries, type(e).__name__)
-            last_raw = ""
-
-        parsed = _parse_decision_json(last_raw)
-        if parsed:
-            return _validate_decision(parsed)
-
-    raise ValueError("AI 决策 JSON 解析失败")
+                ], validate, AI_MAX_RETRIES)
 
 
 def _prepare_required_fields(required_fields: list[str], extracted: dict) -> dict:
@@ -380,48 +364,6 @@ def _build_decision(
         deductions=ai_result.get("deductions", []),
         reason=ai_result.get("reason"),
         suggestions=ai_result.get("suggestions", []),
-        workbook_score=workbook_score,
-    )
-
-
-def _fallback_decision(
-    fields: dict,
-    required_fields: list[str],
-    critical_fields: list[str],
-    optional_fields: list[str],
-    semantic_critical_fields: list[str],
-    completeness: int,
-    missing_fields: list[str],
-    error: str,
-    program_findings=None,
-    workbook_score=None,
-) -> dict:
-    ratio = (completeness / SCORE_LIMITS["completeness"]) if SCORE_LIMITS["completeness"] else 0
-    score_detail = {
-        "completeness": completeness,
-        "compliance": _clamp_score(round(ratio * SCORE_LIMITS["compliance"]), SCORE_LIMITS["compliance"]),
-        "evidence_quality": _estimate_evidence_quality(fields, critical_fields),
-        "defect_risk": 10,
-    }
-    deductions = []
-    critical_missing = _compute_missing(critical_fields, fields)
-    if critical_missing:
-        deductions.append({
-            "dimension": "completeness",
-            "points": SCORE_LIMITS["completeness"] - completeness,
-            "reason": f"仍缺失关键字段: {'、'.join(critical_missing)}",
-        })
-    return _finalize_decision(
-        fields=fields,
-        critical_fields=critical_fields,
-        optional_fields=optional_fields,
-        semantic_critical_fields=semantic_critical_fields,
-        semantic_findings=list(program_findings or ()),
-        score_detail=score_detail,
-        missing_fields=missing_fields,
-        deductions=deductions,
-        reason=f"AI 评分决策失败，已按规则降级评分。错误信息: {error}",
-        suggestions=[f"补充或完善字段: {f}" for f in missing_fields],
         workbook_score=workbook_score,
     )
 

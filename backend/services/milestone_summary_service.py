@@ -12,7 +12,9 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
-from config import AI_API_KEY, AI_MODEL, AI_TOTAL_TIMEOUT, setting, settings_scope
+from uuid import uuid4
+from services.summary_lease import Claim, authorized
+from config import AI_TOTAL_TIMEOUT, setting, settings_scope
 from db.models import ReviewMilestoneSummary, ReviewRun
 from db.transactions import begin_write
 from services.domain_catalog import category_fields, stored_review_domain
@@ -38,6 +40,8 @@ class MilestoneSummaryError(Exception):
 def ensure_milestone_summary(
     db: Session, run: ReviewRun, *, notification_requested: bool = False
 ) -> ReviewMilestoneSummary:
+    if run.ai_quarantined:
+        raise ValueError("历史审核轮次尚未放行")
     insert = postgresql_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     db.execute(
         insert(ReviewMilestoneSummary)
@@ -119,8 +123,6 @@ def build_milestone_facts(run: ReviewRun, report: dict | None = None) -> dict:
 
 @settings_scope()
 def generate_milestone_summary(run: ReviewRun) -> tuple[str, str]:
-    if not setting("AI_API_KEY", AI_API_KEY):
-        raise MilestoneSummaryError("MILESTONE_AI_NOT_CONFIGURED", "AI 服务未配置，进度说明暂无法生成。")
     facts = build_milestone_facts(run)
     prompt = (
         "请根据给定的交维审核事实，像项目负责人给同事同步交维进度一样写说明，让人一眼看懂现在到哪一步、还差什么。"
@@ -147,12 +149,11 @@ def generate_milestone_summary(run: ReviewRun) -> tuple[str, str]:
                 {"role": "system", "content": "你负责把交维审核事实讲清楚，语气像项目负责人给同事同步进度，自然、直接、不说套话。严格依据输入事实，不增删审核结论，不虚构整改进展。"},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0,
             purpose="milestone_summary",
         )
     except Exception as exc:
         logger.warning("里程碑 AI 摘要请求失败: run_id=%s error_type=%s", run.id, type(exc).__name__)
-        raise MilestoneSummaryError("MILESTONE_AI_REQUEST_FAILED", "AI 服务暂不可用，进度说明稍后重试。") from None
+        raise MilestoneSummaryError("MILESTONE_AI_REQUEST_FAILED", "AI 服务暂不可用，进度说明请手动重试。") from None
 
     try:
         summary = str(response.choices[0].message.content or "").strip()
@@ -175,19 +176,16 @@ def generate_milestone_summary(run: ReviewRun) -> tuple[str, str]:
     ]
     if missing_names:
         raise MilestoneSummaryError("MILESTONE_AI_RESPONSE_INCOMPLETE", "AI 返回的进度说明未覆盖全部未通过项。")
-    return "\n\n".join(paragraphs), setting("AI_MODEL", AI_MODEL)
+    return "\n\n".join(paragraphs), "aios"
 
 
-def claim_next_summary(session_factory, *, lease_seconds: int | None = None) -> int | None:
+def claim_next_summary(session_factory, *, lease_seconds: int | None = None) -> Claim | None:
     lease_seconds = lease_seconds or max(120, setting("AI_TOTAL_TIMEOUT", AI_TOTAL_TIMEOUT) + 120)
     now = datetime.utcnow()
     eligible = (
-        ReviewMilestoneSummary.attempt_count < MAX_ATTEMPTS,
-        (ReviewMilestoneSummary.status == "pending")
-        | (
-            (ReviewMilestoneSummary.status == "generating")
-            & (ReviewMilestoneSummary.lease_expires_at < now)
-        ),
+        authorized(ReviewMilestoneSummary),
+        ReviewMilestoneSummary.attempt_count == 0,
+        ReviewMilestoneSummary.status == "pending",
         (ReviewMilestoneSummary.next_attempt_at.is_(None))
         | (ReviewMilestoneSummary.next_attempt_at <= now),
     )
@@ -204,7 +202,7 @@ def claim_next_summary(session_factory, *, lease_seconds: int | None = None) -> 
     with session_factory() as db:
         _begin_immediate(db)
         try:
-            row = db.get(ReviewMilestoneSummary, summary_id)
+            row = db.get(ReviewMilestoneSummary, summary_id, with_for_update=True)
             now = datetime.utcnow()
             if row is None or not _is_eligible(row, now):
                 db.commit()
@@ -214,30 +212,27 @@ def claim_next_summary(session_factory, *, lease_seconds: int | None = None) -> 
             row.lease_expires_at = now + timedelta(seconds=lease_seconds)
             row.next_attempt_at = None
             row.updated_at = now
-            summary_id = row.id
+            row.ai_claim_id = uuid4().hex
+            claim = Claim(row.id, row.ai_claim_id)
             db.commit()
-            return summary_id
+            return claim
         except Exception:
             db.rollback()
             raise
 
 
 def _is_eligible(row: ReviewMilestoneSummary, now: datetime) -> bool:
-    if row.attempt_count >= MAX_ATTEMPTS:
-        return False
-    if row.next_attempt_at is not None and row.next_attempt_at > now:
-        return False
-    return row.status == "pending" or (
-        row.status == "generating" and row.lease_expires_at is not None and row.lease_expires_at < now
-    )
+    return (row.attempt_count == 0 and row.status == "pending"
+            and (row.next_attempt_at is None or row.next_attempt_at <= now))
 
 
 @settings_scope()
-def process_milestone_summary(session_factory, summary_id: int) -> None:
+def process_milestone_summary(session_factory, claim: Claim) -> None:
+    summary_id = claim.row_id
     with session_factory() as db:
         _begin_immediate(db)
         row = db.get(ReviewMilestoneSummary, summary_id)
-        if row is None or row.status != "generating" or row.lease_expires_at is None or row.lease_expires_at <= datetime.utcnow():
+        if row is None or row.ai_claim_id != claim.token or row.status != "generating" or row.lease_expires_at is None or row.lease_expires_at <= datetime.utcnow():
             return
         identity = _claim_identity(row)
         run = db.get(ReviewRun, row.review_run_id)
@@ -270,7 +265,7 @@ def process_milestone_summary(session_factory, summary_id: int) -> None:
             run.system
             db.expunge_all()
         from services.summary_lease import renew_summary_lease
-        with renew_summary_lease(session_factory, ReviewMilestoneSummary, summary_id, ("requested_prompt_version", "source_report_hash", "attempt_count", "lease_expires_at"), identity) as lease_identity:
+        with renew_summary_lease(session_factory, ReviewMilestoneSummary, summary_id, ("requested_prompt_version", "source_report_hash", "attempt_count", "ai_claim_id", "lease_expires_at"), identity) as lease_identity:
             summary, model = generate_milestone_summary(run)
         identity = tuple(lease_identity)
     except MilestoneSummaryError as exc:
@@ -282,7 +277,7 @@ def process_milestone_summary(session_factory, summary_id: int) -> None:
         if "lease_identity" in locals():
             identity = tuple(lease_identity)
         logger.exception("里程碑摘要生成异常: summary_id=%s", summary_id)
-        _mark_failure(session_factory, summary_id, "MILESTONE_GENERATION_FAILED", "进度说明生成失败，稍后重试。", identity)
+        _mark_failure(session_factory, summary_id, "MILESTONE_GENERATION_FAILED", "进度说明生成失败，请手动重试。", identity)
         return
 
     with session_factory() as db:
@@ -317,14 +312,14 @@ def process_milestone_summary(session_factory, summary_id: int) -> None:
 
 def retry_milestone_summary(db: Session, run_id: int) -> ReviewMilestoneSummary | None:
     row = db.execute(
-        select(ReviewMilestoneSummary).where(ReviewMilestoneSummary.review_run_id == run_id)
+        select(ReviewMilestoneSummary).where(authorized(ReviewMilestoneSummary), ReviewMilestoneSummary.review_run_id == run_id).with_for_update().execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if row is None:
         return None
     if row.status != "failed":
         return row
     row.status = "pending"
-    row.notification_dispatched = False
+    row.ai_claim_id = None
     row.summary_text = None
     row.model_name = None
     row.generated_at = None
@@ -344,7 +339,7 @@ def retry_milestone_summary(db: Session, run_id: int) -> ReviewMilestoneSummary 
 
 
 def _claim_identity(row):
-    return (row.requested_prompt_version, row.source_report_hash, row.attempt_count, row.lease_expires_at)
+    return (row.requested_prompt_version, row.source_report_hash, row.attempt_count, row.ai_claim_id, row.lease_expires_at)
 
 
 def _owns_claim(row, identity):
@@ -365,12 +360,8 @@ def _mark_failure(session_factory, summary_id: int, code: str, message: str, ide
         row.error_summary = _safe_text(message, 500)
         row.lease_expires_at = None
         row.updated_at = now
-        if code == "MILESTONE_AI_NOT_CONFIGURED" or row.attempt_count >= MAX_ATTEMPTS:
-            row.status = "failed"
-            row.next_attempt_at = None
-        else:
-            row.status = "pending"
-            row.next_attempt_at = now + timedelta(seconds=min(10 * (2 ** (row.attempt_count - 1)), 120))
+        row.status = "failed"
+        row.next_attempt_at = None
         db.commit()
 
 

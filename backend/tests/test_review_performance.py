@@ -342,21 +342,10 @@ class ReviewPerformanceTest(unittest.TestCase):
         with patch.object(formparsers, "SpooledTemporaryFile", side_effect=spool):
             asyncio.run(exercise())
 
-    def test_model_format_fallback_consumes_physical_request_budget(self):
+    def test_model_extra_parameters_are_not_a_transport_escape(self):
         from pipeline import ai_client
-        from tests.test_ai_client import _FakeClient, _FakeBadRequestError
-
-        client = _FakeClient(lambda kwargs: (_ for _ in ()).throw(_FakeBadRequestError("response_format unsupported")))
-        ai_client.reset_runtime_state()
-        try:
-            with patch.object(ai_client, "get_client", return_value=client):
-                budget = [1]
-                with self.assertRaisesRegex(RuntimeError, "预算"):
-                    ai_client.create_chat_completion(messages=[], json_object=True, request_budget=budget)
-                self.assertEqual(len(client.calls), 1)
-                self.assertEqual(budget, [0])
-        finally:
-            ai_client.reset_runtime_state()
+        with self.assertRaises(TypeError):
+            ai_client.create_chat_completion(messages=[], purpose="probe", model="another")
 
     def test_lazy_expansion_preserves_ai_categories(self):
         from pipeline.material_index import MaterialIndex
@@ -413,7 +402,7 @@ class ReviewPerformanceTest(unittest.TestCase):
         release = threading.Event()
         # The wall budget includes spawning Python and importing the model SDK.
         # Keep the HTTP handler blocked longer than that entire budget.
-        budget = 10
+        budget = 4
 
         class WaitingHandler(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -429,20 +418,30 @@ class ReviewPerformanceTest(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), WaitingHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
+        from services import aios_client
+        popen = subprocess.Popen
+
+        def launch(command, **kwargs):
+            bootstrap = ("from services import process_worker,aios_client;"
+                         f"aios_client.ENDPOINT='http://127.0.0.1:{server.server_port}/v1/chat/completions';"
+                         "process_worker.main()")
+            return popen([command[0], "-B", "-c", bootstrap, *command[4:]], **kwargs)
+
         environment = {"AI_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1", "AI_API_KEY": "isolated-test", "REVIEW_TASK_ID": "", "REVIEW_WORKSPACE_PARENT": ""}
         try:
             environment.pop("REVIEW_WORKSPACE_PARENT")
             with tempfile.TemporaryDirectory() as workspace:
                 environment["REVIEW_WORKSPACE_PARENT"] = workspace
-                with patch.dict(os.environ, environment), patch.object(execution, "AI_TOTAL_TIMEOUT", budget):
+                with patch.dict(os.environ, environment), patch.object(execution, "AI_TOTAL_TIMEOUT", budget), patch.object(
+                        aios_client, "_client_key", "a"*64), patch.object(subprocess, "Popen", side_effect=launch):
                     started = time.monotonic()
-                    with self.assertRaisesRegex(TimeoutError, "AI 请求超过整体响应时限"):
-                        execution.execute_model_request({"model": "isolated", "messages": [{"role": "user", "content": "test"}]}, purpose="timeout-test")
+                    with self.assertRaisesRegex(execution.ModelRequestError, "BUDGET_EXHAUSTED"):
+                        execution.execute_model_request([{"role": "user", "content": "test"}], purpose="asset_summary")
                     elapsed = time.monotonic() - started
                     self.assertGreaterEqual(elapsed, budget - 0.2)
                     self.assertLess(elapsed, budget + 3)
                     self.assertTrue(entered.is_set())
-                    slot = InstanceLock("ai-summary")
+                    slot = InstanceLock("ai-summary-0")
                     try:
                         self.assertTrue(slot.acquire())
                     finally:

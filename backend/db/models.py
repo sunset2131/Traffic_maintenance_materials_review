@@ -68,6 +68,7 @@ def _normalize_alias(target, value, _oldvalue, _initiator):
 
 class ReviewRun(Base):
     __tablename__ = "review_runs"
+    ai_quarantined: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default="false")
     __table_args__ = (
         Index("ix_review_runs_system_created_id", "system_id", "created_at", "id"),
         Index("ix_review_runs_system_domain_created", "system_id", "review_domain", "created_at", "id"),
@@ -226,6 +227,7 @@ class ReviewUpload(Base):
 
 class ReviewMilestoneSummary(Base):
     __tablename__ = "review_milestone_summaries"
+    ai_claim_id: Mapped[str | None] = mapped_column(String(32))
     __table_args__ = (
         CheckConstraint(
             "status IN ('pending', 'generating', 'ready', 'failed')",
@@ -256,6 +258,7 @@ class ReviewMilestoneSummary(Base):
 
 class WorkbookExtraction(Base):
     __tablename__ = "workbook_extractions"
+    ai_claim_id: Mapped[str | None] = mapped_column(String(32))
     __table_args__ = (
         UniqueConstraint("review_run_id", "workbook_type", name="uq_workbook_extractions_run_type"),
         CheckConstraint("workbook_type IN ('interfaces', 'assets', 'devices', 'accounts')", name="ck_workbook_extractions_type"),

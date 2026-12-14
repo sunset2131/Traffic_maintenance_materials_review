@@ -47,13 +47,6 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
         self.smtp = self.enterContext(patch.object(smtplib, "SMTP_SSL"))
         self.smtp.return_value.connect.return_value = 220, b"OK"
 
-    def fake_ai_client(self, handler):
-        return self.enterContext(patch.object(
-            boundary, "ai_http_client", side_effect=lambda endpoint: httpx.Client(
-                transport=httpx.MockTransport(handler), follow_redirects=True,
-            )
-        ))
-
     def test_default_smtp_probe_connects_to_validated_ip_and_authenticates(self):
         result = probes.probe("mail", self.mail_values)
         self.assertEqual(result["status"], "ok")
@@ -103,112 +96,23 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
         self.assertEqual(result["status"], "timeout")
         self.assertNotIn("test-secret", result["message"])
 
-    def test_only_review_ai_has_a_model_probe(self):
-        requests = []
-
-        def reply(request):
-            requests.append(request)
-            return httpx.Response(
-                200, stream=httpx.ByteStream(b'{"choices":[{"message":{"content":"OK"}}]}')
-            )
-
-        self.fake_ai_client(reply)
-        self.assertEqual(probes.probe("asset_qa", {})["status"], "unsupported")
-        self.assertEqual(probes.probe("review_ai", self.review_values)["status"], "ok")
-
-        review, = requests
-        self.assertEqual(str(review.url), "https://review.example.test/v1/chat/completions")
-        self.assertEqual(review.headers["Authorization"], "Bearer review-test-key")
-        self.assertNotIn("x-opencode-session", review.headers)
-        review_body = json.loads(review.content)
-        self.assertEqual(review_body["messages"], [{"role": "user", "content": "Reply with OK."}])
-        self.assertEqual(review_body["model"], "review-test-model")
-        self.assertEqual(review_body["thinking"], {"type": "enabled"})
-        self.assertEqual(review_body["reasoning_effort"], "low")
-        self.assertEqual(review.extensions["timeout"]["read"], 3)
-
-    def test_opencode_go_probe_sends_session_and_reports_payment_required(self):
-        def reply(request):
-            self.assertEqual(request.headers["User-Agent"], "RegulatoryReview/1.0")
-            self.assertRegex(request.headers["x-opencode-session"], r"^[0-9a-f]{32}$")
-            return httpx.Response(402, text="private upstream billing details")
-
-        self.fake_ai_client(reply)
-        result = probes.probe("review_ai", {
-            **self.review_values,
-            "AI_BASE_URL": "https://opencode.ai/inference/go/openai/v1/",
-        })
-        self.assertEqual(result["status"], "unavailable")
-        self.assertIn("账户余额", result["message"])
-        self.assertNotIn("private upstream", result["message"])
-
-    def test_ai_rejects_disallowed_protocol_and_never_follows_redirects(self):
-        targets = []
-
-        def redirect(request):
-            targets.append(str(request.url))
-            return httpx.Response(307, headers={"Location": "https://unapproved.example.test/chat"})
-
-        client = self.fake_ai_client(redirect)
-        result = probes.probe("review_ai", {**self.review_values, "AI_BASE_URL": "http://review.example.test/v1"})
-        self.assertEqual(result["status"], "invalid_target")
-        client.assert_not_called()
-        probes._last_started.clear()
-        self.assertEqual(probes.probe("review_ai", self.review_values)["status"], "unavailable")
-        self.assertEqual(targets, ["https://review.example.test/v1/chat/completions"])
-
-    def test_ai_uses_pinned_ip_and_keeps_hostname_for_tls(self):
-        stream = create_autospec(httpcore.NetworkStream, instance=True)
-        stream.start_tls.return_value = stream
-        stream.get_extra_info.return_value = None
-        body = b'{"choices":[{"message":{"content":"OK"}}]}'
-        stream.read.return_value = (
-            b"HTTP/1.1 200 server-controlled status\r\nContent-Length: "
-            + str(len(body)).encode("ascii") + b"\r\n\r\n" + body
-        )
-        with (
-            patch.object(httpcore.SyncBackend, "connect_tcp", return_value=stream) as connect,
-            patch.object(probes, "time") as clock,
-        ):
-            clock.monotonic.return_value = 0
-            with self.assertNoLogs("httpcore", level="DEBUG"):
+    def test_fixed_probe_verifies_value_and_sanitizes_errors(self):
+        from types import SimpleNamespace
+        from services.aios_client import ModelRequestError
+        for content, status in [('{"sum":42}', "ok"), ('{"sum":42.0}', "failed"),
+                                ('{"sum":41}', "failed"), ('private-answer', "failed"),
+                                (ModelRequestError("BUDGET_EXHAUSTED"), "timeout"),
+                                (ModelRequestError("INTERNAL_AUTH"), "failed")]:
+            probes._last_started.clear()
+            answer = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+            with patch("pipeline.ai_client.create_chat_completion", return_value=answer,
+                       side_effect=content if isinstance(content, Exception) else None) as send:
                 result = probes.probe("review_ai", self.review_values)
-        self.assertEqual(result["status"], "ok")
-        self.dns.assert_called_once_with("review.example.test", 443, type=boundary.socket.SOCK_STREAM)
-        self.assertEqual(connect.call_args.args[:2], ("192.0.2.2", 443))
-        self.assertEqual(stream.start_tls.call_args.kwargs["server_hostname"], "review.example.test")
-        self.assertTrue(stream.start_tls.call_args.kwargs["ssl_context"].check_hostname)
-
-    def test_ai_probe_never_returns_remote_error_content(self):
-        def reject(request):
-            return httpx.Response(
-                401, text="review-test-key and remote details",
-                extensions={"reason_phrase": b"review-test-key"},
-            )
-
-        self.fake_ai_client(reject)
-        with self.assertNoLogs("httpx", level="DEBUG"):
-            result = probes.probe("review_ai", self.review_values)
-        self.assertEqual(result["status"], "auth_failed")
-        self.assertNotIn("review-test-key", result["message"])
-        self.assertNotIn("remote details", result["message"])
-        self.assertEqual(probes.probe("deployment", self.review_values)["status"], "unsupported")
-
-    def test_ai_probe_timeout_releases_admission_and_can_retry(self):
-        def reply(request):
-            if reply.fail:
-                raise httpx.ReadTimeout("review-test-key")
-            return httpx.Response(200, stream=httpx.ByteStream(b'{"choices":[{"message":{"content":"OK"}}]}'))
-
-        reply.fail = True
-        self.fake_ai_client(reply)
-        with patch.object(probes, "_MIN_INTERVAL", 0):
-            result = probes.probe("review_ai", self.review_values)
-            self.assertEqual(result["status"], "timeout")
-            self.assertNotIn("review-test-key", result["message"])
-            reply.fail = False
-            self.assertEqual(probes.probe("review_ai", self.review_values)["status"], "ok")
-
-
-if __name__ == "__main__":
-    unittest.main()
+                self.assertEqual(result["status"], status)
+                self.assertEqual(probes.aios_status()["last_probe"]["status"], status)
+                self.assertTrue(probes.aios_status()["last_probe"]["checked_at"])
+                self.assertNotIn("private-answer", str(result))
+                self.assertEqual(send.call_args.kwargs["purpose"], "probe")
+                self.assertNotIn("review-test-key", str(send.call_args))
+                self.assertEqual(probes.probe("review_ai", {})["status"], "rate_limited")
+                send.assert_called_once()

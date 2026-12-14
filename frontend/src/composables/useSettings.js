@@ -2,7 +2,7 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { fetchSettings, fetchSettingsHistory, reloadSettingsEnv, saveSettingsGroup, testSettingsGroup } from '../api/index.js'
 
 export const SETTINGS_GROUPS = {
-  review_ai: '审核 AI',
+  review_ai: 'AIOS',
   mail: '邮件通道',
   notifications: '通知策略',
   document_tools: '通用文档解析服务',
@@ -79,41 +79,7 @@ const FILE = 'file'
 const STANDBY = 'standby'
 export const SETTINGS_HISTORY_LIMIT = 20
 
-const THINKING_TYPE_OPTIONS = [
-  { value: 'enabled', label: '启用思考（enabled · 默认）' },
-  { value: 'disabled', label: '关闭思考（disabled）' },
-  { value: 'auto', label: '自动判断（auto）' },
-]
-
-const REASONING_EFFORT_OPTIONS = [
-  { value: 'low', label: '低强度（low · 推荐/省时）' },
-  { value: 'medium', label: '中强度（medium）' },
-  { value: 'high', label: '高强度（high）' },
-  { value: 'max', label: '最高强度（max）' },
-]
-
 export const SETTINGS_FIELD_SELECTS = {
-  AI_THINKING_TYPE: {
-    allowCustom: true,
-    customPlaceholder: '输入自定义思考模式（如 enabled / disabled）',
-    options: THINKING_TYPE_OPTIONS,
-  },
-  AI_REASONING_EFFORT: {
-    allowCustom: true,
-    customPlaceholder: '输入自定义推理强度（如 low / high / max）',
-    options: REASONING_EFFORT_OPTIONS,
-  },
-  AI_MAX_RETRIES: {
-    allowCustom: true,
-    customPlaceholder: '输入正整数',
-    options: [
-      { value: '1', label: '1 次（不重试）' },
-      { value: '2', label: '2 次' },
-      { value: '3', label: '3 次（默认）' },
-      { value: '4', label: '4 次' },
-      { value: '5', label: '5 次' },
-    ],
-  },
   SMTP_PORT: {
     allowCustom: true,
     customPlaceholder: '输入自定义端口（1 - 65535）',
@@ -281,6 +247,51 @@ export function settingsGroupKey(key) {
   return Object.hasOwn(SETTINGS_GROUPS, key) ? key : 'review_ai'
 }
 
+// AIOS 状态由后端 GET /settings 顶层下发：配置/交接开关，以及最近一次主动试调。
+// 页面只读取这组脱敏状态，打开或轮询页面都不会触发推理。
+export const AIOS_PROBE_STATUSES = Object.freeze({
+  untested: { label: '未测', tone: 'muted' },
+  ok: { label: '成功', tone: 'ok' },
+  failed: { label: '失败', tone: 'error' },
+  timeout: { label: '超时', tone: 'warn' },
+})
+
+function aiosCheckedAt(value) {
+  if (typeof value !== 'string' || !value.trim()) return null
+  const text = value.trim()
+  // 合同要求 ISO UTC（Z 或 +00:00）；其他时区或坏值不当作试调时间展示。
+  if (!/(?:Z|[+-]00:00)$/i.test(text) || Number.isNaN(Date.parse(text))) return null
+  return text
+}
+
+function aiosProbeState(value) {
+  const probe = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const status = Object.hasOwn(AIOS_PROBE_STATUSES, probe.status) ? probe.status : 'untested'
+  return {
+    status,
+    message: typeof probe.message === 'string' ? probe.message : '',
+    checked_at: aiosCheckedAt(probe.checked_at),
+  }
+}
+
+export function settingsAios(settings) {
+  const raw = settings?.aios
+  const aios = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  return {
+    configured: aios.configured === true,
+    handover_enabled: aios.handover_enabled === true,
+    last_probe: aiosProbeState(aios.last_probe),
+  }
+}
+
+export function settingsAiosProbe(settings) {
+  return settingsAios(settings).last_probe
+}
+
+export function aiosProbeStatusInfo(status) {
+  return Object.hasOwn(AIOS_PROBE_STATUSES, status) ? AIOS_PROBE_STATUSES[status] : AIOS_PROBE_STATUSES.untested
+}
+
 export function settingsSection(field) {
   // 容器托管的只读字段既不写入 .env，也不保留备用值，独立于编辑区展示。
   if (settingsFieldReadOnly(field)) return SETTINGS_MANAGED_SECTION
@@ -396,7 +407,15 @@ function settingsError(error, fallback) {
 
 export function useSettings(groupKey) {
   const settings = ref(null)
-  const group = computed(() => settings.value?.groups.find((item) => item.key === groupKey.value))
+  // AIOS 分组只保留后端下发的空字段列表：旧模型字段、直连参数和交接连接器都不再可编辑。
+  // 即使旧版后端仍返回这些字段，页面也不会生成草稿或提交。
+  const group = computed(() => {
+    const item = settings.value?.groups.find((entry) => entry.key === groupKey.value)
+    if (!item || groupKey.value !== 'review_ai') return item
+    return { ...item, fields: [] }
+  })
+  const aios = computed(() => settingsAios(settings.value))
+  const aiosProbe = computed(() => aios.value.last_probe)
   const drafts = ref({})
   const edits = computed(() => (group.value?.fields ?? []).flatMap((field) => {
     const change = fieldChange(field, drafts.value[field.key])
@@ -538,31 +557,48 @@ export function useSettings(groupKey) {
 
   async function test(mode, recipient, options = {}) {
     if (busy.value || !group.value) return
-    const probe = options.probe || ''
+    const key = group.value.key
+    const isAiosGroup = key === 'review_ai'
+    // AIOS 只允许固定的已保存试调；旧草稿地址/密钥/模型已退出，不能作为试调输入。
+    if (isAiosGroup && mode !== 'saved') return
+    const effectiveMode = isAiosGroup ? 'saved' : mode
+    const probe = isAiosGroup ? '' : options.probe || ''
     const keys = Array.isArray(options.fields)
       ? options.fields
       : probe === DOCUMENT_SERVICE_PROBE ? DOCUMENT_SERVICE_FIELDS : null
     testOutcome.value = null
     testError.value = null
-    const { changes, error } = mode === 'draft' ? changesFor(LIVE, keys) : { changes: {} }
+    const { changes, error } = effectiveMode === 'draft' ? changesFor(LIVE, keys) : { changes: {} }
     if (error) {
       testError.value = { ...error, probe }
       return
     }
-    if (mode === 'draft' && !Object.keys(changes).length) return
+    if (effectiveMode === 'draft' && !Object.keys(changes).length) return
 
-    const payload = { mode, changes }
+    // 已保存试调不带 changes；AIOS 的请求体必须只是 {mode:'saved'}，否则后端会拒绝。
+    // 其他分组沿用原有 {mode, changes} 形状，只对 review_ai 收窄。
+    const payload = effectiveMode === 'draft'
+      ? { mode: effectiveMode, changes }
+      : isAiosGroup ? { mode: effectiveMode } : { mode: effectiveMode, changes }
     if (probe) payload.probe = probe
     // 文档服务的草稿探针和保存使用同一组版本字段，由后端在同一快照上校验。
-    if (mode === 'draft' && probe === DOCUMENT_SERVICE_PROBE) {
+    if (effectiveMode === 'draft' && probe === DOCUMENT_SERVICE_PROBE) {
       const { version, effective_version, file_version } = group.value
       Object.assign(payload, { group_version: version, effective_version, file_version })
     }
-    if (recipient) payload.recipient = recipient
-    const key = group.value.key
+    if (recipient && !isAiosGroup) payload.recipient = recipient
     return perform('test', async (signal) => {
       const data = await testSettingsGroup(key, payload, signal)
-      if (!signal.aborted) testOutcome.value = { ...data, mode, sentMail: Boolean(recipient), probe }
+      if (signal.aborted) return
+      testOutcome.value = { ...data, mode: effectiveMode, sentMail: !isAiosGroup && Boolean(recipient), probe }
+      if (!isAiosGroup) return
+      // 试调响应只有 {status,message}；最近一次试调状态和时间以刷新后的 GET 为准。
+      try {
+        const latest = await fetchSettings(signal)
+        if (!signal.aborted) settings.value = latest
+      } catch (_error) {
+        // 试调本身已有结果，刷新失败不影响本次提示；下次加载会再次读取最新状态。
+      }
     }, (error) => {
       testError.value = { ...settingsError(error, '测试请求失败，请检查服务状态后重试。'), probe }
     })
@@ -594,7 +630,7 @@ export function useSettings(groupKey) {
   })
 
   return {
-    settings, group, drafts, edits, dirty, testableDirty, documentServiceEdits, documentServiceDirty,
+    settings, group, aios, aiosProbe, drafts, edits, dirty, testableDirty, documentServiceEdits, documentServiceDirty,
     busy, loadError, saveError, saveNotice, reloadError, reloadStatus, testOutcome, testError,
     history, historyLoading, historyError, setDraft, discard, load, save, reload, test, loadHistory,
   }

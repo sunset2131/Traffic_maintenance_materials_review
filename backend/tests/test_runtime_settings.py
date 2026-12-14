@@ -51,7 +51,7 @@ class RuntimeSettingsTests(unittest.TestCase):
         file_values = {"AI_MODEL": "file", "SMTP_HOST": "standard", "MAIL_HOST": "alias"}
         overrides = {"AI_MODEL": "web"}
         values, _ = resolve_values({"AI_MODEL": "process"}, file_values, overrides)
-        self.assertEqual(values["AI_MODEL"], "process")
+        self.assertNotIn("AI_MODEL", values)
         self.assertEqual(values["SMTP_HOST"], "standard")
         current = {"AI_MODEL": "old"}
         configure_settings_provider(lambda: current)
@@ -154,27 +154,18 @@ class SettingsPostgreSQLTests(unittest.TestCase):
                         denied = client.patch("/api/settings/groups/review_ai", json=payload, headers={"origin": "http://foreign.example"})
                         self.assertEqual(denied.status_code, 403)
                         result = client.patch("/api/settings/groups/review_ai", json=payload, headers=http)
-                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertEqual(result.status_code, 422, result.text)
                     self.assertNotIn("private-setting-test", result.text)
-                    self.assertEqual(runtime.live()["AI_MODEL"], "new-model")
-                    self.assertEqual(client.patch("/api/settings/groups/review_ai", json=payload, headers=http).status_code, 409)
-                    ai_group = next(item for item in result.json()["groups"] if item["key"] == "review_ai")
-                    wrong_destination = {
-                        "group_version": ai_group["version"], "effective_version": ai_group["effective_version"],
-                        "file_version": ai_group["file_version"], "changes": {
-                            "AI_BASE_URL": {"action": "set", "value": "https://other-ai.invalid/v1"},
-                            "AI_API_KEY": {"action": "restore_file"},
-                        },
-                    }
-                    with patch("services.runtime_settings.runtime.validate_target"):
-                        refused = client.patch("/api/settings/groups/review_ai", json=wrong_destination, headers=http)
-                    self.assertEqual(refused.status_code, 422)
-                    self.assertEqual(runtime.live()["AI_API_KEY"], "private-setting-test")
+                    self.assertNotIn("AI_MODEL", runtime.live())
+                    self.assertEqual(group["fields"], [])
+                    self.assertEqual(client.post("/api/settings/groups/review_ai/test",
+                        json={"mode":"draft", "changes":payload["changes"]}, headers=http).status_code, 422)
                     with sessions() as db:
-                        row = db.execute(select(groups).where(groups.c.key == "review_ai")).mappings().one()
-                        self.assertNotIn("AI_API_KEY", row["values_json"])
-                        self.assertNotIn("private-setting-test", row["secrets_json"]["AI_API_KEY"])
-                    deployment = next(item for item in result.json()["groups"] if item["key"] == "deployment")
+                        db.execute(groups.insert().values(key="review_ai",version=1,
+                            values_json={"AI_BASE_URL":"https://unused.invalid"},
+                            secrets_json={"AI_API_KEY":"unreadable-obsolete-ciphertext"}))
+                        db.commit()
+                    deployment = next(item for item in start["groups"] if item["key"] == "deployment")
                     payload = {"group_version": deployment["version"], "effective_version": deployment["effective_version"],
                                "file_version": deployment["file_version"],
                                "changes": {"BACKEND_PORT": {"action": "set", "value": 8006}}}
@@ -194,11 +185,11 @@ class SettingsPostgreSQLTests(unittest.TestCase):
                     self.assertEqual(client.post("/api/settings/reload-env", json={}, headers=http).status_code, 422)
                     self.assertTrue(runtime.live()["NOTIFICATION_ENABLED"])
                     history = client.get("/api/settings/history").json()
-                    self.assertGreaterEqual(history["total"], 3)
+                    self.assertGreaterEqual(history["total"], 2)
                     self.assertNotIn("private-setting-test", str(history))
                 path.write_text("BACKEND_PORT=8006\n", encoding="utf-8")
                 restored = SettingsRuntime(sessions, path, {})
-                self.assertEqual(restored.live()["AI_API_KEY"], "private-setting-test")
+                self.assertNotIn("AI_API_KEY", restored.live())
         finally:
             engine.dispose()
             with admin.begin() as connection:

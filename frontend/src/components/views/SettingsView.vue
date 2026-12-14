@@ -9,8 +9,11 @@
 
         <!-- 状态胶囊组 -->
         <div v-if="settings" class="flex flex-wrap items-center gap-1.5">
-          <span class="app-pill" :class="reviewAiReady ? 'app-pill--ok' : 'app-pill--muted'">
-            审核 AI {{ reviewAiReady ? '已就绪' : '未配置' }}
+          <span class="app-pill" :class="aiosConfigured ? 'app-pill--ok' : 'app-pill--muted'">
+            AIOS {{ aiosConfigured ? '已配置' : '未配置' }}
+          </span>
+          <span class="app-pill" :class="aiosProbeClass">
+            AIOS 试调 {{ aiosProbeInfo.label }}
           </span>
           <span class="app-pill" :class="mailReady ? 'app-pill--ok' : 'app-pill--muted'">
             SMTP {{ mailReady ? '已就绪' : '未配置' }}
@@ -247,6 +250,93 @@
             :mode="deploymentMode"
             :fields="managedFields"
           />
+
+          <!-- AIOS 只显示后端下发的配置状态和最近一次主动试调，不提供旧模型直连输入 -->
+          <section
+            v-if="groupKey === 'review_ai'"
+            class="settings-card"
+            aria-labelledby="settings-aios-title"
+          >
+            <header class="settings-card__head !mb-3.5 !pb-3">
+              <div class="flex min-w-0 items-start gap-3">
+                <div class="settings-card__icon">
+                  <Sparkles :size="16" />
+                </div>
+                <div class="min-w-0">
+                  <h2 id="settings-aios-title" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[#0f172a]">
+                    AIOS 服务
+                  </h2>
+                  <p class="mt-0.5 text-[12px] leading-relaxed text-[#64748b]">
+                    审核、摘要与交接预填统一经平台内部的 AIOS 适配服务。此处只显示部署配置状态和最近一次主动试调结果；打开页面或轮询不会触发推理。
+                  </p>
+                </div>
+              </div>
+              <span class="app-pill" :class="aiosConfigured ? 'app-pill--ok' : 'app-pill--muted'">
+                部署配置：{{ aiosConfigured ? '已配置' : '未配置' }}
+              </span>
+            </header>
+
+            <dl class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div class="rounded-xl border border-slate-200/80 bg-[#f8fafc]/70 px-3.5 py-2.5">
+                <dt class="text-[11.5px] font-medium text-[#64748b]">服务配置</dt>
+                <dd class="mt-0.5 text-[13px] font-semibold text-[#0f172a]">
+                  {{ aiosConfigured ? '已配置' : '未配置' }}
+                </dd>
+              </div>
+              <div class="rounded-xl border border-slate-200/80 bg-[#f8fafc]/70 px-3.5 py-2.5">
+                <dt class="text-[11.5px] font-medium text-[#64748b]">交接预填</dt>
+                <dd class="mt-0.5 text-[13px] font-semibold text-[#0f172a]">
+                  {{ aiosHandoverEnabled ? '已开启' : '未开启' }}
+                </dd>
+              </div>
+              <div class="rounded-xl border border-slate-200/80 bg-[#f8fafc]/70 px-3.5 py-2.5">
+                <dt class="text-[11.5px] font-medium text-[#64748b]">最近试调</dt>
+                <dd class="mt-1">
+                  <span class="app-pill" :class="aiosProbeClass">{{ aiosProbeInfo.label }}</span>
+                </dd>
+              </div>
+              <div class="rounded-xl border border-slate-200/80 bg-[#f8fafc]/70 px-3.5 py-2.5">
+                <dt class="text-[11.5px] font-medium text-[#64748b]">试调时间</dt>
+                <dd class="num mt-0.5 text-[13px] font-semibold text-[#0f172a]">{{ aiosProbeTime }}</dd>
+              </div>
+            </dl>
+
+            <p v-if="aiosProbe.message" class="settings-note mt-3 [overflow-wrap:anywhere]" role="status">
+              <Info :size="14" class="mt-0.5 shrink-0 text-slate-400" />
+              <span class="min-w-0 flex-1">{{ aiosProbe.message }}</span>
+            </p>
+
+            <div class="mt-3 flex flex-wrap items-center gap-2.5">
+              <button type="button" class="settings-soft-btn" :disabled="Boolean(busy)" @click="runTest">
+                <FlaskConical :size="14" class="text-[#2563eb]" />
+                <span>{{ busy === 'test' ? '试调中…' : '发起 AIOS 试调' }}</span>
+              </button>
+              <span class="text-[12px] text-[#64748b]">
+                只发送固定合成题并核对返回 JSON；不会保存设置，也不会发送真实材料。
+              </span>
+            </div>
+
+            <div v-if="testError && testError.probe !== DOCUMENT_SERVICE_PROBE" ref="testAlert" class="settings-alert mt-3" role="alert" tabindex="-1">
+              <div class="flex items-start gap-2">
+                <AlertCircle :size="15" class="mt-0.5 shrink-0 text-rose-500" />
+                <span>{{ testError.message }}</span>
+              </div>
+            </div>
+
+            <div
+              v-if="testOutcome && testOutcome.probe !== DOCUMENT_SERVICE_PROBE"
+              class="mt-3 break-words rounded-xl border px-3.5 py-2.5 text-xs"
+              :class="testOutcomeClass"
+              role="status"
+            >
+              <div class="flex items-center gap-1.5 font-semibold">
+                <CheckCircle2 v-if="isSuccessStatus(testOutcome.status)" :size="14" class="shrink-0 text-emerald-600" />
+                <AlertCircle v-else :size="14" class="shrink-0 text-rose-500" />
+                <span>AIOS 试调 · {{ resultStatus(testOutcome.status) }}</span>
+              </div>
+              <p v-if="testOutcome.message" class="mt-1 leading-relaxed opacity-90">{{ testOutcome.message }}</p>
+            </div>
+          </section>
 
           <!-- 每个配置区块独立成卡片（头部直接带图标 + 状态胶囊 + 取消修改 + 蓝色保存按钮） -->
           <section
@@ -754,14 +844,15 @@ import CoverageMapCard from './CoverageMapCard.vue'
 import DeploymentOverview from './DeploymentOverview.vue'
 import {
   DOCUMENT_SERVICE_FIELDS, DOCUMENT_SERVICE_PROBE, SETTINGS_DEPLOYMENT_MODES, SETTINGS_GROUPS, SETTINGS_HISTORY_LIMIT,
-  SETTINGS_MANAGED_SECTION, documentServiceFieldLocked, documentServicePairingHint, isDocumentServiceField,
-  settingsDeploymentMode, settingsFieldReadOnly, settingsPending, settingsSection, settingsSourceLabel, useSettings,
+  SETTINGS_MANAGED_SECTION, aiosProbeStatusInfo, documentServiceFieldLocked, documentServicePairingHint,
+  isDocumentServiceField, settingsDeploymentMode, settingsFieldReadOnly,
+  settingsPending, settingsSection, settingsSourceLabel, useSettings,
 } from '../../composables/useSettings'
 
 const props = defineProps({ groupKey: { type: String, required: true } })
 const emit = defineEmits(['select-group', 'dirty', 'pending'])
 const {
-  settings, group, drafts, edits, dirty, testableDirty, documentServiceDirty, busy, loadError, saveError, saveNotice,
+  settings, group, aios, aiosProbe, drafts, edits, dirty, testableDirty, documentServiceDirty, busy, loadError, saveError, saveNotice,
   reloadError, reloadStatus, testOutcome, testError, history, historyLoading, historyError, setDraft, discard, load, save,
   reload, test, loadHistory,
 } = useSettings(toRef(props, 'groupKey'))
@@ -776,7 +867,7 @@ const GROUP_ICONS = {
 }
 
 const GROUP_SHORT_DESC = {
-  review_ai: '模型连接与密钥',
+  review_ai: 'AIOS 状态与试调',
   mail: 'SMTP 与认证配置',
   notifications: '审后邮件提醒开关',
   document_tools: '解析服务地址与凭证',
@@ -785,7 +876,7 @@ const GROUP_SHORT_DESC = {
 }
 
 const GROUP_FULL_DESC = {
-  review_ai: '用于材料提取、语义核查与报告摘要，保存后立即生效。',
+  review_ai: '所有 AI 调用都经平台内部的 AIOS 适配服务；此处只显示部署配置状态、交接预填开关和最近一次主动试调结果。',
   mail: '配置发信 SMTP 服务器、端口加密方式与登录凭据。',
   notifications: '控制审核完成或人工确认通过后的邮件通知投递策略。',
   document_tools: '配置通用文档解析服务的内网地址与访问 Token，保存后立即生效；仅切换协议且目标不变时可沿用已保存的 Token。',
@@ -794,7 +885,6 @@ const GROUP_FULL_DESC = {
 }
 
 const TEST_LABELS = {
-  review_ai: '测试 AI 连接',
   mail: '测试 SMTP 连接',
 }
 const ACTION_LABELS = {
@@ -809,6 +899,7 @@ const SAVE_MESSAGES = {
 }
 const RESULT_LABELS = {
   ok: '成功', success: '成功', passed: '通过', reloaded: '已重载', unchanged: '配置无变更',
+  untested: '未测',
   error: '失败', failed: '失败', timeout: '超时', unavailable: '服务不可用',
   auth_failed: '认证失败', unreachable: '无法连接', model_unavailable: '模型不可用', pending: '等待处理',
   invalid_recipient: '收件地址无效', invalid_target: '连接目标无效', not_configured: '配置不完整',
@@ -878,12 +969,11 @@ const totalPendingCount = computed(() => (settings.value?.groups ?? []).reduce((
 const deploymentMode = computed(() => settingsDeploymentMode(settings.value))
 const managedFields = computed(() => (group.value?.fields ?? []).filter(settingsFieldReadOnly))
 
-const reviewAiReady = computed(() => {
-  const g = settings.value?.groups.find((item) => item.key === 'review_ai')
-  if (!g) return false
-  const byKey = Object.fromEntries(g.fields.map((f) => [f.key, f]))
-  return Boolean(byKey.AI_BASE_URL?.value && byKey.AI_MODEL?.value && byKey.AI_API_KEY?.secret_configured)
-})
+const aiosConfigured = computed(() => aios.value.configured)
+const aiosHandoverEnabled = computed(() => aios.value.handover_enabled)
+const aiosProbeInfo = computed(() => aiosProbeStatusInfo(aiosProbe.value.status))
+const aiosProbeClass = computed(() => `app-pill--${aiosProbeInfo.value.tone}`)
+const aiosProbeTime = computed(() => (aiosProbe.value.checked_at ? historyDate(aiosProbe.value.checked_at) : '—'))
 
 const mailReady = computed(() => {
   const g = settings.value?.groups.find((item) => item.key === 'mail')
@@ -940,7 +1030,7 @@ const sections = computed(() => Object.keys(SECTION_TITLES).flatMap((key) => {
 const testOutcomeClass = computed(() => {
   const status = testOutcome.value?.status
   if (isSuccessStatus(status)) return 'border-[#a7f3d0] bg-[#ecfdf5] text-[#047857]'
-  if (['pending', 'not_configured', 'invalid_config', 'busy', 'unsupported'].includes(status)) {
+  if (['pending', 'not_configured', 'invalid_config', 'busy', 'unsupported', 'timeout'].includes(status)) {
     return 'border-[#fde68a] bg-[#fffbeb] text-[#b45309]'
   }
   return 'border-[#fecaca] bg-[#fef2f2] text-[#dc2626]'
@@ -1010,7 +1100,10 @@ function groupDotClass(key) {
   if (groupPendingCount(key) > 0) return 'is-warn'
   const item = settings.value?.groups.find((entry) => entry.key === key)
   if (!item) return 'is-off'
-  if (key === 'review_ai') return reviewAiReady.value ? 'is-on' : 'is-off'
+  if (key === 'review_ai') {
+    if (['failed', 'timeout', 'untested'].includes(aiosProbe.value.status)) return aiosConfigured.value ? 'is-warn' : 'is-off'
+    return aiosConfigured.value ? 'is-on' : 'is-off'
+  }
   if (key === 'mail') return mailReady.value ? 'is-on' : 'is-off'
   if (key === 'notifications') {
     const enabled = item.fields.find((f) => f.key === 'NOTIFICATION_ENABLED')?.value
@@ -1022,6 +1115,9 @@ function groupDotClass(key) {
 function groupDotTitle(key) {
   const p = groupPendingCount(key)
   if (p > 0) return `${p} 项部署变更待生效`
+  if (key === 'review_ai') {
+    return aiosConfigured.value ? `AIOS 已配置 · 最近试调${aiosProbeInfo.value.label}` : 'AIOS 未配置'
+  }
   return groupDotClass(key) === 'is-on' ? '已启用或就绪' : '未启用或待配置'
 }
 
@@ -1109,7 +1205,8 @@ function restoreServicePair() {
 }
 
 function runTest() {
-  return test(testMode.value, '')
+  // AIOS 只支持固定的已保存试调，不读取草稿或旧模型连接参数。
+  return test(props.groupKey === 'review_ai' ? 'saved' : testMode.value, '')
 }
 
 function testDocumentService() {
@@ -1324,6 +1421,11 @@ function closeHistory() {
 .app-pill--warn {
   background: #fffbeb;
   color: #b45309;
+}
+
+.app-pill--error {
+  background: #fef2f2;
+  color: #b91c1c;
 }
 
 .app-pill--blue {

@@ -118,6 +118,11 @@ async def lifespan(app: FastAPI):
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         init_db()
+        if restricted():
+            yield
+            return
+        from services.summary_lease import recover_abandoned
+        recover_abandoned(SessionLocal)
         runtime_settings = SettingsRuntime(
             SessionLocal, ENV_FILE, STARTUP_ENV,
             build_path=BASE_DIR / "frontend" / "dist" / "settings-build.json",
@@ -226,6 +231,26 @@ app.add_middleware(RequestRuntimeMiddleware)
 app.add_middleware(AuthenticationMiddleware, session_factory=ReadSessionLocal)
 
 
+def restricted():
+    return os.environ.get("REVIEW_ACTIVATION_MODE", "active") != "active"
+
+
+class UpgradeGuard:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if restricted() and scope["type"] == "http" and not (
+                scope["method"] == "GET" and scope["path"] in {"/", "/api/health"}):
+            response = JSONResponse({"detail":{"code":"UPGRADE_RESTRICTED"}}, status_code=503,
+                                    headers={"Cache-Control":"no-store"})
+            return await response(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
+app.add_middleware(UpgradeGuard)
+
+
 @app.get("/api/health", include_in_schema=False)
 def readiness():
     status = "ok"
@@ -237,7 +262,7 @@ def readiness():
         status = "unavailable"
         status_code = 503
     return JSONResponse(
-        {"service": "regulatory-review", "status": status},
+        {"service": "regulatory-review", "status": status, **({"mode":"restricted"} if restricted() else {})},
         status_code=status_code,
         headers={"Cache-Control": "no-store"},
     )
@@ -559,6 +584,8 @@ async def retry_review_milestone_summary(run_id: int, request: Request):
         with SessionLocal() as db:
             if db.get(ReviewRun, run_id) is None:
                 raise HTTPException(status_code=404, detail="审核记录不存在")
+            if db.get(ReviewRun, run_id).ai_quarantined:
+                raise HTTPException(status_code=409, detail="历史轮次已隔离，禁止补发。")
             previous = db.execute(select(ReviewMilestoneSummary).where(ReviewMilestoneSummary.review_run_id == run_id)).scalar_one_or_none()
             if previous is None:
                 row = ensure_milestone_summary(db, db.get(ReviewRun, run_id))
