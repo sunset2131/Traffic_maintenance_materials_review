@@ -89,6 +89,7 @@ class AuthenticationTests(unittest.TestCase):
         self.factory = sessionmaker(self.engine)
         with self.engine.begin() as connection:
             connection.execute(sessions.delete())
+            connection.exec_driver_sql("DELETE FROM platform_auth.goc_users")
         self.enterContext(patch.object(auth_router, "COOKIE_PATH", "/api"))
         self.verifier = self.enterContext(patch.object(auth, "verify_snc_token"))
         self.verifier.return_value = {"username": "alice", "display_name": "Alice", "user_id": "101"}
@@ -170,6 +171,42 @@ class AuthenticationTests(unittest.TestCase):
                 db.execute(update(sessions).values(expires_at=datetime(2000, 1, 1, tzinfo=UTC)))
             self.assertEqual(client.get("/api/auth/session").json()["state"], "anonymous")
 
+    def test_conflict_is_anonymous_and_no_tag_is_reused(self):
+        first = self.login(self.client)
+        tag = first.headers["x-upload-session-tag"]
+        self.assertRegex(tag, r"^[0-9a-f]{32}$")
+        self.assertEqual(self.client.get("/api/auth/session").headers["x-upload-session-tag"], tag)
+        old = self.client.cookies.get(COOKIE)
+        self.verifier.return_value["user_id"] = "102"
+        failed = self.login(self.client)
+        self.assertEqual(failed.status_code, 409)
+        self.assertIn("GOC_IDENTITY_CONFLICT", failed.text)
+        self.assertNotIn("x-upload-session-tag", failed.headers)
+        self.assertIsNone(auth.read_session(self.factory, old))
+        self.assertIsNone(auth.read_session(self.factory, tag))
+        self.assertNotIn("x-upload-session-tag", self.client.get("/api/auth/session").headers)
+        self.verifier.return_value["user_id"] = "101"
+        self.assertNotEqual(self.login(self.client).headers["x-upload-session-tag"], tag)
+
+    def test_binding_collision_preserves_other_browser_sessions_and_rolls_back_edits(self):
+        self.verifier.return_value = {"username": "alice", "display_name": "First", "user_id": None}
+        self.assertEqual(self.login(self.client).status_code, 200)
+        previous = self.client.cookies.get(COOKIE)
+        with TestClient(self.app, base_url=self.origin) as other:
+            self.assertEqual(self.login(other).status_code, 200)
+            with TestClient(self.app, base_url=self.origin) as owner:
+                self.verifier.return_value = {"username": "bob", "display_name": "Owner", "user_id": "1"}
+                self.assertEqual(self.login(owner).status_code, 200)
+                self.verifier.return_value = {"username": "alice", "display_name": "Changed", "user_id": "1"}
+                self.assertEqual(self.login(self.client).status_code, 409)
+                self.assertIsNone(auth.read_session(self.factory, previous))
+                self.assertEqual(owner.get("/api/auth/session").json()["username"], "bob")
+                self.assertEqual(other.get("/api/auth/session").json()["display_name"], "First")
+                self.verifier.return_value["user_id"] = "2"
+                self.assertEqual(self.login(self.client).status_code, 200)
+                self.assertEqual(other.get("/api/auth/session").json(), {"state": "anonymous"})
+                self.assertEqual(owner.get("/api/systems").status_code, 200)
+
     def test_failed_switch_revokes_previous_even_for_malformed_input(self):
         for token, expected in (("", 400), ("bad", 401), ("unavailable", 503)):
             self.verifier.side_effect = None
@@ -234,6 +271,8 @@ class AuthenticationTests(unittest.TestCase):
                 login = client.post("/smc_api/auth/goc", json={"snc_token": "alice"}, headers=origin)
                 self.assertEqual(login.status_code, 200, login.text)
                 self.assertIn("Path=/smc_api", login.headers["set-cookie"])
+                self.assertEqual(client.get("/smc_api/auth/session").headers["x-upload-session-tag"],
+                                 login.headers["x-upload-session-tag"])
                 self.assertEqual(client.get("/smc_api/systems").status_code, 200)
                 anonymous = TestClient(proxy, base_url=self.origin, client=("127.0.0.1", 8002))
                 try:

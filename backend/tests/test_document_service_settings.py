@@ -138,7 +138,7 @@ def test_compose_default_is_an_editable_pair_bound_only_to_the_internal_service(
 
 
 @pytest.fixture
-def sessions():
+def unmigrated_sessions():
     admin_url = os.environ.get("POSTGRES_TEST_ADMIN_URL")
     if not admin_url:
         pytest.skip("POSTGRES_TEST_ADMIN_URL 未配置")
@@ -149,7 +149,6 @@ def sessions():
             connection.exec_driver_sql(f'CREATE DATABASE "{database}"')
         engine = create_engine(admin.url.set(database=database), hide_parameters=True)
         try:
-            upgrade_schema(engine)
             yield sessionmaker(engine)
         finally:
             engine.dispose()
@@ -157,6 +156,12 @@ def sessions():
                 connection.exec_driver_sql(f'DROP DATABASE "{database}" WITH (FORCE)')
     finally:
         admin.dispose()
+
+
+@pytest.fixture
+def sessions(unmigrated_sessions):
+    upgrade_schema(unmigrated_sessions.kw["bind"])
+    return unmigrated_sessions
 
 
 @pytest.fixture

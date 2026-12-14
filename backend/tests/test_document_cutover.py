@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from test_document_service_settings import (
     DOCUMENT_CREDENTIAL, HEADERS, KEY, ROOT, TOKEN_FIELD, URL_FIELD, SettingsRuntime,
-    _changes, _group, _set, app, groups, sessions, store,
+    _changes, _group, _set, app, groups, unmigrated_sessions, store,
 )
 from db.schema import migration_config, upgrade_schema
 from services.runtime_settings.catalog import FIELDS
@@ -20,13 +20,13 @@ RETIRED = {
 }
 
 
-def _transition(connection, down=False):
+def _transition(connection, target="head", *, down=False):
     config = migration_config()
     config.attributes["connection"] = connection
     if down:
         command.downgrade(config, "20261212_01")
     else:
-        command.upgrade(config, "head")
+        command.upgrade(config, target)
 
 
 def test_new_catalog():
@@ -35,15 +35,17 @@ def test_new_catalog():
     assert FIELDS[ENCODING].group == "review"
 
 
-@pytest.mark.parametrize("existing", [None, {}, {ENCODING: "big5"}])
-def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_path, existing):
-    application, client = app
+@pytest.fixture
+def sessions(unmigrated_sessions, existing):
+    # Start on the old schema. Later revisions require backup restore, and
+    # creating a GOC session before the cutover would intentionally revoke it.
+    sessions = unmigrated_sessions
     engine = sessions.kw["bind"]
     service = "http://document-service:8000"
     credential = store.encrypt_value(DOCUMENT_CREDENTIAL, json.dumps({"url": service, "token": "web-test-token"}), KEY)
     old = {URL_FIELD: service, ENCODING: "gb18030", **dict.fromkeys(RETIRED, "retired")}
     with engine.begin() as connection:
-        _transition(connection, down=True)
+        _transition(connection, "20261212_01")
         connection.execute(groups.insert().values(key="document_tools", version=3, values_json=old,
                                                   secrets_json={TOKEN_FIELD: credential}))
         if existing is not None:
@@ -57,10 +59,18 @@ def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_pa
     upgrade_schema(engine)
     upgrade_schema(engine)
     with sessions() as db:
+        document = store.load_groups(db)["document_tools"]
+        assert document["values_json"] == {URL_FIELD: service}
+        assert document["secrets_json"] == {TOKEN_FIELD: credential}
+    return sessions
+
+
+@pytest.mark.parametrize("existing", [None, {}, {ENCODING: "big5"}])
+def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_path, existing):
+    application, client = app
+    with sessions() as db:
         rows = store.load_groups(db)
     assert rows["document_tools"]["version"] == 4
-    assert rows["document_tools"]["values_json"] == {URL_FIELD: service}
-    assert rows["document_tools"]["secrets_json"] == {TOKEN_FIELD: credential}
     assert rows["review"]["version"] == (1 if existing is None else 5 if existing else 6)
     expected = "big5" if existing else "gb18030"
     assert rows["review"]["values_json"][ENCODING] == expected
@@ -86,7 +96,13 @@ def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_pa
     assert client.patch(url, headers=HEADERS, json=restore).status_code == 200
     assert client.patch(url, headers=HEADERS, json=restore).status_code == 409
     assert SettingsRuntime(sessions, path, process).live()[ENCODING] == "utf-8"
-    with engine.begin() as connection:
+
+
+def test_rollback_encoding_change_before_irreversible_search_retirement(unmigrated_sessions):
+    with unmigrated_sessions.kw["bind"].begin() as connection:
+        _transition(connection, "20261212_02")
+        connection.execute(groups.insert().values(key="document_tools", version=1,
+                                                   values_json={}, secrets_json={}))
         _transition(connection, down=True)
         assert ENCODING not in connection.scalar(select(groups.c.values_json).where(groups.c.key == "document_tools"))
-        _transition(connection)
+        _transition(connection, "20261212_02")

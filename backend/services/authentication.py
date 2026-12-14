@@ -5,13 +5,15 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from secrets import token_urlsafe
+from secrets import token_hex, token_urlsafe
 from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import delete, insert, select
+from sqlalchemy.exc import IntegrityError
 
 from db.auth_models import goc_sessions as sessions
+from services.goc_users import IdentityConflict, provision
 
 
 SESSION_TTL = 8 * 60 * 60
@@ -105,6 +107,7 @@ class Session:
     user_id: str | None
     username: str
     display_name: str
+    upload_tag: str = ""
 
 
 def read_session(session_factory, token):
@@ -115,19 +118,32 @@ def read_session(session_factory, token):
         row = db.execute(select(sessions).where(
             sessions.c.digest == digest, sessions.c.expires_at > datetime.now(UTC),
         )).mappings().one_or_none()
-        return Session(digest, row["user_id"], row["username"], row["display_name"]) if row else None
+        return Session(digest, row["user_id"], row["username"], row["display_name"], row["upload_tag"]) if row else None
 
 
 def issue(session_factory, identity):
+    identity = {**identity, "username": identity["username"].strip()}
+    if not identity["username"]:
+        raise _bad_response()
     token = token_urlsafe(32)
+    tag = token_hex(16)
     digest = sha256(token.encode("ascii")).hexdigest()
     now = datetime.now(UTC)
-    with session_factory.begin() as db:
-        db.execute(delete(sessions).where(sessions.c.expires_at <= now))
-        db.execute(insert(sessions).values(
-            digest=digest, expires_at=now + timedelta(seconds=SESSION_TTL), **identity,
-        ))
-    return Session(digest, **identity), token, SESSION_TTL
+    try:
+        with session_factory.begin() as db:
+            db.execute(delete(sessions).where(sessions.c.expires_at <= now))
+            local_id = provision(db, **identity, now=now)
+            db.execute(insert(sessions).values(
+                digest=digest, expires_at=now + timedelta(seconds=SESSION_TTL),
+                local_user_id=local_id, upload_tag=tag, **identity,
+            ))
+    except (IntegrityError, IdentityConflict) as exc:
+        if isinstance(exc, IntegrityError):
+            constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint != "uq_goc_users_goc_user_id":
+                raise
+        raise AuthError(409, "GOC_IDENTITY_CONFLICT", "登录身份与已有账号不一致，请联系管理员核实。") from None
+    return Session(digest, **identity, upload_tag=tag), token, SESSION_TTL
 
 
 def logout(session_factory, session):

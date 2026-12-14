@@ -195,10 +195,15 @@ def _state(session=None):
             "display_name": session.display_name, "user_id": session.user_id}
 
 
+def _session_response(session):
+    headers = {"Cache-Control": "no-store"}
+    if session and session.upload_tag:
+        headers["X-Upload-Session-Tag"] = session.upload_tag
+    return JSONResponse(_state(session), headers=headers)
+
+
 def _cookie_response(request, issued=None, error=None):
-    response = _failure(error) if error else JSONResponse(
-        _state(issued[0] if issued else None), headers={"Cache-Control": "no-store"}
-    )
+    response = _failure(error) if error else _session_response(issued[0] if issued else None)
     secure, _ = _request_context(request)
     options = dict(path=COOKIE_PATH, httponly=True, secure=secure, samesite="lax")
     if issued:
@@ -259,7 +264,7 @@ async def goc_login(request: Request):
 
 @router.get("/session")
 def session_status(request: Request):
-    return JSONResponse(_state(request.state.auth_session), headers={"Cache-Control": "no-store"})
+    return _session_response(request.state.auth_session)
 
 
 @router.post("/logout")
