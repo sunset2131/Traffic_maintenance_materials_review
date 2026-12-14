@@ -40,14 +40,14 @@ class PackageTests(unittest.TestCase):
             self.assertIn(image, config)
 
     def test_reject_filled_template(self):
-        template = self.source / ".env.example"
+        template = self.source / "site.ini.example"
         original = template.read_text(encoding="utf-8")
         for i, changed in enumerate((
-            original.replace("SETTINGS_ENCRYPTION_KEY=", "SETTINGS_ENCRYPTION_KEY=padded="),
+            original.replace("AIOS_SDK_API_KEY =", "AIOS_SDK_API_KEY = padded="),
             original + "\nGOC_AUTH_CLIENT_KEY=should-not-ship\n",
             original + "\n  AUTH_ASSET_LEDGER_TOKEN=private\n",
             original + "\n# GOC_AUTH_CLIENT_KEY=padded=\n",
-            original.replace("GOC_VERIFY_URL=", ""),
+            original.replace("GOC_VERIFY_URL =", ""),
         )):
             with self.subTest(case=i):
                 template.write_text(changed, encoding="utf-8")
@@ -67,7 +67,7 @@ class PackageTests(unittest.TestCase):
 
     def test_image_manifest_must_match(self):
         path = self.root / "images.tar"
-        config = b'{"architecture":"amd64"}'
+        config = b'{"architecture":"amd64","os":"linux"}'
         manifest = [{"Config": "config.json", "RepoTags": ["service:goc"], "Layers": ["layer.tar"]}]
         with tarfile.open(path, "w") as tar:
             for name, data in (("config.json", config), ("manifest.json", json.dumps(manifest).encode()),
@@ -125,6 +125,10 @@ class PackageTests(unittest.TestCase):
                     release.verify_tar(path, expected)
             else:
                 self.assertEqual(release.verify_tar(path, expected), {"service:goc": identity(config)})
+
+    def test_reject_arm_even_for_expected_id(self):
+        with self.assertRaisesRegex(ValueError, "platform"):
+            release.config_digest(io.BytesIO(b'{"architecture":"arm64","os":"linux"}'))
 
 
 if __name__ == "__main__":

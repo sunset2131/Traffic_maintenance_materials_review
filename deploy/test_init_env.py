@@ -86,6 +86,9 @@ class InitEnvTests(unittest.TestCase):
             self.skipTest("Compose plugin not installed")
         address = "https://goc.test/findUserByToken"
         content, origin = init_env.render(DSN, "192.168.1.100", address)
+        for key, value in dict(AIOS_HOST="https://ai.test", AIOS_ASSISTANT_ID="test",
+                               AIOS_SDK_API_KEY="test-only", AIOS_EXTERNAL_USER_ID="test").items():
+            content = content.replace(key+"=\n", key+"="+value+"\n")
         variables = re.findall(r"^(?:# )?([A-Z_0-9]+)=", content, re.M)
         env = {k: v for k, v in os.environ.items() if k not in variables and not k.startswith("COMPOSE_")}
         env["PLATFORM_DEPLOYMENT_MODE"] = "native"  # The Compose marker is not a user-selectable setting.
@@ -97,6 +100,9 @@ class InitEnvTests(unittest.TestCase):
         )
         services = json.loads(result.stdout)["services"]
         backend = services["backend"]["environment"]
+        self.assertEqual(backend["REVIEW_ACTIVATION_MODE"], "restricted")
+        self.assertNotIn("AIOS_SDK_API_KEY", backend)
+        self.assertEqual(services["aios-adapter"]["environment"]["AIOS_CLIENT_KEY"], backend["AIOS_CLIENT_KEY"])
         frontend = services["frontend"]["environment"]
         callers = json.loads(services["document-service"]["environment"]["DOCUMENT_CLIENT_TOKENS"])
         goc = services["goc-auth"]["environment"]

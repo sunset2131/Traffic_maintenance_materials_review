@@ -32,7 +32,7 @@ def check(condition, label):
         raise RuntimeError("GOC check failed: " + label)
 
 
-def test_http(origin, mock, cert, *, profiles=False):
+def test_http(origin, mock, cert, *, profiles=False, with_aios=False):
     jar = CookieJar()
     upload_tags = set()
     cookies = set()
@@ -101,6 +101,10 @@ def test_http(origin, mock, cert, *, profiles=False):
     anonymous()
     request("/smc/settings")
     check(launch("alice")["username"] == "alice", "Alice")
+    if with_aios:
+        result = json.loads(request("/smc_api/settings/groups/review_ai/test",200,{"mode":"saved"})[1])
+        check(result["status"]=="ok","AIOS synthetic probe")
+        print("PASS synthetic probe via AIOS")
     old = next(iter(jar)).value
     old_tag = next(iter(upload_tags)) if profiles else None
     request("/smc_api/systems")
@@ -162,7 +166,7 @@ def run(folder, source, args):
       retries: 15
   mock-goc:
     build: '{source / "mock_goc"}'
-    networks: [goc]
+    networks: [goc, goc_egress]
     ports: ['127.0.0.1::8000']
     environment:
       MOCK_APP_URL: '{origin}/smc/?isAddShsncToken=true'
@@ -180,6 +184,8 @@ def run(folder, source, args):
     # Do not inherit a deployment's database URL, service credentials or project settings.
     env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST", "XDG_RUNTIME_DIR") if k in os.environ}
     env.update(PLATFORM_BACKEND_IMAGE=args.backend, PLATFORM_FRONTEND_IMAGE=args.frontend,
+               REVIEW_ACTIVATION_MODE="active", AIOS_HOST="https://unused.invalid",
+               AIOS_SDK_API_KEY=secrets.token_hex(32), AIOS_ASSISTANT_ID="unused", AIOS_EXTERNAL_USER_ID="unused",
                GOC_AUTH_IMAGE=args.auth, DOCUMENT_SERVICE_IMAGE=args.document,
                FRONTEND_BEHIND_PROXY="true", NGINX_TRUSTED_CIDRS="127.0.0.1/32", PUBLISH_PORT="0",
                INGRESS_PREFIX=f"172.29.{secrets.randbelow(220) + 10}")
@@ -241,14 +247,66 @@ def run(folder, source, args):
             print(f"Cleanup failed for temporary project {project}", file=sys.stderr)
 
 
+def run_package(package, fixtures):
+    """Cold acceptance only. Supply a disposable offline namespace with pg, edge,
+    portal and sdk running, fixtures.json (images, origin, mock), ca.crt and a
+    private synthetic site.ini. The caller owns the namespace lifecycle.
+    """
+    package, fixtures = package.resolve(), fixtures.resolve()
+    check(not any(line.split()[1]=="00000000" for line in Path("/proc/net/route").read_text().splitlines()[1:]),
+          "requires isolated offline namespace")
+    spec = json.loads((fixtures/"fixtures.json").read_bytes())
+    site = fixtures/"site.ini"
+    origin, mock = spec["origin"], spec["mock"]
+    check(origin.startswith("https://127.0.0.1:") and set(spec["images"])=={"pg","edge","portal","sdk"},
+          "isolated fixtures")
+    import install
+    cfg = install.parse(site.read_text(encoding="utf-8"))
+    project = cfg["PROJECT_NAME"]
+    check(project.startswith("r3check-") and cfg["PUBLIC_ORIGIN"]==origin and not cfg["PREVIOUS_ENV_FILE"]
+          and cfg["GOC_VERIFY_URL"]==mock+"/user/passport/findUserByToken", "dedicated synthetic site")
+    check(not install.containers(project) and not install.volumes(project), "new project only")
+    for name, expected in spec["images"].items():
+        check(install.docker("inspect","--format","{{.Image}}",name)==expected,"fixture image")
+    check(all(install.image_id(tag) is None for tag in install.IMAGES.values()),"cold machine only")
+    cmd = [sys.executable, str(package/"install.py"), "--config", str(site)]
+    cert = fixtures/"ca.crt"
+    env = dict(os.environ,SSL_CERT_FILE=str(cert))
+    subprocess.run(cmd+["--check"], check=True, env=env)
+    subprocess.run(cmd,check=True,env=env)
+    services = install.containers(project)
+    check(set(services)==set(install.IMAGES),"five services")
+    for service, allowed in (("backend",False),("aios-adapter",True)):
+        endpoint = urlsplit(cfg["AIOS_HOST"])
+        connection = ("import socket,sys; s=socket.socket(); s.settimeout(3); "
+                      "print(int(s.connect_ex((sys.argv[1],int(sys.argv[2])))==0))")
+        check(install.docker("exec",services[service]["Id"],"python","-c",connection,
+                             endpoint.hostname,str(endpoint.port or 443))==str(int(allowed)), "egress ACL")
+    cookies,tags = test_http(origin,mock,cert,profiles=True,with_aios=True)
+    logs = "\n".join(subprocess.check_output(["docker","logs",c["Id"]],stderr=subprocess.STDOUT,
+                                            text=True) for c in services.values())
+    secrets_used = install.decode((site.parent/"review.env").read_text())
+    check("status=200" in logs and all(v.lower() not in logs.lower() for v in
+          (*cookies,*tags,cfg["AIOS_SDK_API_KEY"],*(secrets_used[k] for k in install.SECRETS),
+           "snc-token=", "mock+/", "mock%2B%2F")), "nonempty redacted service logs")
+    print("PASS offline installation, outbound policy and log checks")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-profiles", action="store_true", help="Check R3 profiles and session tags")
+    parser.add_argument("--package-dir", type=Path)
+    parser.add_argument("--fixtures-dir", type=Path)
     parser.add_argument("--auth-source", type=Path, default=HERE.parents[1] / "10-goc-auth-service")
-    parser.add_argument("--backend", default="regulatory-review-backend:goc")
-    parser.add_argument("--frontend", default="regulatory-review-frontend:goc")
+    parser.add_argument("--backend", default="regulatory-review-backend:goc-r3")
+    parser.add_argument("--frontend", default="regulatory-review-frontend:goc-r3")
     parser.add_argument("--document", default="document-processing-service:offline-review-aa57d2e90b5c")
     parser.add_argument("--auth", default="goc-auth-service:1.0.0")
     args = parser.parse_args()
+    if args.package_dir or args.fixtures_dir:
+        if not (args.package_dir and args.fixtures_dir):
+            parser.error("--package-dir and --fixtures-dir are required together")
+        run_package(args.package_dir,args.fixtures_dir)
+        sys.exit(0)
     with tempfile.TemporaryDirectory(prefix="review-goc-") as tmp:
         run(Path(tmp), args.auth_source.resolve(), args)

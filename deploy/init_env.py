@@ -75,6 +75,7 @@ def render(database_url, address, goc_url):
         "SETTINGS_ENCRYPTION_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii"),
         "DOCUMENT_SERVICE_DEFAULT_TOKEN": secrets.token_hex(32),
         "GOC_AUTH_CLIENT_KEY": secrets.token_hex(32),
+        "AIOS_CLIENT_KEY": secrets.token_hex(32),
         "GOC_VERIFY_URL": f"'{goc_url}'",
         "REVIEW_ENVIRONMENT_ID": secrets.token_hex(16),
         "REVIEW_GOC_SOURCE_SHA256": hashlib.sha256(goc_url.encode()).hexdigest(),

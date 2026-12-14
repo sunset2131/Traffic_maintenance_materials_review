@@ -1,5 +1,17 @@
 # Only the selected listener is inherited by frontend. HTTP has no TLS mount.
 services:
+  ca-false: {}
+  ca-true:
+    environment:
+      AIOS_CA_FILE: /aios-ca.pem
+    volumes:
+      - type: bind
+        source: ${AIOS_CA_FILE:-/dev/null}
+        target: /aios-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+
   tls-false:
     environment:
       FRONTEND_PORT: "8080"

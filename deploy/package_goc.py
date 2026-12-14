@@ -12,29 +12,15 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-IMAGES = {
-    "frontend": "regulatory-review-frontend:goc",
-    "backend": "regulatory-review-backend:goc",
-    "goc-auth": "goc-auth-service:1.0.0",
-    "document-service": "document-processing-service:offline-review-aa57d2e90b5c",
+from install import IMAGES, TAR
+
+FILES = ("compose.yaml", "listeners.yaml", "init_env.py", "nginx-goc.conf")
+GUIDE = ("GOC-HANDOFF.md", "goc-topology.svg", "install.py", "site.ini.example")
+PINNED = {
+    "goc-auth": "sha256:18e270da5e0512dcb08029d606d361b61b0fa82d7d853b02132fb4cfcd7b1a12",
+    "document-service": "sha256:cdb332316afdfb0a2e5fbb6d03377773a4a49f2a11b2efc99498c9bb8f7d91bf",
+    "aios-adapter": "sha256:f1fbbb42b70312ab537c0f79a7fe8a21ccaecc0b4c192159d13b7a77950f031d",
 }
-FILES = ("compose.yaml", "listeners.yaml", "init_env.py", ".env.example", "nginx-goc.conf")
-GUIDE = ("GOC-HANDOFF.md", "goc-topology.svg")
-TAR = "review-images.tar"
-# Only reviewed, non-site-specific settings belong in the public template.
-DEFAULTS = (
-    "DATABASE_URL=",
-    "PUBLISH_ADDRESS=127.0.0.1",
-    "PUBLIC_ORIGIN=http://127.0.0.1:8080",
-    "SETTINGS_ENCRYPTION_KEY=",
-    "DOCUMENT_SERVICE_DEFAULT_TOKEN=",
-    "GOC_AUTH_CLIENT_KEY=",
-    "GOC_VERIFY_URL=",
-    "REVIEW_ENVIRONMENT_ID=",
-    "REVIEW_GOC_SOURCE_SHA256=",
-    'DOCUMENT_CLIENT_TOKENS={"platform":"${DOCUMENT_SERVICE_DEFAULT_TOKEN:?Run python3 init_env.py}"}',
-    "TLS_ENABLED=false",
-)
 
 
 def require(ok, message):
@@ -61,16 +47,16 @@ def prepare(root):
         if name == "compose.yaml":
             content, count = re.subn(r"^    build:\n(?:^      .*\n)+", "", content, flags=re.M)
             require(count == 2, "Review Compose build sections before exporting")
-        if name in ("compose.yaml", ".env.example"):
-            for image in ("regulatory-review-frontend", "regulatory-review-backend"):
-                require(content.count(image + ":local") == 1, "Review platform image defaults")
-                content = content.replace(image + ":local", image + ":goc")
-        if name == ".env.example":
-            active = tuple(line for line in content.splitlines() if line.strip() and not line.lstrip().startswith("#"))
-            require(active == DEFAULTS, "Refusing a populated or modified environment template")
-            secret = r"(?:DATABASE_URL|GOC_VERIFY_URL|[A-Z0-9_]+_(?:KEY|PASSWORD|TOKEN|TOKENS))"
-            require(not re.search(r"^[ \t]*#.*?\b" + secret + r"[ \t]*=[ \t]*\S", content, re.M | re.I),
-                    "Refusing a populated template comment")
+            for service, image in IMAGES.items():
+                variable = {"frontend":"PLATFORM_FRONTEND_IMAGE", "backend":"PLATFORM_BACKEND_IMAGE",
+                            "goc-auth":"GOC_AUTH_IMAGE","document-service":"DOCUMENT_SERVICE_IMAGE"}.get(service)
+                if variable:
+                    content, count = re.subn(r"image: \$\{" + variable + r":-[^}]+\}", "image: "+image, content)
+                    require(count == 1, "Image override not recognized")
+        if name == "site.ini.example":
+            require(hashlib.sha256(content.encode()).hexdigest() ==
+                    "aa31440efd46607e510432cf27be1d4de800d8d0f8d5ed1acf8db50c5dc4776e",
+                    "Refusing a populated or modified environment template")
         dest = deploy if name in FILES else root
         (dest / name).write_text(content, encoding="utf-8", newline="\n")
 
@@ -83,12 +69,21 @@ def inspect_images():
         platform, image_id = info.split()
         require(platform == "linux/amd64", f"Wrong platform: {name}")
         images[name] = image_id
+    for service, pinned in PINNED.items():
+        require(images[IMAGES[service]]==pinned, 'Unexpected dependency image '+service)
     return images
 
 
 def oci_path(identity):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", identity), "Invalid OCI digest")
     return "blobs/" + identity.replace(":", "/")
+
+
+def config_digest(file):
+    blob = file.read()
+    config = json.loads(blob)
+    require(config.get("os")=="linux" and config.get("architecture")=="amd64", "Wrong image platform")
+    return "sha256:" + hashlib.sha256(blob).hexdigest()
 
 
 def verify_oci(archive, expected):
@@ -107,7 +102,10 @@ def verify_oci(archive, expected):
         config_id = manifest["config"]["digest"]
         require(expected[tag] in (identity, config_id), "Unexpected OCI image ID")
         config = archive.extractfile(oci_path(config_id))
-        require("sha256:" + digest(config) == config_id, "Invalid OCI config")
+        try:
+            require(config_digest(config) == config_id, "Invalid OCI config")
+        except json.JSONDecodeError:
+            raise ValueError("Invalid OCI config") from None
         for layer in manifest["layers"]:
             require(archive.getmember(oci_path(layer["digest"])).isfile(), "Missing OCI layer")
         configs[tag] = config_id
@@ -125,37 +123,36 @@ def verify_tar(path, expected):
         for row in rows:
             for layer in row["Layers"]:
                 require(archive.getmember(layer).isfile(), "Missing image layer")
-            config_id = "sha256:" + digest(archive.extractfile(row["Config"]))
+            config_id = config_digest(archive.extractfile(row["Config"]))
             for tag in row["RepoTags"]:
                 require(tag not in found, "Duplicate tag")
                 found[tag] = config_id
         require(len(rows) == len(expected) and found.keys() == expected.keys(), "Unexpected image tags")
         # Docker's classic store identifies configs. The containerd store can
         # identify OCI manifests instead. Check the tag -> manifest -> config chain.
-        if found != expected:
+        if found != expected or "index.json" in names:
             require("index.json" in names, "Unexpected image IDs")
             require(verify_oci(archive, expected) == found, "Unexpected OCI config")
         return found
 
 
 def verify_compose(root):
-    # Use the extracted initializer, no inherited deployment variables, no production DB.
-    deploy = root / "deploy"
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST", "XDG_RUNTIME_DIR") if k in os.environ}
-    sample = root / "test.env"
-    initializer = runpy.run_path(str(deploy / "init_env.py"))
-    content, _ = initializer["render"]("postgresql+psycopg://test@db.invalid/test", "",
-                                       "https://goc.invalid/user/passport/findUserByToken")
-    initializer["publish"](sample, content)
-    rendered = subprocess.check_output(["docker", "compose", "--env-file", str(sample),
-                                        "-f", "compose.yaml", "config", "--format", "json"],
-                                       cwd=deploy, env=env)
-    services = json.loads(rendered)["services"]
-    require({k: v["image"] for k, v in services.items()} == IMAGES, "Incorrect release images")
-    require(all("build" not in v for v in services.values()), "Build still present")
-    ports = [(k, p["host_ip"], str(p["published"]), p["target"])
-             for k, v in services.items() for p in v.get("ports", [])]
-    require(ports == [("frontend", "127.0.0.1", "8080", 8080)], "Unexpected port binding")
+    installer = runpy.run_path(str(root / "install.py"))
+    cfg = installer["parse"]("""[site]
+ENVIRONMENT_ID=sample
+PUBLIC_ORIGIN=https://portal.invalid
+NGINX_TRUSTED_CIDRS=172.30.249.1/32
+[postgresql]
+DATABASE_URL=postgresql+psycopg://user:p%40ss@db.invalid/review
+[goc]
+GOC_VERIFY_URL=https://goc.invalid/verify
+[aios]
+AIOS_HOST=https://ai.invalid
+AIOS_SDK_API_KEY=test-$HOME#%"'
+AIOS_ASSISTANT_ID=synthetic assistant
+AIOS_EXTERNAL_USER_ID=synthetic
+""")
+    installer["rendered"](installer["derive"](cfg, {}, "active"))
 
 
 def export(root, archive):
@@ -190,7 +187,7 @@ def package(output):
     if any(p.exists() or p.is_symlink() for p in (output, checksum)):
         raise FileExistsError("Choose a new ZIP and checksum path")
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+    with tempfile.TemporaryDirectory(dir=output.parent) as work, tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         archive = Path(tmp) / output.name
         export(Path(work), archive)
         sidecar = Path(tmp) / checksum.name

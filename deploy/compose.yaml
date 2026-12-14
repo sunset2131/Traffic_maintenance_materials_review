@@ -52,6 +52,11 @@ services:
         ENTITY_INFORMATION_ENABLED: ${ENTITY_INFORMATION_ENABLED:-false}
     environment:
       PLATFORM_DEPLOYMENT_MODE: compose
+      REVIEW_ACTIVATION_MODE: ${REVIEW_ACTIVATION_MODE:-restricted}
+      AIOS_CLIENT_KEY: ${AIOS_CLIENT_KEY:?Missing adapter credential}
+      AIOS_TIMEOUT_SECONDS: ${AIOS_TIMEOUT_SECONDS:-120}
+      AIOS_MAX_CONCURRENCY: ${AIOS_MAX_CONCURRENCY:-1}
+      AIOS_HANDOVER_ENABLED: ${AIOS_HANDOVER_ENABLED:-false}
       REVIEW_ENVIRONMENT_ID: ${REVIEW_ENVIRONMENT_ID:?Missing deployment identity}
       REVIEW_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:?Missing Compose project name}
       REVIEW_GOC_SOURCE_SHA256: ${REVIEW_GOC_SOURCE_SHA256:?Missing GOC source fingerprint}
@@ -85,7 +90,7 @@ services:
       - logs:/app/logs
       - data:/app/data
       - settings:/app/settings
-    networks: [ingress, documents, goc]
+    networks: [ingress, documents, goc, ai]
     stop_grace_period: 90s
     healthcheck:
       test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health',timeout=4).close()"]
@@ -93,10 +98,29 @@ services:
       interval: 10s
       timeout: 5s
 
+  aios-adapter:
+    <<: *platform
+    image: aios-adapter:1.0.0
+    extends:
+      file: listeners.yaml
+      service: ca-${AIOS_PRIVATE_CA:-false}
+    networks: [ai, aios_egress]
+    labels:
+      review.aios-ca-sha256: "${AIOS_CA_SHA256:-}"
+    environment:
+      AIOS_CLIENT_KEY: ${AIOS_CLIENT_KEY:?Missing adapter credential}
+      AIOS_HOST: ${AIOS_HOST:?Set AIOS origin}
+      AIOS_SDK_API_KEY: ${AIOS_SDK_API_KEY:?Set SDK key}
+      AIOS_ASSISTANT_ID: ${AIOS_ASSISTANT_ID:?Set assistant}
+      AIOS_EXTERNAL_USER_ID: ${AIOS_EXTERNAL_USER_ID:?Set external identity}
+      AIOS_TOKEN_TTL_SECONDS: ${AIOS_TOKEN_TTL_SECONDS:-3600}
+      AIOS_TIMEOUT_SECONDS: ${AIOS_TIMEOUT_SECONDS:-120}
+      AIOS_MAX_CONCURRENCY: ${AIOS_MAX_CONCURRENCY:-1}
+
   goc-auth:
     <<: *platform
     image: ${GOC_AUTH_IMAGE:-goc-auth-service:1.0.0}
-    networks: [goc]
+    networks: [goc, goc_egress]
     environment:
       GOC_CLIENT_TOKENS: '{"review":"${GOC_AUTH_CLIENT_KEY:?Set the dedicated GOC caller key}"}'
       GOC_VERIFY_URL: ${GOC_VERIFY_URL:?Set the full GOC findUserByToken URL}
@@ -141,7 +165,12 @@ networks:
         - subnet: ${INGRESS_PREFIX:-172.30.249}.0/29
   documents:
     internal: true
-  goc: {}
+  goc:
+    internal: true
+  goc_egress: {}
+  ai:
+    internal: true
+  aios_egress: {}
 volumes:
   uploads:
   outputs:

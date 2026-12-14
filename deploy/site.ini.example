@@ -1,0 +1,44 @@
+[site]
+# 必填三项，依次为唯一环境标识、浏览器 HTTPS 源、实际代理来源网段
+ENVIRONMENT_ID =
+PUBLIC_ORIGIN =
+NGINX_TRUSTED_CIDRS =
+# 可选。升级时沿用原项目、网段和访问限制
+PROJECT_NAME = regulatory-review
+INGRESS_PREFIX = 172.30.249
+SETTINGS_ALLOWED_CLIENT_CIDRS =
+
+[postgresql]
+# 必填。使用容器可访问的 PostgreSQL 连接串
+DATABASE_URL =
+
+[goc]
+# 必填。完整验票地址，不附令牌
+GOC_VERIFY_URL =
+
+[aios]
+# 必填四项。服务地址、SDK 密钥、助手 ID、服务调用身份
+AIOS_HOST =
+AIOS_SDK_API_KEY =
+AIOS_ASSISTANT_ID =
+AIOS_EXTERNAL_USER_ID =
+# 可选。私有 CA、票据时效与超时秒数、并发上限、交接数据发送许可
+AIOS_CA_FILE =
+AIOS_TOKEN_TTL_SECONDS = 3600
+AIOS_TIMEOUT_SECONDS = 120
+AIOS_MAX_CONCURRENCY = 1
+AIOS_HANDOVER_ENABLED = false
+
+[integration]
+# 可选。台账令牌独立，启用只读集成时其余四项成组设置
+AUTH_ASSET_LEDGER_TOKEN =
+AUTH_REVIEW_READ_TOKENS =
+AUTH_REVIEW_READ_SYSTEM_IDS =
+AUTH_REVIEW_READ_DOMAINS =
+AUTH_REVIEW_READ_CIDRS =
+
+[upgrade]
+# 仅升级。原配置与编排文件使用绝对路径，填入可核验的备份记录
+PREVIOUS_ENV_FILE =
+PREVIOUS_COMPOSE_FILE =
+BACKUP_REFERENCE =
