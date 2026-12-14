@@ -56,6 +56,8 @@ print('PASS')
 QUEUES = """
 import hashlib
 import os
+from datetime import datetime, timedelta
+from services.aios_client import ModelRequestError
 from unittest.mock import patch
 from db.models import Base, System, ReviewRun, WorkbookExtraction, ReviewMilestoneSummary
 from db.session import SessionLocal, engine
@@ -66,8 +68,15 @@ from pipeline.ai_client import create_chat_completion
 from sqlalchemy import select
 
 def synthetic(**kwargs):
-    return create_chat_completion(purpose=kwargs["purpose"],
-                                  messages=[dict(role="user",content="mock-material-B")])
+    try:
+        return create_chat_completion(purpose=kwargs["purpose"],
+                                      messages=[dict(role="user",content="mock-material-B")])
+    except ModelRequestError as exc:
+        if phase.startswith("crash-") and exc.code == "AIOS_UNAVAILABLE":
+            # Stop this disposable consumer before any exception handler can save the failure.
+            print("CRASH", flush=True)
+            os._exit(0)
+        raise
 
 phase = os.environ["CHECK_PHASE"]
 if phase == "first":
@@ -86,7 +95,21 @@ if phase == "first":
         db.add(WorkbookExtraction(system_id=system.id, review_run_id=run.id, workbook_type="assets",
             status="ready",summary_status="pending",summary_input_json="[]",
             summary_input_hash=hashlib.sha256(b"[]").hexdigest()))
+elif phase.startswith("crash-"):
+    with SessionLocal() as db:
+        if phase == "crash-milestone":
+            milestones.retry_milestone_summary(db,1)
+        else:
+            assets.enqueue_summary_retry(db,1,1)
 else:
+    if phase == "expired":
+        with SessionLocal.begin() as db:
+            past = datetime.utcnow() - timedelta(days=1)
+            m, a = db.scalar(select(ReviewMilestoneSummary)), db.scalar(select(WorkbookExtraction))
+            assert m.status == a.summary_status == "generating"
+            assert m.ai_claim_id and a.ai_claim_id
+            m.lease_expires_at = m.next_attempt_at = past
+            a.summary_lease_expires_at = a.summary_next_attempt_at = past
     recover_abandoned(SessionLocal)
     manager = MilestoneSummaryManager(SessionLocal)
     manager._recover_expired_claims()
@@ -100,13 +123,19 @@ else:
             milestones.retry_milestone_summary(db,1)
             assets.enqueue_summary_retry(db,1,1)
 
-if phase != "restart":
+if phase not in {"restart", "expired"}:
     with patch.object(milestones, "create_chat_completion", synthetic), patch("pipeline.ai_client.create_chat_completion", synthetic):
-        milestones.process_milestone_summary(SessionLocal,milestones.claim_next_summary(SessionLocal))
-        assets.process_summary(SessionLocal,assets.claim_summary(SessionLocal))
+        if phase != "crash-assets":
+            milestones.process_milestone_summary(SessionLocal,milestones.claim_next_summary(SessionLocal))
+        if phase != "crash-milestone":
+            assets.process_summary(SessionLocal,assets.claim_summary(SessionLocal))
+        assert not phase.startswith("crash-")
 with SessionLocal() as db:
     assert db.scalar(select(ReviewMilestoneSummary.status)) == "failed"
     assert db.scalar(select(WorkbookExtraction.summary_status)) == "failed"
+    if phase == "expired":
+        assert db.scalar(select(ReviewMilestoneSummary.error_code)) == "MILESTONE_WORKER_INTERRUPTED"
+        assert db.scalar(select(WorkbookExtraction.summary_error_code)) == "ASSET_SUMMARY_INTERRUPTED"
 print("PASS")
 """
 
@@ -199,20 +228,21 @@ def check(folder):
             assert out.startswith("PASS seven business entries")
             print(out,flush=True)
             control("broken")
-            for phase, count in (("first",17),("restart",17),("retry",19)):
+            for phase, count in (("first",17),("restart",17),("retry",19),
+                                 ("crash-milestone",20),("crash-assets",21),("expired",21)):
                 out = run("run","--rm","--pull","never","--network",project+"_isolated",
                           "-v",str(source)+":/app/backend:ro","-e","AIOS_CLIENT_KEY","-e","DATABASE_URL",
                           "-e","CHECK_PHASE",IMAGE,"python","-B","-c",QUEUES,
                           extra={"AIOS_CLIENT_KEY":env["TEST_CLIENT"], "CHECK_PHASE":phase,
                                  "DATABASE_URL":f"postgresql+psycopg://postgres:{pg}@{party}/postgres"})
-                assert out.endswith("PASS")
+                assert out.endswith("CRASH" if phase.startswith("crash-") else "PASS")
                 assert control("broken") == f"1 {count} {count} {count} 0"
                 print("PASS both summary queues",phase,count,flush=True)
         finally:
             run("rm","-f",party)
         logs = compose("logs","--no-color","adapter")
         assert all(secret not in logs for secret in (env["TEST_CLIENT"],env["TEST_SDK"],"mock-material-"))
-        print("PASS broken stream without replay, 19 chats including explicit retries, zero legacy hits")
+        print("PASS broken stream and consumer exits without replay, 21 chats including explicit retries, zero legacy hits")
     finally:
         compose("down","--volumes","--rmi","local","--remove-orphans","--timeout","3")
 
