@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { chromium } = require('playwright')
 
-const root = path.resolve(__dirname, '../frontend/dist')
+const root = path.resolve(process.env.GOC_TEST_DIST || path.join(__dirname, '../frontend/dist'))
 const origin = 'https://review.test'
 const entry = origin + '/smc/'
 const key = 'handover.pendingUpload.v2'
@@ -59,7 +59,7 @@ async function check(browser) {
       const json = account ? {
         state: 'authenticated', username: account, display_name: account, user_id: account === 'alice' ? '101' : '102',
       } : { state: 'anonymous' }
-      const header = tagOverride ?? tag
+      const header = tagOverride && p !== '/smc_api/auth/goc' ? tag : tagOverride ?? tag
       return route.fulfill({ json, headers: account && header ? { 'X-Upload-Session-Tag': header } : {} })
     }
     if (p === '/smc_api/review-uploads' || p.includes('/review-uploads/active')) {
@@ -139,6 +139,7 @@ async function check(browser) {
   assert.equal(await a.evaluate(k => sessionStorage.getItem(k), key), null)
   assert.deepEqual(uploads, [])
   assert.equal(b.url(), entry)
+  await b.close()
   console.log('PASS same-session recovery, legacy record, two tabs, stale tag and conflict')
 
   pending = true
@@ -230,6 +231,13 @@ async function check(browser) {
     console.log('PASS in-flight upload:', scenario)
   }
   for (const viaMenu of [false, true]) {
+    let previousTab
+    if (viaMenu) {
+      // Only the exchange loses its header. The old tab can still query the new session.
+      previousTab = await context.newPage()
+      await previousTab.goto(entry)
+      await previousTab.getByRole('button', { name: 'bob 账号操作' }).waitFor({ timeout: 7000 })
+    }
     await seed(tag)
     tagOverride = viaMenu ? 'malformed' : ''
     const ticketsBefore = ticketCount
@@ -238,6 +246,10 @@ async function check(browser) {
     assert.equal(await a.getByRole('button', { name: '投递纳管材料' }).count(), 0)
     assert.match(await a.locator('.auth-checking [role=alert]').innerText(), /上传会话标记/)
     assert.equal(await a.evaluate(k => sessionStorage.getItem(k), key), null)
+    if (previousTab) {
+      await previousTab.getByRole('button', { name: 'alice 账号操作' }).waitFor({ timeout: 5000 })
+      await previousTab.close()
+    }
     tagOverride = undefined
     await a.getByRole('button', { name: '重新检查登录状态' }).click()
     await a.getByRole('button', { name: '投递纳管材料' }).waitFor()

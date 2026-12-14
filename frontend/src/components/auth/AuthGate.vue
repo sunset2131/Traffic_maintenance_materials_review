@@ -118,7 +118,8 @@ const username = ref('')
 const displayName = ref('')
 const userId = ref(null)
 const identityKey = ref('')
-// 本次平台登录的上传恢复标记：只用于核对 sessionStorage 里的上传记录，不是凭证。
+// 本次平台登录的上传标记：既用于核对 sessionStorage 里的上传记录，也作为工作台
+// 同源上传请求的可选前置条件（X-Expected-Upload-Session），不是凭证。
 const uploadTag = ref('')
 const appKey = ref(0)
 const errorMessage = ref('')
@@ -292,7 +293,12 @@ async function exchangeEntry(token, { blocked = false, blockedMessage = '' } = {
     applySession(session, tag)
     notice.value = ''
     // 缺标记时工作台没有挂载，不能向其它标签页广播“登录成功”。
-    if (state.value === UPLOAD_TAG_MISSING_STATE) return
+    // 但换登确实已经成功（Cookie 已换），旧身份已在其它标签页失效：只做一次
+    // 不含标记/用户信息的会话变更唤醒，让其立刻重查会话，而不是等轮询。
+    if (state.value === UPLOAD_TAG_MISSING_STATE) {
+      publishAuthChange('session-changed')
+      return
+    }
     publishAuthChange('login')
   } catch (error) {
     if (!isCurrent(request) || isCanceledRequest(error)) return

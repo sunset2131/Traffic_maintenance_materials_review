@@ -1764,6 +1764,7 @@ async function verifyUploadAttemptOwnership(attempt) {
 // 会话已换人：只中止本地传输、清旧记录并关闭弹窗。
 // 这里不 DELETE、不 GET，也不能对用户说服务端已取消或已清理。
 function abandonUploadAttempt(attempt, message = UPLOAD_SESSION_CHANGED_MESSAGE) {
+  if (attempt.sessionChanged) return
   attempt.sessionChanged = true
   attempt.cancelRequested = true
   attempt.cancelled = true

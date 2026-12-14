@@ -292,12 +292,48 @@ const exchangeBody = sliceBetween(source, 'async function exchangeEntry(', '// å
 const applyIndex = indexOrFail(exchangeBody, 'applySession(session, tag)', 'exchangeEntry')
 const missingIndex = indexOrFail(
   exchangeBody,
-  'if (state.value === UPLOAD_TAG_MISSING_STATE) return',
+  'if (state.value === UPLOAD_TAG_MISSING_STATE) {',
   'exchangeEntry',
 )
 const loginPublishIndex = indexOrFail(exchangeBody, "publishAuthChange('login')", 'exchangeEntry')
 assert.ok(missingIndex > applyIndex, 'the exchange checks the guard result')
 assert.ok(missingIndex < loginPublishIndex, 'a missing tag never publishes a completed login')
+
+// The exchange did succeed (the cookie is rotated), so other tabs must be woken once to
+// re-query /auth/session instead of showing the previous user until the next poll. The
+// event carries no tag and no user data, and it is neither a login nor a logout event.
+const missingBranch = exchangeBody.slice(missingIndex, loginPublishIndex)
+assert.equal(
+  (missingBranch.match(/publishAuthChange\(/g) || []).length,
+  1,
+  'the successful-but-untagged exchange wakes other tabs exactly once',
+)
+assert.ok(
+  missingBranch.includes("publishAuthChange('session-changed')"),
+  'the wake-up names the session change, not the login',
+)
+assert.ok(missingBranch.includes('return'), 'the wake-up does not fall through to the login broadcast')
+for (const kind of ['login', 'logout', 'expired', 'invalidated']) {
+  assert.equal(
+    missingBranch.includes(`publishAuthChange('${kind}')`),
+    false,
+    `the missing-tag exchange must not broadcast ${kind}`,
+  )
+}
+assert.equal(
+  source.split("publishAuthChange('session-changed')").length - 1,
+  1,
+  'session-changed is published from that single branch only, so polling cannot loop',
+)
+
+const publishBody = sliceBetween(source, 'function publishAuthChange(', 'const statusHint = computed(')
+assert.ok(publishBody.includes('{ kind, at: Date.now() }'), 'the event payload is kind + timestamp only')
+for (const forbidden of ['uploadTag', 'username', 'displayName', 'userId', 'identityKey', 'session.']) {
+  assert.equal(publishBody.includes(forbidden), false, `the auth event must not carry ${forbidden}`)
+}
+const otherTabBody = sliceBetween(source, 'function handleOtherTabAuthChange(', 'function handleStorage(')
+assert.ok(otherTabBody.includes('refreshSession({ force: true })'), 'any auth event re-queries the session')
+assert.equal(otherTabBody.includes('publishAuthChange'), false, 'the receiver never re-broadcasts')
 
 // A failed exchange (409 included) still clears the old identity and never falls back.
 const exchangeCatch = sliceBetween(exchangeBody, '} catch (error) {', '} finally {')
