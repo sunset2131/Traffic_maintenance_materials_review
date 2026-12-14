@@ -4,6 +4,7 @@
     :key="appKey"
     :username="displayName"
     :account="username"
+    :upload-session-tag="uploadTag"
     @logout="signOut"
   />
 
@@ -96,14 +97,14 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { AlertCircle, LoaderCircle, RefreshCw, ShieldCheck, X } from 'lucide-vue-next'
 import {
-  exchangeGocToken, fetchAuthSession, logoutPlatformSession, observeBusinessAuthFailure,
+  exchangeGocTokenWithTag, fetchAuthSessionWithTag, logoutPlatformSession, observeBusinessAuthFailure,
 } from '../../api'
 import { rescanEntryToken, takeEntryToken } from '../../auth/entryToken.js'
 import {
   BLOCKED_ENTRY_MESSAGE, ENTRY_CLEANUP_FAILED_MESSAGE, GOC_ENTRY_HINT, authErrorMessage,
   isCanceledRequest, normalizeSession,
 } from '../../auth/authSession.js'
-import { forgetUploadSession } from '../../lib/uploadSession.js'
+import { forgetUploadSession, normalizeUploadSessionTag, shouldResetUploadSession } from '../../lib/uploadSession.js'
 
 const App = defineAsyncComponent(() => import('../../App.vue'))
 const AUTH_EVENT_KEY = 'smc.auth.event.v1'
@@ -114,6 +115,8 @@ const username = ref('')
 const displayName = ref('')
 const userId = ref(null)
 const identityKey = ref('')
+// 本次平台登录的上传恢复标记：只用于核对 sessionStorage 里的上传记录，不是凭证。
+const uploadTag = ref('')
 const appKey = ref(0)
 const errorMessage = ref('')
 const notice = ref('')
@@ -182,6 +185,7 @@ function clearIdentity({ discardUploads = false } = {}) {
   username.value = ''
   displayName.value = ''
   userId.value = null
+  uploadTag.value = ''
   if (hadIdentity) {
     appKey.value += 1
     // 上一个身份留下的待确认上传记录属于旧会话，不能带到新身份。
@@ -191,7 +195,7 @@ function clearIdentity({ discardUploads = false } = {}) {
 
 // 身份只来自后端会话响应。user_id/username 变化都视为换人，重挂整个 App，
 // 避免上一个身份的系统、上传会话或抽屉数据留在页面上。
-function applySession(session) {
+function applySession(session, sessionTag = '') {
   if (session.state !== 'authenticated') {
     const hadIdentity = Boolean(identityKey.value) || state.value === 'authenticated'
     clearIdentity({ discardUploads: hadIdentity })
@@ -199,16 +203,22 @@ function applySession(session) {
     errorMessage.value = ''
     return false
   }
+  const nextTag = normalizeUploadSessionTag(sessionTag)
   const previousIdentity = identityKey.value
-  const changed = state.value !== 'authenticated' || previousIdentity !== session.identityKey
+  const previousTag = uploadTag.value
+  const identityChanged = state.value !== 'authenticated' || previousIdentity !== session.identityKey
+  // 首次观察（页面刷新）previous 为空，不算变化；标记变化说明换了登录，旧记录必须丢弃。
+  const tagReset = shouldResetUploadSession(previousTag, nextTag)
+  const changed = identityChanged || tagReset
   if (changed) {
-    if (previousIdentity && previousIdentity !== session.identityKey) forgetUploadSession()
+    if (tagReset || (previousIdentity && previousIdentity !== session.identityKey)) forgetUploadSession()
     appKey.value += 1
   }
   identityKey.value = session.identityKey
   username.value = session.username
   displayName.value = session.displayName
   userId.value = session.userId
+  uploadTag.value = nextTag
   state.value = 'authenticated'
   errorMessage.value = ''
   return changed
@@ -234,26 +244,30 @@ async function exchangeEntry(token, { blocked = false, blockedMessage = '' } = {
   errorMessage.value = ''
   notice.value = ''
   try {
-    const session = normalizeSession(await exchangeGocToken(token, request.controller.signal))
+    const { session: payload, uploadSessionTag: tag } = await exchangeGocTokenWithTag(token, request.controller.signal)
+    const session = normalizeSession(payload)
     if (!isCurrent(request)) return
     if (blocked || session.state !== 'authenticated') {
       entryBlocked.value = true
       clearIdentity({ discardUploads: true })
       state.value = 'error'
       errorMessage.value = blocked ? (blockedMessage || BLOCKED_ENTRY_MESSAGE) : `登录未完成，${GOC_ENTRY_HINT}`
+      publishAuthChange('invalidated')
       return
     }
     entryBlocked.value = false
-    applySession(session)
+    applySession(session, tag)
     notice.value = ''
     publishAuthChange('login')
   } catch (error) {
     if (!isCurrent(request) || isCanceledRequest(error)) return
-    // 新 token 换登失败后绝不回退到旧会话/旧用户；必须重新从 GOC 菜单进入。
+    // 新 token 换登失败（含 409 身份冲突）后绝不回退到旧会话/旧用户；必须重新从 GOC 菜单进入。
     entryBlocked.value = true
     clearIdentity({ discardUploads: true })
     state.value = 'error'
     errorMessage.value = blocked ? (blockedMessage || BLOCKED_ENTRY_MESSAGE) : authErrorMessage(error)
+    // 后端在验票前已撤销旧会话：通知其他标签页立刻核对，别再用旧身份展示或恢复上传。
+    publishAuthChange('invalidated')
   } finally {
     finishRequest(request)
   }
@@ -275,11 +289,12 @@ function handleEntry(entry) {
 async function runSessionCheck({ initial = false, wasChecking = false } = {}) {
   const request = beginRequest('session')
   try {
-    const session = normalizeSession(await fetchAuthSession(request.controller.signal))
+    const { session: payload, uploadSessionTag: tag } = await fetchAuthSessionWithTag(request.controller.signal)
+    const session = normalizeSession(payload)
     if (!isCurrent(request)) return
     if (session.state === 'anonymous') {
       const wasAuthenticated = state.value === 'authenticated'
-      applySession(session)
+      applySession(session, '')
       if (wasAuthenticated) {
         notice.value = `登录已失效，${GOC_ENTRY_HINT}`
         publishAuthChange('expired')
@@ -288,13 +303,13 @@ async function runSessionCheck({ initial = false, wasChecking = false } = {}) {
       }
       return
     }
-    applySession(session)
+    applySession(session, tag)
     notice.value = ''
   } catch (error) {
     if (!isCurrent(request) || isCanceledRequest(error)) return
     if (error?.response?.status === 401) {
       const wasAuthenticated = state.value === 'authenticated'
-      applySession({ state: 'anonymous' })
+      applySession({ state: 'anonymous' }, '')
       state.value = 'anonymous'
       notice.value = `登录已失效，${GOC_ENTRY_HINT}`
       if (wasAuthenticated) publishAuthChange('expired')
@@ -354,7 +369,7 @@ async function signOut() {
       setTransientError('退出未完成，登录状态可能仍然有效，请稍后重试。')
       return
     }
-    applySession(session)
+    applySession(session, '')
     state.value = 'anonymous'
     notice.value = ''
     errorMessage.value = ''
@@ -363,7 +378,7 @@ async function signOut() {
     if (!isCurrent(request) || isCanceledRequest(error)) return
     if (error?.response?.status === 401) {
       // 只有明确的 401 才能认定平台会话已不存在，退出目标已经达成。
-      applySession({ state: 'anonymous' })
+      applySession({ state: 'anonymous' }, '')
       state.value = 'anonymous'
       notice.value = ''
       errorMessage.value = ''
@@ -401,6 +416,7 @@ function handlePageHide(event) {
     state.value = 'error'
     errorMessage.value = `登录未完成，${GOC_ENTRY_HINT}`
     notice.value = ''
+    publishAuthChange('invalidated')
     return
   }
   if (state.value === 'authenticated') {

@@ -523,15 +523,18 @@ import { SETTINGS_GROUPS, settingsGroupKey } from './composables/useSettings'
 import {
   downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
   createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload, confirmReviewUpload,
-  fetchReviewTask,
+  fetchReviewTask, fetchAuthSessionWithTag,
 } from './api'
 import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDomainLabel, reviewDomainOf, taskDomainText, toneClass } from './lib/format'
 import { isSettingsPath as isSettingsLocation, withBase } from './lib/basePath.js'
-import { rememberUploadSession, readUploadSession, forgetUploadSession } from './lib/uploadSession'
+import { rememberUploadSession, readUploadSession, forgetUploadSession, normalizeUploadSessionTag } from './lib/uploadSession'
+import { verifyUploadSessionForRecovery } from './lib/uploadRecovery'
 
-defineProps({
+const props = defineProps({
   username: { type: String, default: '' },
   account: { type: String, default: '' },
+  // 登录门禁核验过的本次登录上传标记；只用于核对恢复记录归属，不参与任何请求。
+  uploadSessionTag: { type: String, default: '' },
 })
 const emit = defineEmits(['logout'])
 
@@ -638,6 +641,8 @@ const uploadFileSize = ref(0)
 const uploadSystem = ref(null)
 // 一次上传会话的运行态；同一时刻只有一次上传，重试复用同一个对象。
 let uploadAttempt = null
+// 待确认上传的确认/取消请求也随标签页卸载中止，避免旧会话的操作在新身份下继续落地。
+let uploadActionController = new AbortController()
 // 服务端暂存待确认的上传会话：ZIP 已落盘，等用户在「继续预审」与「修改后重新上传」之间选择。
 // 确认/取消成功前 sessionStorage 记录一直保留，刷新后靠 GET 同一会话恢复清单。
 const uploadConfirmation = ref(null)
@@ -1450,11 +1455,12 @@ async function startUploadRequest({ file, mode, contacts, domain, system, system
   if (targetSystem) uploadSystem.value = targetSystem
   uploadPreparing.value = true
   try {
-    if (readUploadSession()?.id) {
+    const savedBeforeUpload = readUploadSession(props.uploadSessionTag)
+    if (savedBeforeUpload?.id) {
       await recoverUploadSession()
     }
     if (uploadConfirmation.value) return
-    if (readUploadSession()?.id) {
+    if (readUploadSession(props.uploadSessionTag)?.id) {
       uploadError.value = '上次上传尚未结束或状态未确认，请先处理上次上传，再提交材料。'
       return
     }
@@ -1643,7 +1649,7 @@ async function runUpload(attempt, { file, mode, contacts, domain, systemName, sy
     sourceDomain: requestedSource,
     fileName: file.name,
     fileSize: file.size,
-  })
+  }, props.uploadSessionTag)
   if (attempt.cancelRequested) {
     await cancelUpload()
     attempt.awaitingCancellation = !attempt.cancelled && !attempt.queued
@@ -1827,6 +1833,9 @@ function enterUploadConfirmation(upload, saved = null) {
     fileSize: Number(upload?.file_size || saved?.fileSize || uploadFileSize.value) || 0,
     legacyOfficeFiles: Array.isArray(upload?.legacy_office_files) ? upload.legacy_office_files.filter(Boolean) : [],
     canContinue: upload?.can_continue === true,
+    // 面板创建时的登录标记：恢复面板沿用记录上的标记，新面板取上传时的实时标记。
+    // 确认、取消和补查状态前都拿它向服务端重验，广播丢失时不能只信本标签页的旧标记。
+    sessionTag: normalizeUploadSessionTag(saved?.sessionTag) || normalizeUploadSessionTag(props.uploadSessionTag),
     restored: Boolean(saved),
     confirming: false,
     discarding: false,
@@ -1840,7 +1849,7 @@ function enterUploadConfirmation(upload, saved = null) {
 
 // 会话记录与待确认面板同步：记录还在但面板没开时才提示「取消上次上传」。
 function syncRecoveryRequired() {
-  uploadRecoveryRequired.value = Boolean(readUploadSession()?.id) && !uploadConfirmation.value
+  uploadRecoveryRequired.value = Boolean(readUploadSession(props.uploadSessionTag)?.id) && !uploadConfirmation.value
 }
 
 // 释放待确认面板：清掉记录并给出后续提示（message 为空则不打扰）；确认入队、取消、过期都走这里。
@@ -1882,6 +1891,29 @@ async function adoptQueuedUpload(confirmation, { task = null, taskId = '', warni
   if (!terminal) showUploadQueuedToast(warning)
 }
 
+// 待确认操作前再核验一次归属：广播可能丢失，拿旧会话的记录去确认/取消
+// 会作用到新登录后的同 id 上传。以面板创建时的标记为准（恢复面板来自记录，
+// 新面板来自上传时的实时标记）；核验不通过只清本地记录，绝不发确认/取消/查询请求。
+async function ensureUploadConfirmationOwnership(confirmation) {
+  const verified = await verifyUploadSessionTag(
+    { id: confirmation.id, sessionTag: normalizeUploadSessionTag(confirmation.sessionTag) },
+    uploadActionController.signal,
+  )
+  // 核验期间面板已被释放、组件已卸载或请求被中止：结果不再落地。
+  if (workbenchUnmounted || uploadConfirmation.value !== confirmation) {
+    return { ok: false, drop: false, stopped: true }
+  }
+  return verified
+}
+
+function dropUploadConfirmation(confirmation, message) {
+  forgetUploadSession(confirmation.id)
+  if (uploadConfirmation.value === confirmation) uploadConfirmation.value = null
+  uploadStatus.value = ''
+  syncRecoveryRequired()
+  showDiscardedUploadRecovery(message)
+}
+
 // 「继续预审」：同一 ZIP 入队新任务并跳过旧格式文件；确认幂等，重试返回同一任务。
 async function confirmUploadContinuation() {
   const confirmation = uploadConfirmation.value
@@ -1889,11 +1921,24 @@ async function confirmUploadContinuation() {
   confirmation.confirming = true
   confirmation.error = ''
   try {
-    const { upload, task, warning } = await confirmReviewUpload(confirmation.id)
+    const owned = await ensureUploadConfirmationOwnership(confirmation)
+    if (!owned.ok) {
+      if (owned.stopped) return
+      if (owned.drop) {
+        dropUploadConfirmation(confirmation, owned.message)
+        return
+      }
+      confirmation.error = owned.message
+      return
+    }
+    if (workbenchUnmounted) return
+    const { upload, task, warning } = await confirmReviewUpload(confirmation.id, uploadActionController.signal)
+    if (workbenchUnmounted) return
     const taskId = task?.id || upload?.review_task_id
     if (!taskId) throw new Error('服务端未返回审核任务。')
     await adoptQueuedUpload(confirmation, { task, taskId, warning })
   } catch (error) {
+    if (workbenchUnmounted) return
     await reconcileUploadConfirmation(confirmation, error, '确认继续预审失败，请重试。')
   } finally {
     if (uploadConfirmation.value === confirmation) confirmation.confirming = false
@@ -1908,10 +1953,23 @@ async function discardUploadConfirmation() {
   confirmation.discarding = true
   confirmation.error = ''
   try {
-    const { upload } = await cancelReviewUpload(confirmation.id)
+    const owned = await ensureUploadConfirmationOwnership(confirmation)
+    if (!owned.ok) {
+      if (owned.stopped) return
+      if (owned.drop) {
+        dropUploadConfirmation(confirmation, owned.message)
+        return
+      }
+      confirmation.error = owned.message
+      return
+    }
+    if (workbenchUnmounted) return
+    const { upload } = await cancelReviewUpload(confirmation.id, uploadActionController.signal)
+    if (workbenchUnmounted) return
     if (upload?.status !== 'cancelled') throw new Error('服务端未确认取消。')
     releaseUploadConfirmation(confirmation, discardedUploadNotice, { notice: true })
   } catch (error) {
+    if (workbenchUnmounted) return
     await reconcileUploadConfirmation(confirmation, error, '取消待确认上传失败，请重试。')
   } finally {
     if (uploadConfirmation.value === confirmation) confirmation.discarding = false
@@ -1919,11 +1977,23 @@ async function discardUploadConfirmation() {
 }
 
 // 确认或取消的响应丢失时，以同一个上传会话的状态为准。
+// 补查同样先重验面板归属：会话已换人时绝不拿旧 id 去查询上传。
 async function reconcileUploadConfirmation(confirmation, error, fallbackMessage) {
+  const owned = await ensureUploadConfirmationOwnership(confirmation)
+  if (!owned.ok) {
+    if (owned.stopped) return
+    if (owned.drop) {
+      dropUploadConfirmation(confirmation, owned.message)
+      return
+    }
+    confirmation.error = `${readError(error, fallbackMessage)} 状态未确认，请稍后重试。`
+    return
+  }
   let upload = null
   try {
-    ({ upload } = await fetchReviewUpload(confirmation.id))
+    ({ upload } = await fetchReviewUpload(confirmation.id, uploadActionController.signal))
   } catch (lookupError) {
+    if (workbenchUnmounted) return
     if (readErrorInfo(lookupError).status === 404) {
       releaseUploadConfirmation(confirmation, '待确认上传已过期或不存在，请重新选择压缩包。')
       return
@@ -2076,31 +2146,90 @@ async function resubmitTask(task) {
 }
 
 let uploadRecoveryPromise = null
+// 身份切换或卸载时中止仍在途的恢复核验/查询，避免旧会话的请求继续落地。
+let uploadRecoveryController = null
+
+// 恢复前必须先向服务端核验当前会话的上传标记：广播可能丢失、其他标签页可能已经换登，
+// 只凭本标签页内存里的旧标记不够。核验不通过时只清本地记录，不查询、确认或取消旧上传。
+async function verifyUploadSessionTag(saved, signal) {
+  if (!saved?.sessionTag) {
+    return { ok: false, drop: true, message: '上次上传记录缺少登录会话信息，已清除，请重新选择材料。' }
+  }
+  let verified = null
+  try {
+    verified = await fetchAuthSessionWithTag(signal)
+  } catch (error) {
+    if (workbenchUnmounted || signal?.aborted
+      || error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError') {
+      return { ok: false, drop: false, stopped: true }
+    }
+    return { ok: false, drop: false, message: '无法核验当前登录状态，暂不查询上次上传记录，记录已保留，请稍后重试。' }
+  }
+  if (workbenchUnmounted || signal?.aborted) return { ok: false, drop: false, stopped: true }
+  return verifyUploadSessionForRecovery(saved, verified?.session, verified?.uploadSessionTag)
+}
+
+function showDiscardedUploadRecovery(message) {
+  uploadError.value = ''
+  uploadStatus.value = ''
+  showToast({ title: '已清除上次上传记录', message, tone: 'warn', icon: Clock3 })
+}
 
 async function recoverUploadSession(cancelActive = false) {
   if (uploadRecoveryPromise) {
     await uploadRecoveryPromise
     if (!cancelActive) return
   }
-  const saved = readUploadSession()
-  if (!saved?.id || reviewSubmitting.value) return
+  const saved = readUploadSession(props.uploadSessionTag)
+  if (!saved?.id || reviewSubmitting.value) {
+    syncRecoveryRequired()
+    return
+  }
   uploadRecoveryRequired.value = true
-  uploadRecoveryPromise = restoreUploadSession(saved, cancelActive)
+  const controller = new AbortController()
+  uploadRecoveryController = controller
+  const recovery = (async () => {
+    const verified = await verifyUploadSessionTag(saved, controller.signal)
+    if (!verified.ok) {
+      if (verified.stopped) return
+      if (verified.drop) {
+        // 只清记录，绝不拿旧 id 去查询、确认或取消旧会话的上传。
+        forgetUploadSession(saved.id)
+        if (uploadConfirmation.value?.id === saved.id) uploadConfirmation.value = null
+        showDiscardedUploadRecovery(verified.message)
+        return
+      }
+      uploadError.value = verified.message
+      showToast({
+        title: '未能核验登录状态',
+        message: verified.message,
+        tone: 'warn',
+        icon: Clock3,
+        action: { label: '重试查看', handler: () => recoverUploadSession(cancelActive) },
+      })
+      return
+    }
+    await restoreUploadSession(saved, cancelActive, controller.signal)
+  })()
+  uploadRecoveryPromise = recovery
   try {
-    await uploadRecoveryPromise
+    await recovery
   } finally {
-    uploadRecoveryPromise = null
+    if (uploadRecoveryController === controller) uploadRecoveryController = null
+    if (uploadRecoveryPromise === recovery) uploadRecoveryPromise = null
     syncRecoveryRequired()
   }
 }
 
-async function restoreUploadSession(saved, cancelActive) {
+async function restoreUploadSession(saved, cancelActive, signal = undefined) {
+  if (workbenchUnmounted) return
   const confirmation = uploadConfirmation.value
   if (confirmation?.confirming || confirmation?.discarding) return
   let upload = null
   try {
-    ({ upload } = await fetchReviewUpload(saved.id))
+    ({ upload } = await fetchReviewUpload(saved.id, signal))
   } catch (error) {
+    if (workbenchUnmounted) return
     if (confirmation && (uploadConfirmation.value !== confirmation || confirmation.confirming || confirmation.discarding)) return
     if (readErrorInfo(error).status === 404) {
       if (confirmation?.id === saved.id) {
@@ -2110,6 +2239,7 @@ async function restoreUploadSession(saved, cancelActive) {
     return
   }
 
+  if (workbenchUnmounted) return
   if (confirmation && (uploadConfirmation.value !== confirmation || confirmation.confirming || confirmation.discarding)) return
   if (upload.status === 'awaiting_confirmation') {
     enterUploadConfirmation(upload, saved)
@@ -2122,16 +2252,20 @@ async function restoreUploadSession(saved, cancelActive) {
 
   if (cancelActive && (ACTIVE_UPLOAD_STATUSES.includes(upload.status) || upload.error_code === 'UPLOAD_CLIENT_DISCONNECTED')) {
     try {
-      ({ upload } = await cancelReviewUpload(saved.id))
+      ({ upload } = await cancelReviewUpload(saved.id, signal))
     } catch (_error) {
+      if (workbenchUnmounted) return
       // 多半是已经入队：重新查一次，以服务端状态为准，只重试这一次，不循环。
       try {
-        ({ upload } = await fetchReviewUpload(saved.id))
+        ({ upload } = await fetchReviewUpload(saved.id, signal))
       } catch (_error2) {
+        if (workbenchUnmounted) return
         showUploadRecoveryError(_error2)
         return
       }
+      if (workbenchUnmounted) return
     }
+    if (workbenchUnmounted) return
   }
 
   const label = saved.fileName || upload.file_name || '材料'
@@ -2493,6 +2627,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   workbenchUnmounted = true
+  uploadActionController.abort()
+  uploadRecoveryController?.abort()
   window.removeEventListener('popstate', handleLocationChange)
   window.removeEventListener('keydown', handleGlobalShortcut)
   window.removeEventListener('beforeunload', beforeSettingsUnload)

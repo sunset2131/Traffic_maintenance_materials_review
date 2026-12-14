@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { API_BASE } from '../lib/basePath.js'
+import { normalizeUploadSessionTag } from '../lib/uploadSession.js'
 
 const api = axios.create({
   baseURL: API_BASE,
@@ -49,18 +50,58 @@ export function observeBusinessAuthFailure(onFailure) {
   return () => api.interceptors.response.eject(interceptor)
 }
 
-export function fetchAuthSession(signal) {
+// 上传恢复记录归本次登录所有：后端在登录成功和会话查询的响应头返回
+// X-Upload-Session-Tag（随机 32 位小写十六进制，不参与认证）。
+// 它只在响应头里读取，不写进会话 JSON、不随请求发送、不落任何日志。
+const UPLOAD_SESSION_TAG_HEADER = 'x-upload-session-tag'
+
+function headerValue(headers, name) {
+  if (!headers) return ''
+  if (typeof headers.get === 'function') {
+    const value = headers.get(name)
+    return typeof value === 'string' ? value : ''
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    if (String(key).toLowerCase() !== name) continue
+    // 数组/对象等异常头值按缺失处理，绝不拼成字符串。
+    return typeof value === 'string' ? value : ''
+  }
+  return ''
+}
+
+// 传入 axios 响应（或任意 headers 对象）得到可核对的会话标记；缺失或格式不符一律返回空串。
+export function readUploadSessionTag(source) {
+  return normalizeUploadSessionTag(headerValue(source?.headers ?? source, UPLOAD_SESSION_TAG_HEADER))
+}
+
+function authSessionRequest(signal) {
   return api.get('/auth/session', {
     signal,
     timeout: 15000,
     headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
-  }).then((response) => response.data)
+  })
+}
+
+export function fetchAuthSession(signal) {
+  return authSessionRequest(signal).then((response) => response.data)
+}
+
+// 会话查询同时交出响应头里的上传标记，供登录门禁与上传恢复核对记录归属。
+export async function fetchAuthSessionWithTag(signal) {
+  const response = await authSessionRequest(signal)
+  return { session: response.data, uploadSessionTag: readUploadSessionTag(response) }
 }
 
 // 仅把 GOC 菜单带回来的 snc_token 交给后端换取平台会话。
 // token 只放在请求体里，不拼网址、不写本地存储、不打印。
 export function exchangeGocToken(sncToken, signal) {
   return api.post('/auth/goc', { snc_token: sncToken }, { signal, timeout: 30000 }).then((response) => response.data)
+}
+
+// 换登成功时后端同时给出新会话的上传标记；换登失败（含 409）时错误响应不带标记。
+export async function exchangeGocTokenWithTag(sncToken, signal) {
+  const response = await api.post('/auth/goc', { snc_token: sncToken }, { signal, timeout: 30000 })
+  return { session: response.data, uploadSessionTag: readUploadSessionTag(response) }
 }
 
 // 退出只请求 /auth/logout，不附带 token 或用户信息；调用方只有在拿到明确的
@@ -108,17 +149,18 @@ export function uploadReviewContent(uploadId, file, { onProgress, signal } = {})
   }).then((response) => response.data)
 }
 
-export function fetchReviewUpload(uploadId) {
-  return api.get(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000 }).then((response) => response.data)
+// signal 用于身份切换/卸载时中止仍在途的恢复查询，避免旧会话的请求继续落地。
+export function fetchReviewUpload(uploadId, signal) {
+  return api.get(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000, signal }).then((response) => response.data)
 }
 
-export function cancelReviewUpload(uploadId) {
-  return api.delete(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000 }).then((response) => response.data)
+export function cancelReviewUpload(uploadId, signal) {
+  return api.delete(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000, signal }).then((response) => response.data)
 }
 
 // 待确认上传的「继续预审」：POST 无请求体；202 返回与普通入队相同的任务响应，幂等重试返回同一任务。
-export function confirmReviewUpload(uploadId) {
-  return api.post(`/review-uploads/${encodeURIComponent(uploadId)}/confirm`, undefined, { timeout: 15000 }).then((response) => response.data)
+export function confirmReviewUpload(uploadId, signal) {
+  return api.post(`/review-uploads/${encodeURIComponent(uploadId)}/confirm`, undefined, { timeout: 15000, signal }).then((response) => response.data)
 }
 
 // 提取、监控这一族接口的范围参数：带 run_id 表示看该历史轮次，此时不再传单域，

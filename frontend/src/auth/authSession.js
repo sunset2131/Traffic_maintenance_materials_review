@@ -2,6 +2,8 @@
 // 不从网址、URL 参数或本地存储里读取用户名/显示名。
 
 export const GOC_ENTRY_HINT = '请从 GOC 菜单重新进入本平台。'
+// 换登时同名账号已绑定另一个 GOC 身份：不自动重试，也不展示对方资料，只请现场核实。
+export const IDENTITY_CONFLICT_MESSAGE = '登录身份与平台已有账号不一致，本次登录未完成。请联系现场管理员核实账号后，再从 GOC 菜单重新进入本平台。'
 export const BLOCKED_ENTRY_MESSAGE = `检测到重复或空的登录凭证，已清除并结束当前平台会话。${GOC_ENTRY_HINT}`
 // 地址栏清理失败时凭证仍可能留在网址里，不能再拿它换登，也不能假装已经清理干净。
 export const ENTRY_CLEANUP_FAILED_MESSAGE = `浏览器未能清除地址栏中的登录凭证，已停止本次登录并结束当前平台会话。请关闭本页后从 GOC 菜单重新进入本平台。`
@@ -94,6 +96,10 @@ export function authErrorInfo(error, { action = 'session' } = {}) {
     return { ...base, message: '退出失败，请稍后重试。' }
   }
 
+  if (code === 'GOC_IDENTITY_CONFLICT' || status === 409) {
+    // 冲突不是网络故障，重试同一个 token 只会重复失败；这里也不回显任何上游账号信息。
+    return { ...base, message: IDENTITY_CONFLICT_MESSAGE }
+  }
   if (code === 'GOC_TOKEN_INVALID' || code === 'CLIENT_UNAUTHORIZED' || status === 401) {
     return {
       ...base,

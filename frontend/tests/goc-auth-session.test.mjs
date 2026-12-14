@@ -16,6 +16,7 @@ import {
   BLOCKED_ENTRY_MESSAGE,
   ENTRY_CLEANUP_FAILED_MESSAGE,
   GOC_ENTRY_HINT,
+  IDENTITY_CONFLICT_MESSAGE,
   authErrorInfo,
   authErrorMessage,
   isCanceledRequest,
@@ -145,4 +146,19 @@ assert.equal(isCanceledRequest({ name: 'CanceledError' }), true, 'CanceledError 
 assert.equal(isCanceledRequest({ name: 'AbortError' }), true, 'AbortError must be recognized')
 assert.equal(isCanceledRequest(error(401, {})), false, 'real failures must not be treated as cancellation')
 
-console.log('goc auth session: identity normalization and error mapping passed')
+// --- identity conflict (409) ---------------------------------------------------------------
+// Re-entering with the same token would fail again, and the API must never route a conflict
+// through a generic retry message; the user is asked to verify the account on site.
+const conflict = authErrorInfo(error(409, { code: 'GOC_IDENTITY_CONFLICT', message: 'raw upstream detail' }))
+assert.equal(conflict.status, 409, 'a conflict keeps its HTTP status for the gate')
+assert.equal(conflict.code, 'GOC_IDENTITY_CONFLICT', 'a conflict keeps its code for the gate')
+assert.equal(conflict.message, IDENTITY_CONFLICT_MESSAGE, 'a conflict uses the dedicated message')
+assert(IDENTITY_CONFLICT_MESSAGE.includes('核实'), 'the conflict message points at on-site verification')
+assert.equal(/频繁|超时|网络/.test(IDENTITY_CONFLICT_MESSAGE), false, 'a conflict is not dressed up as a transient failure')
+assert.equal(
+  authErrorMessage(error(409, {})),
+  IDENTITY_CONFLICT_MESSAGE,
+  'a bare 409 is still treated as an identity conflict rather than a retryable error',
+)
+
+console.log('goc auth session: identity normalization, 409 mapping and error handling passed')
