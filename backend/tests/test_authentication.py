@@ -233,6 +233,26 @@ class AuthenticationTests(unittest.TestCase):
                 self.assertEqual(client.request(method, path, headers=headers).status_code, 403)
             self.assertEqual(self.client.get("/api/asset-ledger/table-catalog", headers=headers).status_code, 403)
 
+    def test_upload_precondition_rejects_session_change_after_ui_preflight(self):
+        header = "X-Expected-Upload-Session"
+        old = self.login(self.client).headers["x-upload-session-tag"]
+        self.verifier.return_value = {"username": "bob", "display_name": "Bob", "user_id": "2"}
+        tag = self.login(self.client).headers["x-upload-session-tag"]
+        for method, path in (("POST", "/api/review-uploads"), ("GET", "/api/review-uploads/old"),
+                             ("PUT", "/api/review-uploads/old/content"), ("DELETE", "/api/review-uploads/old"),
+                             ("POST", "/api/review-uploads/old/confirm"), ("POST", "/api/upload-admissions")):
+            response = self.client.request(method, path, headers={"Origin": self.origin, header: old})
+            self.assertEqual(response.status_code, 409, (method, path))
+            self.assertEqual(response.json()["detail"]["code"], "UPLOAD_SESSION_CHANGED")
+            self.assertNotIn(tag, response.text)
+            self.assertNotIn(old, response.text)
+        for values in ([tag, old], [""], ["malformed"]):
+            response = self.client.get("/api/review-uploads/old", headers=[(header, value) for value in values])
+            self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.client.get("/api/auth/session").json()["username"], "bob")
+        self.post(self.client, "logout")
+        self.assertEqual(self.client.get("/api/review-uploads/old", headers={header: tag}).status_code, 401)
+
     def test_proxied_sessions_and_streamed_upload(self):
         import review_task_router
         from services import review_upload_service
@@ -279,9 +299,18 @@ class AuthenticationTests(unittest.TestCase):
                     self.assertEqual(anonymous.get("/smc_api/systems").status_code, 401)
                 finally:
                     anonymous.close()
+                condition = "X-Expected-Upload-Session"
+                stale = {**origin, condition: "stale"}
+                self.assertEqual(client.post(path, json=payload, headers=stale).status_code, 409)
+                origin[condition] = login.headers["x-upload-session-tag"]
                 created = client.post(path, json=payload, headers=origin)
                 self.assertEqual(created.status_code, 201, created.text)
                 self.assertTrue(created.headers["location"].startswith("/smc_api/"))
+                upload_url = f"{path}/{created.json()['upload']['id']}"
+                self.assertEqual(client.delete(upload_url, headers=stale).status_code, 409)
+                denied = client.put(upload_url + "/content", content=content.getvalue(),
+                                    headers={**stale, "Content-Type": "application/zip"})
+                self.assertEqual(denied.status_code, 409)
                 completed = client.put(
                     f"{path}/{created.json()['upload']['id']}/content", content=content.getvalue(),
                     headers={**origin, "Content-Type": "application/zip"},

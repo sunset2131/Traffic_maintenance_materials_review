@@ -89,6 +89,12 @@ class AuthenticationMiddleware:
                 session = await run_in_threadpool(auth.read_session, self.session_factory, token) if token else None
                 if (method, path) not in _AUTH_PATHS and session is None:
                     raise auth.login_required()
+                # A different tab can exchange the browser cookie after the UI's
+                # session check. This optional precondition never grants access.
+                if path in ("/api/review-uploads", "/api/upload-admissions") or path.startswith("/api/review-uploads/"):
+                    expected = request.headers.getlist("x-expected-upload-session")
+                    if expected and (not session.upload_tag or expected != [session.upload_tag]):
+                        raise auth.AuthError(409, "UPLOAD_SESSION_CHANGED", "登录会话已变化，请重新选择材料。")
                 request.state.auth_session = session
         except auth.AuthError as error:
             return await _failure(error)(scope, receive, send)

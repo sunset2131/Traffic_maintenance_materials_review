@@ -256,6 +256,7 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         upstream_request.headers["x-settings-authority"] = authority
         admission_headers = {name: upstream_request.headers[name] for name in (
             "cookie", "authorization", "origin", "x-settings-client", "x-settings-authority",
+            "x-expected-upload-session",
         ) if name in upstream_request.headers}
         try:
             if raw_path.startswith("/api/upload-admissions"):
