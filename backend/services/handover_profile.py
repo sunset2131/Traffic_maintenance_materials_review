@@ -109,8 +109,8 @@ def generate_profile(db: Session, run_id: int, retry: bool = False) -> tuple[dic
         attempt_id=str(uuid.uuid4()),
         lease_expires_at=now + timedelta(seconds=setting("HANDOVER_PROFILE_LEASE_SECONDS", HANDOVER_PROFILE_LEASE_SECONDS)),
         source_report_hash=hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
-        provider_type="internal_ai" if _internal_ai_available() else "deterministic",
-        model_name="aios" if _internal_ai_available() else None,
+        provider_type="deterministic",
+        model_name=None,
         prompt_version=PROMPT_VERSION,
         profile_schema_version=PROFILE_SCHEMA_VERSION,
         profile_json="{}",
@@ -142,6 +142,9 @@ def generate_profile(db: Session, run_id: int, retry: bool = False) -> tuple[dic
         if current is None or current.status != "generating" or current.attempt_id != attempt_id:
             return get_latest_profile(db, run_id), False
         current.profile_json = _dump(profile)
+        if stats["selection_methods"]["internal_ai"]:
+            current.provider_type = "internal_ai"
+            current.model_name = "aios"
         current.status = "partial" if partial else "ready"
         current.completed_at = datetime.utcnow()
         current.lease_expires_at = None

@@ -79,7 +79,7 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
             orchestrator.parse_material_directory.assert_called_once_with("/tmp/extract/监控服务", source_root="/tmp/extract")
             return {}
 
-        with self.assertRaisesRegex(RuntimeError, "AI_CLASSIFICATION_FAILED"):
+        with self.assertRaisesRegex(RuntimeError, "index unavailable"):
             self._run_pipeline([_item("监控服务")], build_material_index=failed_index)
         with patch.object(orchestrator, "MATERIAL_CLASSIFICATION_ENABLED", False):
             report = self._run_pipeline([_item("监控服务")], build_material_index=failed_index, extract_fields=extract_fields)
@@ -94,6 +94,8 @@ class ReviewPipelineConcurrencyTests(unittest.TestCase):
 
         with patch.object(orchestrator, "MATERIAL_CLASSIFICATION_ENABLED", True):
             report = self._run_pipeline([_item("监控服务")], build_material_index=build_index)
+        self.assertEqual(report["classification_source"], "rules")
+        self.assertEqual(report["classification_batches"], 0)
         self.assertTrue(report["check_results"][0]["pass"])
 
     def test_check_items_still_run_concurrently(self):

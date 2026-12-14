@@ -3,6 +3,7 @@
 敏感信息通过环境变量读取，开发阶段可创建 .env 文件配合使用
 """
 import os
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -166,10 +167,21 @@ MATERIAL_CLASSIFICATION_CONCURRENCY = max(1, min(_int_from_env("MATERIAL_CLASSIF
 MATERIAL_CLASSIFICATION_CHUNK_SIZE = max(500, min(_int_from_env("MATERIAL_CLASSIFICATION_CHUNK_SIZE", 6000), 20000))
 MATERIAL_CLASSIFICATION_MAX_CHUNKS = max(1, min(_int_from_env("MATERIAL_CLASSIFICATION_MAX_CHUNKS", 200), 1000))
 
-# Only deployment parameters control the internal adapter.
-AI_TOTAL_TIMEOUT = max(1, _int_from_env("AIOS_TIMEOUT_SECONDS", 120))
-AIOS_MAX_CONCURRENCY = max(1, min(128, _int_from_env("AIOS_MAX_CONCURRENCY", 1)))
-AIOS_HANDOVER_ENABLED = _bool_from_env("AIOS_HANDOVER_ENABLED", False)
+def _aios_number(name, default, maximum):
+    value = os.environ.get(name, str(default))
+    if not re.fullmatch("[1-9][0-9]{0,8}", value) or int(value) > maximum:
+        raise RuntimeError(f"Invalid {name}")
+    return int(value)
+
+
+# These settings are injected at deployment and are never editable through the UI.
+AI_TOTAL_TIMEOUT = _aios_number("AIOS_TIMEOUT_SECONDS", 120, 999999999)
+AIOS_MAX_CONCURRENCY = _aios_number("AIOS_MAX_CONCURRENCY", 1, 128)
+if os.environ.get("AIOS_HANDOVER_ENABLED", "false") not in ("true", "false"):
+    raise RuntimeError("Invalid AIOS_HANDOVER_ENABLED")
+AIOS_HANDOVER_ENABLED = os.environ.get("AIOS_HANDOVER_ENABLED") == "true"
+if "AIOS_CLIENT_KEY" in os.environ and not re.fullmatch("[0-9a-f]{64}", os.environ["AIOS_CLIENT_KEY"]):
+    raise RuntimeError("Invalid AIOS_CLIENT_KEY")
 AI_MAX_RETRIES = 3  # completed responses with invalid business JSON only
 # Deployment switch for evidence reading only. PDF remains independent.
 EVIDENCE_MARKDOWN_ENABLED = _bool_from_env("EVIDENCE_MARKDOWN_ENABLED", True)

@@ -32,6 +32,14 @@ def test_extract_is_normalized_and_never_exposes_item_name():
         assert "private-name" not in str(request.call_args)
 
 
+def test_invalid_output_never_restarts_a_worker_without_one_second_left():
+    send = Mock(return_value=reply("invalid"))
+    with patch.object(ai, "remaining", return_value=0.5):
+        with pytest.raises(ai.ModelRequestError, match="BUDGET_EXHAUSTED"):
+            ai.validated_request(send, "scoring", [], dict, 3)
+    send.assert_called_once()
+
+
 def test_busy_global_slot_releases_purpose_and_times_out_without_child(monkeypatch, tmp_path):
     # Isolate this test's named mutex from other checkouts and concurrent test runs.
     monkeypatch.setattr("services.process_control.DATABASE_URL", str(tmp_path))

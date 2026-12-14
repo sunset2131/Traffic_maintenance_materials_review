@@ -267,7 +267,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
         raise
     except Exception:
         if setting("MATERIAL_CLASSIFICATION_ENABLED", MATERIAL_CLASSIFICATION_ENABLED):
-            raise ModelRequestError("AI_CLASSIFICATION_FAILED") from None
+            raise
         logger.exception("material index build failed; using directory parsing")
         material_index = None
     progress("reviewing", current_file=None, completed_items=0, total_items=len(items))
@@ -298,7 +298,9 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
             },
         }
 
-    report["classification_source"] = "aios" if setting("MATERIAL_CLASSIFICATION_ENABLED", MATERIAL_CLASSIFICATION_ENABLED) else "rules"
+    classified = getattr(material_index, "classified_batches", 0)
+    report["classification_batches"] = classified
+    report["classification_source"] = "aios" if classified else "rules"
     report["template_version"] = TEMPLATE_VERSION
     rule_snapshot["template_version"] = TEMPLATE_VERSION
     for decision in report.get("check_results", ()):

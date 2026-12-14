@@ -646,7 +646,7 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
         if kind == "assets" or (kind == "devices" and row.summary_status):
             summary_row = row
             if row.summary_inherited and row.summary_status in {"pending", "generating"} and row.summary_source_run_id:
-                summary_row = db.execute(select(WorkbookExtraction).options(load_only(WorkbookExtraction.summary_status, WorkbookExtraction.summary_text, WorkbookExtraction.summary_input_truncated, WorkbookExtraction.summary_error_code, WorkbookExtraction.summary_error)).where(WorkbookExtraction.review_run_id == row.summary_source_run_id, WorkbookExtraction.workbook_type == kind).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none() or row
+                summary_row = db.execute(select(WorkbookExtraction).options(load_only(WorkbookExtraction.summary_status, WorkbookExtraction.summary_text, WorkbookExtraction.summary_input_truncated, WorkbookExtraction.summary_error_code, WorkbookExtraction.summary_error)).where(WorkbookExtraction.review_run_id == row.summary_source_run_id, WorkbookExtraction.workbook_type == kind).execution_options(populate_existing=True)).scalar_one_or_none() or row
             item["summary"] = {"status": summary_row.summary_status or "unavailable", "text": summary_row.summary_text, "source_run_id": row.summary_source_run_id, "input_truncated": summary_row.summary_input_truncated, "error": _error(summary_row.summary_error_code, summary_row.summary_error)}
         workbooks[kind] = item
     k8s_statement = select(K8SWorkbookExtraction).options(defer(K8SWorkbookExtraction.comparison_json)).where(K8SWorkbookExtraction.review_run_id == run.id)

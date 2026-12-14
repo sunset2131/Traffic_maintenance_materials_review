@@ -62,6 +62,7 @@ class MaterialIndex:
         self._lazy_lock = threading.RLock()
         self._pending_paths = []
         self._classify_ai = False
+        self.classified_batches = 0
         self._settings_snapshot = None
         self._expansion_failure = None
         for block in self.blocks:
@@ -177,13 +178,15 @@ class MaterialIndex:
 
         if not batches:
             return
-        workers = setting("MATERIAL_CLASSIFICATION_CONCURRENCY", MATERIAL_CLASSIFICATION_CONCURRENCY)
+        from config import AIOS_MAX_CONCURRENCY
+        workers = min(AIOS_MAX_CONCURRENCY, setting("MATERIAL_CLASSIFICATION_CONCURRENCY", MATERIAL_CLASSIFICATION_CONCURRENCY))
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(batches)))) as pool:
             futures = {pool.submit(copy_context().run, classify_batch, batch): position for position, batch in enumerate(batches)}
             results = []
             for future in as_completed(futures):
                 results.append(future.result())
                 logger.info("classification_batch_finished task_id=%s batch=%s completed=%s total=%s", os.environ.get("REVIEW_TASK_ID"), futures[future] + 1, len(results), len(batches))
+        self.classified_batches += len(results)
         for items in results:
             for item in items:
                 block = self.blocks[item["id"]]
@@ -264,6 +267,7 @@ class MaterialIndex:
                 if self._classify_ai:
                     try:
                         extra.classify_with_ai()
+                        self.classified_batches += extra.classified_batches
                     except ModelRequestError as exc:
                         self._classification_error = exc.code
                         raise

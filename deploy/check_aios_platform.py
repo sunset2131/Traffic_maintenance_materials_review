@@ -14,8 +14,6 @@ EXERCISE = """
 import os, time, httpx, threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pipeline.ai_client import create_chat_completion, ModelRequestError
-from services.aios_client import PURPOSES
 
 class Sink(BaseHTTPRequestHandler):
     hits = 0
@@ -38,6 +36,8 @@ with ThreadingHTTPServer(('127.0.0.1',0), Sink) as server:
     Sink.hits = 0
     os.environ.update(AI_API_KEY='unused', AI_BASE_URL=url, HANDOVER_PROFILE_AI_BASE_URL=url,
                       HTTP_PROXY=url, HTTPS_PROXY=url)
+    from pipeline.ai_client import create_chat_completion, ModelRequestError
+    from services.aios_client import PURPOSES
     if os.getenv("BROKEN"):
         try:
             invoke("scoring")
@@ -151,13 +151,17 @@ def check(folder):
 
     # Only tracked source and explicitly included new code, no checkout secrets.
     source = folder/"backend"
-    for base in ("pipeline", "services", "db", "migrations", "utils"):
-        for path in (ROOT/"backend"/base).rglob("*.py"):
+    for base in ("pipeline", "services", "db", "migrations", "utils", "scripts"):
+        for path in (ROOT/"backend"/base).rglob("*"):
+            if path.suffix not in (".py", ".sql"):
+                continue
             dest = source/path.relative_to(ROOT/"backend")
             dest.parent.mkdir(parents=True,exist_ok=True)
             dest.write_bytes(path.read_bytes())
     for path in (ROOT/"backend").glob("*.py"):
         (source/path.name).write_bytes(path.read_bytes())
+    (source/"rules.json").write_bytes((ROOT/"backend/rules.json").read_bytes())
+    (source/"check_entries.py").write_bytes((ROOT/"deploy/check_aios_entrypoints.py").read_bytes())
 
     def invoke(limit, broken=""):
         result = run("run","--rm","--pull","never","--network",project+"_isolated",
@@ -185,6 +189,15 @@ def check(folder):
             extra={"POSTGRES_PASSWORD":pg})
         try:
             run("exec",party,"sh","-c","until pg_isready -h 127.0.0.1 -U postgres; do sleep 0.3; done")
+            run("exec",party,"createdb","-U","postgres","entry_test")
+            out = run("run","--rm","--pull","never","--network",project+"_isolated",
+                      "--add-host","aios-adapter:127.0.0.1","-v",str(source)+":/app/backend:ro",
+                      "-e","AIOS_CLIENT_KEY","-e","DATABASE_URL","-e","ISOLATED_ENTRY_TEST=1",
+                      IMAGE,"python","-B","check_entries.py",
+                      extra={"AIOS_CLIENT_KEY":env["TEST_CLIENT"],
+                             "DATABASE_URL":f"postgresql+psycopg://postgres:{pg}@{party}/entry_test"})
+            assert out.startswith("PASS seven business entries")
+            print(out,flush=True)
             control("broken")
             for phase, count in (("first",17),("restart",17),("retry",19)):
                 out = run("run","--rm","--pull","never","--network",project+"_isolated",

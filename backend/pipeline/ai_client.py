@@ -1,5 +1,5 @@
 """Business code can select a purpose and text only."""
-from services.ai_execution import execute_model_request, request_deadline
+from services.ai_execution import execute_model_request, remaining, request_deadline
 from services.aios_client import ModelRequestError, strict_json
 
 
@@ -13,6 +13,8 @@ def validated_request(send, purpose, messages, validate, attempts):
     """Only completed, invalid business JSON permits another fresh session."""
     end = request_deadline()
     for attempt in range(1, attempts+1):
+        if attempt > 1 and remaining(end) < 1:
+            raise ModelRequestError("BUDGET_EXHAUSTED")
         try:
             response = send(messages=messages, purpose=purpose, attempt=attempt, deadline=end)
         except ModelRequestError:
