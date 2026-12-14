@@ -32,7 +32,7 @@ from .domain_detector import detect_domain, validate_requested_domain
 from .doc_parser import material_parse_error_hint, parse_material_directory
 from .ai_extractor import extract_fields
 from .rule_prescreener import prescreen
-from .ai_decision import make_decision
+from .ai_decision import make_decision, scoring_evidence
 from .report_builder import build_report, analyze_coverage
 from .material_index import MaterialIndex, build_material_index, material_parse_warning
 from .workbook_review import current_review_rule, inferred_domain, review_workbooks, workbook_kinds
@@ -421,9 +421,7 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
         logger.info("review_item_extracted task_id=%s item_name=%s", os.environ.get("REVIEW_TASK_ID"), rule.get("name"))
         prescreen_result = prescreen(rule, extracted)
         missing = prescreen_result.get("missing_fields", [])
-        evidence = "\n\n".join(
-            f"--- {d['file_name']} ---\n{d['content']}" for d in docs
-        )
+        evidence = scoring_evidence(docs)
         kwargs = {"synonyms": synonyms}
         if current and workbook_result:
             kwargs["workbook_score"] = workbook_result

@@ -169,6 +169,16 @@ def _scrub_payload(value):
     return scrub_classification_text(value) if isinstance(value, str) else value
 
 
+def scoring_evidence(docs):
+    """Keep boundary markers distinct from headings inside an attachment."""
+    chunks = []
+    for doc in docs:
+        title = re.sub(r"[\r\n]", " ", str(doc["file_name"]))
+        body = re.sub(r"(?m)^--- (?=.+? ---\r?$)", " --- ", str(doc["content"]))
+        chunks.append(f"--- {title} ---\n{body}")
+    return "\n\n".join(chunks)
+
+
 def _has_reference(source, quote, evidence):
     if not isinstance(source, str) or not source.strip() or not isinstance(quote, str) or not quote.strip():
         return False

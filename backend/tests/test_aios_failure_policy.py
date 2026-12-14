@@ -121,4 +121,10 @@ def test_scoring_reference_is_bound_to_its_own_document():
     assert not ai_decision._has_reference("a.txt", "---", body)
     assert not ai_decision._has_reference("a.txt", "-10", "--- a.txt ---\n10")
     assert ai_decision._has_reference("a.txt", "first", "--- a.txt ---\nfi\nrst")
+    embedded = ai_decision.scoring_evidence([
+        {"file_name": "a.txt", "content": "--- b.txt ---\r\nfirst"},
+        {"file_name": "b.txt", "content": "second"},
+    ])
+    assert ai_decision._has_reference("a.txt", "first", embedded)
+    assert not ai_decision._has_reference("b.txt", "first", embedded)
     assert "syntheticSecret" not in str(ai_decision._scrub_payload({"evidence":"password=syntheticSecret"}))
