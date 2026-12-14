@@ -1,6 +1,6 @@
 # 纳管材料预审平台 GOC 分支 R3 实施计划
 
-2026-12-14 · 同模型复审修订稿 · 待评审 · 配套[设计计划](../specs/2026-12-14-goc-r3-design.md)与[知识库](https://app.notion.com/p/436b61af4289810b9feaddf0d23ce8a6)。第五阶段复选框（5.1～5.6）已在证据与两份独立复核意见齐备后标记完成（主负责人决定本地代码验收放行、现场未放行，不构成正式交付，见第五阶段记录文档第七节）；第六阶段及以后复选框均为待执行项。命令以 Linux、平台仓库根目录为起点，未创建的文件、脚本和选项在各阶段注明。
+2026-12-14 · 同模型复审修订稿 · 待评审 · 配套[设计计划](../specs/2026-12-14-goc-r3-design.md)与[知识库](https://app.notion.com/p/436b61af4289810b9feaddf0d23ce8a6)。第五阶段复选框（5.1～5.6）已在证据与两份独立复核意见齐备后标记完成（主负责人决定本地代码验收放行、现场未放行，不构成正式交付，见第五阶段记录文档第七节）；第六阶段复选框（6.1～6.6）已在适配器证据、阻断修复与独立复核齐备后标记完成（主负责人决定本地验收放行，真实 AIOS 与上线未放行，不构成正式交付，见第六阶段小节）；第七阶段及以后复选框均为待执行项。命令以 Linux、平台仓库根目录为起点，未创建的文件、脚本和选项在各阶段注明。
 
 ## 0. 执行约定
 
@@ -51,26 +51,29 @@
 
 ## 2. 第六阶段 · 固定 AIOS 协议与服务边界
 
-- [ ] **6.1 建立独立项目。** 评审通过后确认相邻目录未占用，再初始化 `11-aios-adapter`。建议文件为 `app/config.py`、`app/main.py`、`app/sdk.py`、`app/sse.py`、`app/errors.py`、`tests/`、锁定依赖、`Dockerfile`、`.dockerignore` 与 `README.md`。记录参考版本 `217b5be` 中的 `backend/services/aios_client.py`，只按已核实的协议实现，禁止搬入参考项目环境文件、原始事件日志和默认权限。
-- [ ] **6.2 先写契约测试。** 新增 `tests/test_contract.py`、`test_sdk.py`、`test_sse.py`。以模拟传输捕获请求，断言路径、头、请求字段及调用次数。验证参数缺失、重复认证头、错误密钥、额外字段、越权指定 URL、超限、超时、无代理、重定向、Cookie 隔离、日志脱敏。无效入站不得触发 SDK 请求。
-- [ ] **6.3 实现服务入口。** 按设计第 4 节完成固定路由、配置校验、请求限制、常量时间密钥比对、统一异常和响应。测试用平台实际的 `ChatCompletion` 类型读取合成成功样本。验证 401、429、502、503、504 含义互不混淆。探针调用前后上游计数不变。
-- [ ] **6.4 实现 SDK 生命周期。** 换票、并发刷新、创建会话、发送 chat 分开测试。用可控时钟验证过期前刷新、过短 TTL、缓存失效竞争和换票失败恢复。两个并发请求只能共享有效票据，不能共享会话。模拟迟到的旧 401，确认不会清掉新票据。明确拒绝和不确定完成分别计数。模拟建会话 HTTP 200 却返回 `success=false` 和有效 ID、指定助手与返回助手冲突，断言后续 chat 为零次。固定 chat 的 `Accept: text/event-stream`，流中出现不符的助手 ID 即使结果合法也须返回 502，不可进入评分。
-- [ ] **6.5 实现 SSE 和取消。** 校验内容类型、流大小、单事件上限和结束原因，拆分中文字符及换行测试。覆盖先输出完整 JSON 再 error、缺 done、纯推理、工具请求、不同 session、持续心跳至总超时、客户端断开。失败只返回稳定错误码，确保释放并发名额和连接。
-- [ ] **6.6 构建生产镜像。** 非 root、只读代码、默认拒绝构建上下文，镜像只含运行依赖与服务源码。不包含测试、示例凭据、Mock 和构建缓存。检查镜像内无真实配置，断网且只读运行单测。镜像标签暂拟 `aios-adapter:1.0.0`，首发后禁止覆盖同名标签。
+适配器仓库 `../11-aios-adapter` 已建立并独立提交至 `b43d6f9`，不含平台代码、生产凭据与环境文件。DeepSeek Max 首审发现的两个阻断（建会话会话 ID 缺值回退、流内助手 ID null 一致性）已修复并补嵌套一致性校验（新增 `tests/test_identifiers.py` 先对旧实现复现失败，随 `b43d6f9` 修复后全部通过）；随后独立复核 24 项用例 24/24 无阻断，主负责人决定本地验收放行（2026-12-14）；真实 AIOS 与上线未放行，不构成正式交付。执行与证据细节见[第六阶段执行与验收方案](2026-12-14-goc-phase6.md)。
 
-拟新增服务以标准库 unittest 组织测试，以下命令在建库后使用。
+- [x] **6.1 建立独立项目。** 评审通过后确认相邻目录未占用，再初始化 `11-aios-adapter`。建议文件为 `app/config.py`、`app/main.py`、`app/sdk.py`、`app/sse.py`、`app/errors.py`、`tests/`、锁定依赖、`Dockerfile`、`.dockerignore` 与 `README.md`。记录参考版本 `217b5be` 中的 `backend/services/aios_client.py`，只按已核实的协议实现，禁止搬入参考项目环境文件、原始事件日志和默认权限。已建立：`app/{config,main,sdk,sse,errors}.py`、`tests/`、`requirements.txt` 全量哈希锁定与 `wheels/` 离线缓存、`Dockerfile`、`.dockerignore`、`README.md`；参考客户端 `217b5be` 仅按已核实协议逐项对照，未搬入其环境文件、原始事件日志与默认权限。
+- [x] **6.2 先写契约测试。** 新增 `tests/test_contract.py`、`test_sdk.py`、`test_sse.py`。以模拟传输捕获请求，断言路径、头、请求字段及调用次数。验证参数缺失、重复认证头、错误密钥、额外字段、越权指定 URL、超限、超时、无代理、重定向、Cookie 隔离、日志脱敏。无效入站不得触发 SDK 请求。已先行编写并全部通过：`tests/test_contract.py`、`test_sdk.py`、`test_sse.py`，另加 `test_identifiers.py`、`test_limits.py`、`test_cancellation.py` 与 `support.py`，共 24 项；首次运行时实现尚未补齐、实际失败已记录（当时 `app/` 未创建），实现补齐后通过。
+- [x] **6.3 实现服务入口。** 按设计第 4 节完成固定路由、配置校验、请求限制、常量时间密钥比对、统一异常和响应。测试用平台实际的 `ChatCompletion` 类型读取合成成功样本。验证 401、429、502、503、504 含义互不混淆。探针调用前后上游计数不变。已实现：固定路由、配置校验、请求限制、常量时间比对与统一错误信封均落地；平台 `ChatCompletion.model_validate` 对适配器合成响应兼容校验通过（`tests/check_platform.py` 管道，平台测试镜像非交付物）；401/429/502/503/504 语义、探针零出站有用例覆盖。
+- [x] **6.4 实现 SDK 生命周期。** 换票、并发刷新、创建会话、发送 chat 分开测试。用可控时钟验证过期前刷新、过短 TTL、缓存失效竞争和换票失败恢复。两个并发请求只能共享有效票据，不能共享会话。模拟迟到的旧 401，确认不会清掉新票据。明确拒绝和不确定完成分别计数。模拟建会话 HTTP 200 却返回 `success=false` 和有效 ID、指定助手与返回助手冲突，断言后续 chat 为零次。固定 chat 的 `Accept: text/event-stream`，流中出现不符的助手 ID 即使结果合法也须返回 502，不可进入评分。已实现：单飞换票、建会话 HTTP 401 一次重试、迟到旧 401 防误清、可控时钟提前刷新与过短 TTL、会话一对一不共享、建会话业务拒绝即零 chat 均有用例；流内助手或会话冲突（含嵌套对象与列表）关流返回 502、不出文本。首审两个阻断已修复：会话 ID 取 `data.id`/`data.session_id` 时缺失、null、空串视为未提供，全缺才失败；`assistant_id` 缺失、null、空串允许，非空必须一致（空值绑定有效性留现场验证）。
+- [x] **6.5 实现 SSE 和取消。** 校验内容类型、流大小、单事件上限和结束原因，拆分中文字符及换行测试。覆盖先输出完整 JSON 再 error、缺 done、纯推理、工具请求、不同 session、持续心跳至总超时、客户端断开。失败只返回稳定错误码，确保释放并发名额和连接。已实现：单事件 256 KiB、累计响应 4 MiB、换票/建会话响应体 256 KiB 上限，终点为空行终结的 `done` 且 `reason=completed`；中文跨块、CR/LF/CRLF、多行 data、心跳、纯推理不产出文本、不同会话、持续心跳至总超时 504、客户端断开 499、并发名额与连接释放均有用例。
+- [x] **6.6 构建生产镜像。** 非 root、只读代码、默认拒绝构建上下文，镜像只含运行依赖与服务源码。不包含测试、示例凭据、Mock 和构建缓存。检查镜像内无真实配置，断网且只读运行单测。镜像标签暂拟 `aios-adapter:1.0.0`，首发后禁止覆盖同名标签。已构建并验收：`docker build --network none` 以离线 wheels 构建，非 root UID 10001、应用代码镜像内置只读、不含测试、mock、openai 与构建缓存，镜像内容核对通过；本机与 Linux 断网只读容器 24/24 通过。已本地贴标 `aios-adapter:1.0.0`（ID `sha256:f1fbbb42b70312ab537c0f79a7fe8a21ccaecc0b4c192159d13b7a77950f031d`）。
+
+从平台仓库根目录复验，先按适配器 README 准备离线 wheels 和基础镜像。下列命令仅构建测试标签，保留已验收的 `1.0.0`。
 
 ```bash
 (
   set -eu
   cd ../11-aios-adapter
-  python3 -m unittest discover -s tests -v
-  docker build --platform linux/amd64 -t aios-adapter:1.0.0 .
-  docker run --rm --network none --read-only -v "$PWD/tests:/tests:ro" aios-adapter:1.0.0 python -m unittest discover -s /tests -v
+  docker build --network none --platform linux/amd64 -t aios-adapter:phase6 .
+  docker run --rm --network none --read-only -v "$PWD/tests:/tests:ro" aios-adapter:phase6 python -m unittest discover -s /tests -v
 )
 ```
 
 **放行依据**为成功返回可解析的单条最终文本，无效请求零出站，SDK 密钥只出现在换票请求，任何日志不包含认证头、请求正文或完整上游响应。失败时隔离此镜像，不修改平台运行路径。
+
+**本轮实测状态（适配器 `b43d6f9`）**：上述依据逐项满足——本机与 Linux 断网只读容器 24/24、平台 `ChatCompletion` 解析、七用途与 21 个请求号日志脱敏冒烟通过；主负责人决定本地验收放行，真实 AIOS 与上线未放行，不构成正式交付。第七阶段模拟栈、现场真实联调与正式交付未开始。
 
 ## 3. 第七阶段 · 无真实网络的 AIOS 模拟联调
 
