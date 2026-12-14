@@ -163,19 +163,21 @@ def _validate_decision(raw: dict) -> dict:
 
 def _scrub_payload(value):
     if isinstance(value, dict):
-        return {scrub_classification_text(k): _scrub_payload(v) for k,v in value.items()}
+        return {scrub_classification_text(k): _scrub_payload(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_scrub_payload(v) for v in value]
-    return scrub_classification_text(value) if isinstance(value,str) else value
+    return scrub_classification_text(value) if isinstance(value, str) else value
 
 
 def _has_reference(source, quote, evidence):
     if not isinstance(source, str) or not source.strip() or not isinstance(quote, str) or not quote.strip():
         return False
     parts = re.split(r"(?m)^--- (.+?) ---\r?$", evidence)
-    return any(source in {title, title.replace(chr(92), "/").split("/")[-1]}
-               and _norm(quote) in _norm(body)
-               for title,body in zip(parts[1::2], parts[2::2]))
+    # Only ignore layout whitespace. Field-name normalization strips minus signs.
+    needle = "".join(quote.split())
+    return any(source in {title, title.replace("\\", "/").split("/")[-1]}
+               and needle in "".join(body.split())
+               for title, body in zip(parts[1::2], parts[2::2]))
 
 
 def _request_ai_score(

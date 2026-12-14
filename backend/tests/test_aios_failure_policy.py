@@ -118,4 +118,7 @@ def test_scoring_reference_is_bound_to_its_own_document():
     assert ai_decision._has_reference("a.txt", "first", body)
     assert not ai_decision._has_reference("b.txt", "first", body)
     assert not ai_decision._has_reference("a", "first", body)
+    assert not ai_decision._has_reference("a.txt", "---", body)
+    assert not ai_decision._has_reference("a.txt", "-10", "--- a.txt ---\n10")
+    assert ai_decision._has_reference("a.txt", "first", "--- a.txt ---\nfi\nrst")
     assert "syntheticSecret" not in str(ai_decision._scrub_payload({"evidence":"password=syntheticSecret"}))
