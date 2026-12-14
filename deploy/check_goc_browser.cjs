@@ -18,8 +18,13 @@ async function check(browser) {
   let account = 'alice'
   let tag = 'a'.repeat(32)
   let pending = false
+  let rejectAction = false
+  const recoveryHeaders = []
   let sessionUnavailable = false
   let exchanges = 0
+  let releasePut
+  let holdPut
+  const attemptHeaders = []
 
   await context.route('**/*', async route => {
     const request = route.request()
@@ -48,8 +53,25 @@ async function check(browser) {
       } : { state: 'anonymous' }
       return route.fulfill({ json, headers: account ? { 'X-Upload-Session-Tag': tag } : {} })
     }
+    if (p === '/smc_api/review-uploads' || p.includes('/review-uploads/active')) {
+      uploads.push(request.method() + ' ' + p)
+      attemptHeaders.push(request.headers()['x-expected-upload-session'])
+      if (request.method() === 'PUT') {
+        await holdPut
+        return route.abort('aborted')
+      }
+      return route.fulfill({ json: { upload: {
+        id: 'active', status: request.method() === 'DELETE' ? 'cancelled' : 'created',
+      } } })
+    }
     if (p.includes('/review-uploads/')) {
       uploads.push(request.method() + ' ' + p)
+      recoveryHeaders.push(request.headers()['x-expected-upload-session'])
+      if (rejectAction && request.method() === 'DELETE') {
+        account = 'bob'
+        tag = 'b'.repeat(32)
+        return route.fulfill({ status: 409, json: { detail: { code: 'UPLOAD_SESSION_CHANGED' } } })
+      }
       if (!pending) return route.fulfill({ status: 404, json: { detail: { code: 'TEST' } } })
       if (request.method() === 'DELETE') {
         return route.fulfill({ json: { upload: { id: 'recover-me', status: 'cancelled' } } })
@@ -143,8 +165,53 @@ async function check(browser) {
   sessionUnavailable = false
   await discard.click()
   await a.waitForFunction(k => sessionStorage.getItem(k) === null, key)
-  assert.deepEqual(uploads, ['DELETE ' + uploadPath], 'valid session may still discard the pending upload')
+  assert.deepEqual(uploads.splice(0), ['DELETE ' + uploadPath], 'valid session may still discard the pending upload')
   console.log('PASS transient verification failure and successful retry')
+  const racing = await openConfirmation('修改后重新上传')
+  rejectAction = true
+  await racing.click()
+  await a.waitForFunction(k => sessionStorage.getItem(k) === null, key)
+  await a.waitForLoadState('networkidle')
+  assert.deepEqual(uploads.splice(0), ['DELETE ' + uploadPath], 'do not retry or reconcile after a session mismatch')
+  assert.ok(recoveryHeaders.every(value => value === 'a'.repeat(32)), 'use the original session for recovery and discard')
+  rejectAction = false
+  account = 'alice'
+  tag = 'a'.repeat(32)
+  console.log('PASS session change between verification and DELETE does not trigger a follow-up lookup')
+  // Hold the PUT open. Compare a valid cancellation with a missed change broadcast.
+  for (const switchUser of [false, true]) {
+    holdPut = new Promise(resolve => { releasePut = resolve })
+    await a.goto(entry)
+    await ready(a)
+    await a.getByRole('button', { name: '投递纳管材料', exact: true }).click()
+    await a.getByRole('button', { name: '确认无误，去上传', exact: true }).click()
+    await a.getByPlaceholder('请输入系统名称').fill('Synthetic demo')
+    await a.getByText('B 域', { exact: true }).last().click()
+    await a.locator('input[type=file][accept=".zip"]').last().setInputFiles({
+      name: 'synthetic.zip', mimeType: 'application/zip', buffer: Buffer.from('504b0506' + '00'.repeat(18), 'hex'),
+    })
+    await Promise.all([
+      a.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith('/active/content')),
+      a.getByRole('button', { name: '开始完整审核', exact: true }).click(),
+    ])
+    const attemptTag = tag
+    if (switchUser) {
+      account = 'bob'
+      tag = 'b'.repeat(32)
+    }
+    try {
+      await a.getByRole('button', { name: '取消上传', exact: true }).click()
+      await a.waitForFunction(k => sessionStorage.getItem(k) === null, key)
+    } finally {
+      releasePut()
+    }
+    await a.waitForLoadState('networkidle')
+    const expected = ['POST /smc_api/review-uploads', 'PUT /smc_api/review-uploads/active/content']
+    if (!switchUser) expected.push('DELETE /smc_api/review-uploads/active')
+    assert.deepEqual(uploads.splice(0), expected, 'only the original session may cancel the upload')
+    assert.deepEqual(attemptHeaders.splice(0), expected.map(() => attemptTag))
+    console.log(switchUser ? 'PASS stale transfer stopped locally' : 'PASS same-session cancellation')
+  }
   assert.deepEqual(errors, [])
   await context.close()
 }
