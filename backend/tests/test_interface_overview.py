@@ -146,6 +146,28 @@ class InterfaceOverviewTests(unittest.TestCase):
             for run_id in ids:
                 self.assertEqual(self.assets(db, run_id).summary_status, "pending")
 
+    def test_inherited_quarantined_interface_never_enters_new_summary_or_backfill(self):
+        system_id, old_id = self.make_run()
+        with self.Session() as db:
+            old = db.get(ReviewRun, old_id)
+            old.ai_quarantined = True
+            new = ReviewRun(system_id=system_id, domain=old.domain, run_no=2, review_type="full",
+                            status="failed", system_name=old.system_name, result_message="failed",
+                            merged_report_json="{}", raw_report_json="{}")
+            db.add(new)
+            db.flush()
+            extraction.stage_inherited_extractions(db, old_id, new)
+            db.commit()
+            new_id = new.id
+            for _ in range(2):
+                assets = self.assets(db, new_id)
+                self.assertEqual(assets.summary_error_code, "SUMMARY_SOURCE_QUARANTINED")
+                self.assertEqual(assets.summary_status, "unavailable")
+                self.assertIsNone(assets.summary_input_json)
+                self.assertIsNone(extraction.claim_summary(self.Session))
+                db.expire_all()
+                extraction.backfill_interface_summaries(self.Session)
+
     def test_interface_retry_and_existing_summary_endpoint(self):
         system_id, run_id = self.make_run()
         identifier, _request = self.generate()
@@ -215,7 +237,7 @@ class InterfaceOverviewTests(unittest.TestCase):
                 assets.summary_input_json = assets.summary_text = assets.summary_status = None
                 interface = db.scalar(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run_id, WorkbookExtraction.workbook_type == "interfaces"))
                 interface.status, interface.source_run_id = status, None
-                self.assertFalse(extraction._prepare_interface_summary(assets, interface, db.get(ReviewRun, run_id)))
+                self.assertFalse(extraction._prepare_interface_summary(db, assets, interface, db.get(ReviewRun, run_id)))
                 db.commit()
                 self.assertEqual(assets.summary_status, "unavailable")
 
@@ -226,7 +248,7 @@ class InterfaceOverviewTests(unittest.TestCase):
             assets.summary_input_json = assets.summary_text = assets.summary_status = None
             interface = db.scalar(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run_id, WorkbookExtraction.workbook_type == "interfaces"))
             interface.status = "inherited"
-            self.assertTrue(extraction._prepare_interface_summary(assets, interface, db.get(ReviewRun, run_id)))
+            self.assertTrue(extraction._prepare_interface_summary(db, assets, interface, db.get(ReviewRun, run_id)))
             self.assertFalse(assets.summary_inherited)
             self.assertEqual(assets.summary_source_run_id, run_id)
             self.assertEqual(json.loads(assets.summary_input_json)[1]["source_status"], "inherited")

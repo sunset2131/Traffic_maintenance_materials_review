@@ -2,6 +2,7 @@ import json
 import os
 import smtplib
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import create_autospec, patch
@@ -107,7 +108,10 @@ class RuntimeSettingsProbeTests(unittest.TestCase):
             answer = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
             with patch("pipeline.ai_client.create_chat_completion", return_value=answer,
                        side_effect=content if isinstance(content, Exception) else None) as send:
+                before = time.monotonic()
                 result = probes.probe("review_ai", self.review_values)
+                self.assertLessEqual(before + 20, send.call_args.kwargs["deadline"])
+                self.assertLessEqual(send.call_args.kwargs["deadline"], time.monotonic() + 20)
                 self.assertEqual(result["status"], status)
                 self.assertEqual(probes.aios_status()["last_probe"]["status"], status)
                 self.assertTrue(probes.aios_status()["last_probe"]["checked_at"])

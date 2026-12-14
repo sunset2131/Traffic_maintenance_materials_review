@@ -915,6 +915,55 @@ class WorkbookExtractionTest(unittest.TestCase):
             self.assertEqual(db.get(WorkbookExtraction, summary_id.row_id).summary_status, "ready")
         self.assertIsNotNone(extraction.claim_summary(self.Session))
 
+    def test_quarantined_summary_is_read_only_even_when_inherited(self):
+        with self.Session() as db:
+            system = System(system_key="isolated_BM", system_name="isolated", normalized_name="isolated", domain="BM")
+            db.add(system)
+            db.flush()
+            old = self._run(db, system, 1)
+            extraction.stage_run_extractions(db, old, {"assets": {"status": "ready", "sheets": [], "summary_input": "[]"}})
+            old.ai_quarantined = True
+            db.flush()
+            source = db.query(WorkbookExtraction).filter_by(review_run_id=old.id, workbook_type="assets").one()
+            source.summary_status = "generating"
+            new = self._run(db, system, 2)
+            extraction.stage_inherited_extractions(db, old.id, new)
+            db.commit()
+            system_id, old_id, new_id = system.id, old.id, new.id
+        app = FastAPI()
+        app.include_router(router_module.router, prefix="/api")
+        app.state.workbook_summary_manager = SimpleNamespace(ready=True, wake=lambda: self.fail("must not enqueue"))
+        root = f"/api/systems/{system_id}"
+        with patch.object(router_module, "SessionLocal", self.Session), TestClient(app) as client:
+            def read(run_id):
+                return client.get(root + "/extractions/assets-summary", params={"run_id": run_id}).json()["summary"]
+            def blocked(run_id, code):
+                summary = read(run_id)
+                self.assertEqual(summary["status"], "unavailable")
+                self.assertEqual(summary["error"]["code"], code)
+                self.assertIn("重新提交", summary["error"]["message"])
+                response = client.post(f"{root}/runs/{run_id}/extractions/assets-summary/retry")
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["detail"], summary["error"])
+                self.assertIsNone(extraction.claim_summary(self.Session))
+            for run_id in (old_id, new_id):
+                blocked(run_id, "SUMMARY_SOURCE_QUARANTINED")
+            with self.Session() as db:
+                row = db.query(WorkbookExtraction).filter_by(review_run_id=new_id, workbook_type="assets").one()
+                self.assertTrue(row.summary_inherited)
+                self.assertEqual(row.summary_status, "generating")
+                row.summary_status = "failed"
+                db.commit()
+                blocked(new_id, "SUMMARY_SOURCE_QUARANTINED")
+                row.summary_source_run_id = None
+                db.commit()
+                blocked(new_id, "SUMMARY_SOURCE_MISSING")
+                row.summary_source_run_id = old_id
+                row.summary_status, row.summary_text = "ready", "历史概述"
+                db.commit()
+            self.assertEqual(read(new_id)["text"], "历史概述")
+            self.assertEqual(read(new_id)["status"], "ready")
+
     def test_summary_input_redaction_uses_asset_column_names(self):
         raw = json.dumps([{"sheet": "用户规划", "headers": ["帐号名", "用户ID", "用途"], "rows": [["root", 1000, "运维联系 user@example.com"]]}, {"section": "system", "headers": ["系统名称"], "rows": [["订单"]]}], ensure_ascii=False)
         safe = json.loads(extraction._redacted_summary_input(raw))

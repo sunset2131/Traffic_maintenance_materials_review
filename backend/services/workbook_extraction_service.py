@@ -419,7 +419,7 @@ def _stage_run_extractions(db: Session, run: ReviewRun, parsed: dict | None, inh
             row = WorkbookExtraction(system_id=run.system_id, review_run_id=run.id, workbook_type=kind, status=current.get("status", "failed"), source_file=current.get("source_file"), changes_json=_json(base_changes), error_code=current.get("error_code"), error_message=current.get("error_message"))
         staged[kind] = row
         add_row(row)
-    _prepare_interface_summary(staged.get("assets"), staged.get("interfaces"), run)
+    _prepare_interface_summary(db, staged.get("assets"), staged.get("interfaces"), run)
     current = parsed.get("k8s")
     if current is None and inherit_from_run_id and prior_k8s is not None:
         add_row(_copy_k8s(prior_k8s, run, "inherited", {"status": "unchanged", "from_run_id": prior_k8s.source_run_id, "added": [], "removed": [], "changed": [], "template_version": _loads_json(prior_k8s.changes_json, {}).get("template_version", "legacy")}))
@@ -645,9 +645,12 @@ def _read_run_extractions(db, system, run, *, summary_only, metadata_only, workb
             header_sources.append((kind, changes.get("template_version"), item["sheets"]))
         if kind == "assets" or (kind == "devices" and row.summary_status):
             summary_row = row
-            if row.summary_inherited and row.summary_status in {"pending", "generating"} and row.summary_source_run_id:
+            blocked = _summary_source_error(db, run, row)
+            if not blocked and row.summary_inherited and row.summary_status in {"pending", "generating"}:
                 summary_row = db.execute(select(WorkbookExtraction).options(load_only(WorkbookExtraction.summary_status, WorkbookExtraction.summary_text, WorkbookExtraction.summary_input_truncated, WorkbookExtraction.summary_error_code, WorkbookExtraction.summary_error)).where(WorkbookExtraction.review_run_id == row.summary_source_run_id, WorkbookExtraction.workbook_type == kind).execution_options(populate_existing=True)).scalar_one_or_none() or row
             item["summary"] = {"status": summary_row.summary_status or "unavailable", "text": summary_row.summary_text, "source_run_id": row.summary_source_run_id, "input_truncated": summary_row.summary_input_truncated, "error": _error(summary_row.summary_error_code, summary_row.summary_error)}
+            if blocked and summary_row.summary_status != "ready":
+                item["summary"].update(status="unavailable", text=None, error=blocked)
         workbooks[kind] = item
     k8s_statement = select(K8SWorkbookExtraction).options(defer(K8SWorkbookExtraction.comparison_json)).where(K8SWorkbookExtraction.review_run_id == run.id)
     if metadata_only:
@@ -677,7 +680,7 @@ def _list_merged_domain_extractions(db: Session, system: System, *, summary_only
                                     workbook_type: str | None, header_sources, header_sheet_name,
                                     sheet_filter=None, keep_sheet_positions=False, row_page=None) -> dict:
     runs = db.scalars(
-        select(ReviewRun).options(load_only(ReviewRun.id, ReviewRun.domain, ReviewRun.review_domain,
+        select(ReviewRun).options(load_only(ReviewRun.id, ReviewRun.system_id, ReviewRun.ai_quarantined, ReviewRun.domain, ReviewRun.review_domain,
                                            ReviewRun.run_no, ReviewRun.domain_run_no))
         .where(ReviewRun.id.in_(latest_run_ids(system.id)))
     ).all()
@@ -849,13 +852,45 @@ def _interface_summary_notice(status):
     return "系统资产表未能成功解析，概述仅依据接口清单生成，暂无法确认主机配置、运行环境及中间件部署等资产情况，请核查并补充可读取的系统资产表。"
 
 
-def _prepare_interface_summary(assets, interfaces, run):
+_SOURCE_ERRORS = {
+    "SUMMARY_SOURCE_QUARANTINED": "概述来源已隔离，不能重新生成。请在新一轮审核中重新提交对应清单。",
+    "SUMMARY_SOURCE_MISSING": "无法确认概述来源。请在新一轮审核中重新提交对应清单。",
+}
+
+
+def _origin_error(db, run, source_id):
+    source = db.get(ReviewRun, source_id) if source_id else None
+    if source is None or source.system_id != run.system_id:
+        return "SUMMARY_SOURCE_MISSING"
+    if source.ai_quarantined:
+        return "SUMMARY_SOURCE_QUARANTINED"
+    return None
+
+
+def _summary_source_error(db, run, row):
+    code = row.summary_error_code
+    if run.ai_quarantined:
+        code = "SUMMARY_SOURCE_QUARANTINED"
+    elif row.summary_inherited:
+        code = _origin_error(db, run, row.summary_source_run_id)
+    if code in _SOURCE_ERRORS:
+        return {"code": code, "message": _SOURCE_ERRORS[code]}
+    return None
+
+
+def _prepare_interface_summary(db, assets, interfaces, run):
     if assets is None or assets.status not in {"missing", "failed", "ambiguous"}:
         return False
     if assets.summary_input_json or assets.summary_status in {"pending", "generating", "ready", "failed"}:
         return False
+    if interfaces is not None and interfaces.status == "inherited":
+        blocked = _origin_error(db, run, interfaces.source_run_id)
+        if blocked:
+            assets.summary_status, assets.summary_text = "unavailable", None
+            assets.summary_error_code, assets.summary_error = blocked, _SOURCE_ERRORS[blocked]
+            return False
     sections = []
-    if interfaces is not None and (interfaces.status == "ready" or (interfaces.status == "inherited" and interfaces.source_run_id is not None)):
+    if interfaces is not None and interfaces.status in {"ready", "inherited"}:
         for sheet in _loads_json(interfaces.sheets_json, []):
             rows = [row.get("values", []) for row in sheet.get("rows", [])
                     if isinstance(row, dict) and not _example(row.get("values"))
@@ -909,7 +944,7 @@ def backfill_interface_summaries(session_factory, after_id=0, limit=100):
             if asset_row is None:
                 asset_row = WorkbookExtraction(system_id=run.system_id, review_run_id=run.id, workbook_type="assets", status="missing")
                 db.add(asset_row)
-            queued = _prepare_interface_summary(asset_row, interface_row, run)
+            queued = _prepare_interface_summary(db, asset_row, interface_row, run)
             db.commit()
             if queued:
                 logger.info("interface_overview_backfilled run_id=%s extraction_id=%s", run.id, asset_row.id)
@@ -920,22 +955,18 @@ def enqueue_summary_retry(db: Session, system_id: int, run_id: int):
     run = db.get(ReviewRun, run_id)
     if run is None or run.system_id != system_id:
         return None
-    if run.ai_quarantined:
-        return "unavailable"
     kind = "devices" if rule_family(_run_review_domain(run)) == "OS" else "assets"
     row = db.execute(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run_id, WorkbookExtraction.workbook_type == kind).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
     if row is None:
         return "unavailable"
-    if row.summary_inherited:
-        origin = db.get(ReviewRun, row.summary_source_run_id) if row.summary_source_run_id else None
-        if origin is None or origin.ai_quarantined:
-            return "unavailable"
-        row.summary_inherited = False
-        row.summary_status = "failed"
+    blocked = _summary_source_error(db, run, row)
+    if blocked:
+        return blocked
     if not row.summary_input_json:
         return "unavailable"
-    if row.summary_status in {"pending", "generating"}:
+    if not row.summary_inherited and row.summary_status in {"pending", "generating"}:
         return row
+    row.summary_inherited = False
     row.ai_claim_id = None
     row.summary_status, row.summary_text = "pending", None
     row.summary_source_run_id = row.review_run_id
@@ -954,7 +985,13 @@ def claim_summary(session_factory, lease_seconds: int | None = None) -> Claim | 
         pending = db.scalar(select(WorkbookExtraction.id).where(authorized(WorkbookExtraction), WorkbookExtraction.summary_inherited.is_(False), WorkbookExtraction.summary_status == "pending", WorkbookExtraction.summary_attempt_count == 0, (WorkbookExtraction.summary_next_attempt_at.is_(None)) | (WorkbookExtraction.summary_next_attempt_at <= now)).limit(1))
         expired = db.scalar(select(WorkbookExtraction.id).where(authorized(WorkbookExtraction), WorkbookExtraction.summary_inherited.is_(False), WorkbookExtraction.summary_status == "generating", (WorkbookExtraction.summary_lease_expires_at.is_(None)) | (WorkbookExtraction.summary_lease_expires_at <= now)).limit(1))
         source = aliased(WorkbookExtraction)
-        inherited = db.scalar(select(WorkbookExtraction.id).join(source, (source.review_run_id == WorkbookExtraction.summary_source_run_id) & (source.workbook_type == WorkbookExtraction.workbook_type)).where(authorized(WorkbookExtraction), WorkbookExtraction.summary_inherited.is_(True), WorkbookExtraction.summary_status.in_(("pending", "generating")), source.summary_status.in_(("ready", "failed"))).limit(1))
+        inherited = db.scalar(select(WorkbookExtraction.id).join(source,
+            (source.review_run_id == WorkbookExtraction.summary_source_run_id) &
+            (source.system_id == WorkbookExtraction.system_id) &
+            (source.workbook_type == WorkbookExtraction.workbook_type)
+        ).where(authorized(WorkbookExtraction), authorized(source), WorkbookExtraction.summary_inherited.is_(True),
+                WorkbookExtraction.summary_status.in_(("pending", "generating")),
+                source.summary_status.in_(("ready", "failed"))).limit(1))
         if pending is None and expired is None and inherited is None:
             return None
     with session_factory() as db:
@@ -962,7 +999,10 @@ def claim_summary(session_factory, lease_seconds: int | None = None) -> Claim | 
         now = datetime.utcnow()
         inherited_rows = db.execute(select(WorkbookExtraction).where(authorized(WorkbookExtraction), WorkbookExtraction.summary_inherited.is_(True), WorkbookExtraction.summary_status.in_(("pending", "generating")))).scalars().all()
         for inherited in inherited_rows:
-            source = db.execute(select(WorkbookExtraction).where(authorized(WorkbookExtraction), WorkbookExtraction.review_run_id == inherited.summary_source_run_id, WorkbookExtraction.workbook_type == inherited.workbook_type)).scalar_one_or_none()
+            source = db.execute(select(WorkbookExtraction).where(
+                authorized(WorkbookExtraction), WorkbookExtraction.system_id == inherited.system_id,
+                WorkbookExtraction.review_run_id == inherited.summary_source_run_id,
+                WorkbookExtraction.workbook_type == inherited.workbook_type)).scalar_one_or_none()
             if source is not None and source.summary_status in {"ready", "failed"}:
                 inherited.summary_status = source.summary_status
                 inherited.summary_text = source.summary_text
