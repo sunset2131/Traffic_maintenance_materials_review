@@ -1,11 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 716" width="880" height="716" role="img" aria-labelledby="title desc">
-  <title id="title">纳管材料预审平台 · 同机 Nginx 部署拓扑</title>
-  <desc id="desc">浏览器从 GOC 菜单进入，经 HTTPS 访问同机 Nginx。Nginx 通过 HTTP 转发到 127.0.0.1:8080。前端提供页面并把接口转发给后端。后端连接外接 PostgreSQL、文档解析及鉴权服务。鉴权服务再请求现场 GOC。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 836" width="900" height="836" role="img" aria-labelledby="title desc">
+  <title id="title">纳管材料预审平台 · 同机 Nginx 与五容器部署拓扑</title>
+  <desc id="desc">浏览器从 GOC 菜单进入，经 HTTPS 访问同机 Nginx；Nginx 用 HTTP 转发到本机 8080 端口的前端容器。前端把 /smc_api/ 接口转发给后端。后端经 ingress 网段出站访问外部 PostgreSQL；Compose 网络不限制按 IP 直连，现场必须配置宿主机防火墙或 ACL：后端不得直连 AIOS 与模型，仅 AIOS 适配容器可访问现场 AIOS、仅 GOC 鉴权容器可访问现场 GOC 验票，其余出站按现场业务白名单限制，安装器不代配。后端并在内部网络调用文档解析、GOC 鉴权与 AIOS 适配容器。GOC 鉴权与 AIOS 适配是仅有的两个受控出站容器，分别连接现场 GOC 与现场 AIOS。</desc>
   <defs>
     <style>
       text {font: 17px "Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#40566c}
-      .name {font-weight:700;font-size:22px;fill:#122e47}
-      .mono {font: 17px Consolas,"Liberation Mono",monospace;fill:#17536b}
+      .name {font-weight:700;font-size:21px;fill:#122e47}
+      .small {font-weight:700;font-size:19px;fill:#122e47}
+      .mono {font: 17px Consolas,"Microsoft YaHei","Noto Sans CJK SC",monospace;fill:#17536b}
+      .ms {font: 13px Consolas,"Microsoft YaHei","Noto Sans CJK SC",monospace;fill:#17536b}
+      .note {font-size:12.5px;fill:#5f7b8f}
       .tag {font-weight:700;fill:#176759}
       .box {fill:#fff;stroke:#c5d9e3;stroke-width:1.5}
       .link {fill:none;stroke:#246a89;stroke-width:2.6;stroke-linejoin:round;marker-end:url(#arrow)}
@@ -18,59 +21,97 @@
     <g id="server" class="icon"><rect x="1" y="2" width="32" height="12" rx="3"/><rect x="1" y="20" width="32" height="12" rx="3"/><path d="M7 8h2m-2 18h2M18 8h9m-9 18h9"/></g>
     <g id="db" class="icon"><ellipse cx="17" cy="6" rx="14" ry="5"/><path d="M3 6v21a14 5 0 0 0 28 0V6M3 16a14 5 0 0 0 28 0"/></g>
     <g id="file" class="icon"><path d="M6 1h14l9 9v23H6ZM20 1v9h9M12 17h11m-11 7h8"/></g>
+    <g id="bolt" class="icon"><path d="M20 2 7 19h8l-4 13 13-18h-8l4-12Z"/></g>
   </defs>
-  <rect width="880" height="716" rx="16" fill="#fff"/>
-  <rect class="box" x="18" y="16" width="276" height="93" rx="13"/>
+  <rect width="900" height="836" rx="16" fill="#fff"/>
+
+  <rect class="box" x="18" y="16" width="250" height="88" rx="13"/>
   <use href="#window" x="39" y="46" color="#246a89"/>
   <text class="name" x="89" y="54">用户浏览器</text>
   <text x="89" y="83">从 GOC 菜单进入</text>
-  <path class="link" d="M294 63H494"/>
-  <text class="mono" x="394" y="49" text-anchor="middle">HTTPS · 443</text>
-  <rect x="496" y="16" width="366" height="93" rx="13" fill="#123c57"/>
-  <use href="#shield" x="519" y="45" color="#86e5d3"/>
-  <text class="name" x="570" y="54" style="fill:white">同机 Nginx</text>
-  <text x="570" y="83" style="fill:#d6eff5">使用入口证书，在这里解密</text>
-  <rect x="18" y="188" width="553" height="507" rx="18" fill="#eff8f6" stroke="#89bbaf" stroke-width="1.6" stroke-dasharray="7 5"/>
-  <text class="tag" x="35" y="220">Docker · 4 个容器</text>
-  <path class="link" d="M677 109V159H295V237"/>
-  <text class="mono" x="484" y="145" text-anchor="middle">HTTP · 127.0.0.1:8080</text>
-  <rect class="box" x="95" y="239" width="400" height="84" rx="12"/>
-  <use href="#window" x="115" y="264" color="#117967"/>
-  <text class="name" x="166" y="273">前端 · frontend</text>
-  <text x="166" y="303">提供 /smc/ 页面，转发接口请求</text>
-  <path d="M495 281H637" stroke="#94a8b4" stroke-dasharray="4 4" stroke-width="1.6" fill="none"/>
-  <circle cx="495" cy="281" r="4" fill="#117967"/>
-  <text x="648" y="266" class="tag">唯一发布的容器端口</text>
-  <text x="648" y="294">仅供本机访问</text>
-  <path class="link" d="M295 323V389"/>
-  <text class="mono" text-anchor="end" x="275" y="363">/smc_api/ → /api/</text>
-  <text class="mono" x="315" y="363">HTTP · backend:8000</text>
-  <rect class="box" x="95" y="391" width="400" height="84" rx="12"/>
-  <use href="#server" x="115" y="415" color="#117967"/>
-  <text class="name" x="166" y="425">后端 · backend</text>
-  <text x="166" y="455">管理登录会话、预审任务和报告</text>
-  <text x="752" y="368" text-anchor="middle" style="fill:#93672a;font-weight:700">现场已有服务</text>
-  <path class="link" d="M495 433H641"/>
-  <text x="605" y="419" text-anchor="middle" class="mono">5432</text>
-  <rect class="outside" x="643" y="391" width="219" height="84" rx="12"/>
-  <use href="#db" x="659" y="415" color="#9c671a"/>
-  <text class="name" x="706" y="425">PostgreSQL</text>
-  <text x="706" y="455">业务数据与会话</text>
-  <path class="link" d="M185 475V508H162V565"/>
-  <path class="link" d="M404 475V508H427V565"/>
-  <text x="146" y="540" text-anchor="end">解析材料</text>
-  <text x="444" y="540">校验身份</text>
-  <rect class="box" x="36" y="567" width="251" height="105" rx="12"/>
-  <use href="#file" x="55" y="585" color="#117967"/>
-  <text class="name" x="105" y="611">文档解析</text>
-  <text text-anchor="middle" class="mono" x="162" y="648">document-service:8000</text>
-  <rect class="box" x="302" y="567" width="251" height="105" rx="12"/>
-  <use href="#shield" x="323" y="585" color="#117967"/>
-  <text class="name" x="372" y="611">GOC 鉴权</text>
-  <text text-anchor="middle" class="mono" x="427" y="648">goc-auth:8000</text>
-  <path class="link" d="M553 620H641"/>
-  <text x="604" y="604" text-anchor="middle">出站</text>
-  <rect class="outside" x="643" y="567" width="219" height="105" rx="12"/>
-  <text class="name" x="752" y="611" text-anchor="middle">GOC 用户接口</text>
-  <text class="mono" x="752" y="648" text-anchor="middle">findUserByToken</text>
+
+  <path class="link" d="M268 60H478"/>
+  <text class="mono" x="373" y="46" text-anchor="middle">HTTPS · 443</text>
+  <text class="ms" x="373" y="88" text-anchor="middle">/smc/?isAddShsncToken=true</text>
+
+  <rect x="482" y="16" width="372" height="88" rx="13" fill="#123c57"/>
+  <use href="#shield" x="505" y="45" color="#86e5d3"/>
+  <text class="name" x="556" y="54" style="fill:white">同机 Nginx</text>
+  <text x="556" y="83" style="fill:#d6eff5">使用现场入口证书，在此解密</text>
+
+  <rect x="18" y="170" width="630" height="630" rx="18" fill="#eff8f6" stroke="#89bbaf" stroke-width="1.6" stroke-dasharray="7 5"/>
+  <text class="tag" x="36" y="202">Docker · 5 个容器</text>
+
+  <path class="link" d="M668 104V150H318V210"/>
+  <text class="mono" x="493" y="140" text-anchor="middle">HTTP · 127.0.0.1:8080</text>
+
+  <rect class="box" x="118" y="214" width="400" height="86" rx="12"/>
+  <use href="#window" x="138" y="240" color="#117967"/>
+  <text class="name" x="186" y="250">前端 · frontend</text>
+  <text x="186" y="280">提供页面，转发接口请求</text>
+  <circle cx="518" cy="268" r="4" fill="#117967"/>
+  <text class="tag" x="534" y="252">唯一发布端口</text>
+  <text class="ms" x="534" y="276">127.0.0.1:8080</text>
+  <text class="note" x="534" y="298">仅供本机访问</text>
+
+  <path class="link" d="M318 300V360"/>
+  <text class="mono" text-anchor="end" x="298" y="336">/smc_api/ → /api/</text>
+  <text class="mono" x="338" y="336">HTTP · backend:8000</text>
+
+  <rect class="box" x="118" y="364" width="400" height="86" rx="12"/>
+  <use href="#server" x="138" y="390" color="#117967"/>
+  <text class="name" x="186" y="400">后端 · backend</text>
+  <text x="186" y="430">登录会话、预审任务与报告</text>
+
+  <path class="link" d="M518 407H654"/>
+  <text class="mono" x="586" y="393" text-anchor="middle">5432</text>
+  <rect class="outside" x="660" y="364" width="226" height="86" rx="12"/>
+  <use href="#db" x="676" y="390" color="#9c671a"/>
+  <text class="name" x="724" y="400">PostgreSQL</text>
+  <text x="676" y="430">业务数据、会话与档案</text>
+  <text text-anchor="middle" x="773" y="344" style="fill:#93672a;font-weight:700">现场已有服务</text>
+
+  <path class="link" d="M128 450V556"/>
+  <text x="140" y="512">解析材料</text>
+  <path class="link" d="M332 450V556"/>
+  <text x="344" y="512">AI 调用</text>
+  <path class="link" d="M518 450V556"/>
+  <text x="530" y="512">校验身份</text>
+
+  <rect class="box" x="36" y="560" width="184" height="104" rx="12"/>
+  <use href="#file" x="52" y="576" color="#117967"/>
+  <text class="small" x="94" y="592">文档解析</text>
+  <text class="ms" x="128" y="622" text-anchor="middle">document-service:8000</text>
+  <text class="note" x="128" y="646" text-anchor="middle">解析上传材料</text>
+
+  <rect class="box" x="240" y="560" width="184" height="104" rx="12"/>
+  <use href="#bolt" x="256" y="576" color="#117967"/>
+  <text class="small" x="298" y="592">AIOS 适配</text>
+  <text class="ms" x="332" y="622" text-anchor="middle">aios-adapter:8000</text>
+  <text class="note" x="332" y="646" text-anchor="middle">统一 AI 出口</text>
+
+  <rect class="box" x="444" y="560" width="184" height="104" rx="12"/>
+  <use href="#shield" x="460" y="576" color="#117967"/>
+  <text class="small" x="502" y="592">GOC 鉴权</text>
+  <text class="ms" x="536" y="622" text-anchor="middle">goc-auth:8000</text>
+  <text class="note" x="536" y="646" text-anchor="middle">核实 GOC 票据</text>
+
+  <path class="link" d="M628 612H654"/>
+  <rect class="outside" x="660" y="560" width="226" height="104" rx="12"/>
+  <use href="#shield" x="676" y="576" color="#9c671a"/>
+  <text class="small" x="718" y="592">现场 GOC 接口</text>
+  <text class="ms" x="773" y="622" text-anchor="middle">findUserByToken</text>
+  <text class="note" x="773" y="646" text-anchor="middle">验票地址由现场提供</text>
+
+  <path class="link" d="M332 664V746H654"/>
+  <text class="note" x="773" y="684" text-anchor="middle">仅这两个容器有专用出站网络</text>
+  <rect class="outside" x="660" y="694" width="226" height="104" rx="12"/>
+  <use href="#bolt" x="676" y="710" color="#9c671a"/>
+  <text class="small" x="718" y="726">现场 AIOS 服务</text>
+  <text class="ms" x="773" y="756" text-anchor="middle">/api/sdk/*</text>
+  <text class="note" x="773" y="780" text-anchor="middle">换票、建会话、对话</text>
+
+  <text class="ms" x="36" y="772">网络：documents / goc / ai 内部隔离 · goc_egress / aios_egress 受控出站</text>
+  <text class="ms" x="36" y="794">后端经 ingress 网段访问外部数据库；仅 aios-adapter 可访问 AIOS、仅 goc-auth 可访问 GOC</text>
+  <text class="ms" x="36" y="816">Compose 不限制按 IP 直连：现场须配宿主机防火墙/ACL 并核对业务白名单，安装器不代配</text>
 </svg>

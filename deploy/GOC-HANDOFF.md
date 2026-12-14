@@ -1,284 +1,184 @@
-# 纳管材料预审平台 GOC 离线交付包 · 现场安装与升级手册
+# 纳管材料预审平台 GOC 离线交付包 · R3 安装与交接手册
 
-> **版本适用范围（2026-12-14 增补）**：本手册是 **R2 旧包（`GOC-Linux-amd64-20261213-r2.zip`）的历史交付手册，正文全部流程仅对应 R2 旧包**。R3 当前无现场升级或部署；R2 不可试审（R2 未接 AIOS，任何场景禁止试审）。R3 正式安装、升级与交付以 R3 交付包与届时手册为准，本手册不作断言。
+> **适用范围**：本手册随 R3 离线交付包发布，对应 Linux/amd64 五镜像包（`install.py` 一键安装）。R2 旧包沿用其随包手册；从 R2 升级见第 8 节。手册描述操作与预期结果，**不构成验收结论**：真实 GOC、AIOS 与生产启用须按第 9 节分项签收后才可放行。
 
-### R3 开发者差异速查（依据平台提交 `0bb9d94`，仅供开发核对）
+命令中的 `<尖括号>` 表示现场填写的占位符；出现在 shell 命令里时一律写成带引号的形式，执行前把引号内整串替换为实际值（引号保留）。示例域名（如 `portal.example.com`）仅为格式示意，请换成现场实际值。
 
-- **R3 新装**：`deploy/init_env.py` 第三个输入改为 **GOC `findUserByToken` 完整地址（不带参数）**，`GOC_VERIFY_URL` 由脚本写入，**不再手改地址**；脚本自动生成 `REVIEW_ENVIRONMENT_ID`（`secrets.token_hex(16)`）与 `REVIEW_GOC_SOURCE_SHA256`（该地址的 SHA-256）。
-- **项目名绑定**：`REVIEW_PROJECT_NAME` 由编排按 Compose 实际项目名（`COMPOSE_PROJECT_NAME`）传入，第一次 `upgrade` 写入 `platform_auth.deployment_identity` 绑定。
-- **未来从 R2 受控升级（仅首次绑定前执行一次）**：需自行生成绑定两项——`REVIEW_ENVIRONMENT_ID` 用 `python3 -c "import secrets; print(secrets.token_hex(16))"`，`REVIEW_GOC_SOURCE_SHA256` 用 `python3 -c "import hashlib; print(hashlib.sha256('https://<goc-主机>/user/passport/findUserByToken'.encode()).hexdigest())"`；保留 `-p` 原项目名和全部旧配置；**禁止重新生成环境标识、禁止直接改库、禁止改绑定**。
-- **地址仅变时报错**：GOC 校验地址与指纹不符时，goc-auth 容器启动即退出并报 `GOC source fingerprint mismatch`，不接票据；后端启动与升级按环境、项目、指纹三项核对，任一不符即拒绝。
+## 0. 快速上手
 
-请先准备 Linux x86-64 主机、Docker Engine、带 `--wait` 和 `--pull never` 的 Compose 插件、Python 3、unzip、sha256sum 及 curl。确认可访问外接 PostgreSQL、现场 GOC，并为解压文件、镜像导入与升级备份预留空间。安装命令遇到校验失败或非零退出码时，请先排查再继续。
-
-本手册随交付包发布。安装无需联网下载镜像或构建源码。命令中的 `<尖括号>` 表示现场填写的占位符；出现在 shell 命令里时一律写成带引号的形式，执行前把引号内整串替换为实际值（引号保留），避免 `<` 被当成重定向。下文以 `GOC-Linux-amd64-20261213-r2.zip` 为例。
-
-**平台形态速记**：本包为 Linux/amd64 四容器离线包，登录统一从 GOC 门户菜单进入，平台内无任何密码入口；所有 GOC 用户登录后权限相同。真实 GOC 校验地址由现场提供并在配置中填写。
+| 顺序 | 现场操作 | 预期结果 |
+| --- | --- | --- |
+| 1 | 可信渠道核验 ZIP 与旁车摘要后解压：`sha256sum -c '<包名>.zip.sha256'`、`unzip -q '<包名>.zip' -d '<解压目录>'` | 输出 `<包名>.zip: OK`；解压目录内有 `install.py`、`site.ini.example`、`manifest.json` 等 11 个成员（第 1 节） |
+| 2 | 在解压目录执行 `python3 install.py --init` | 生成包外私有文件 `~/.config/regulatory-review/site.ini`（目录 0700、文件 0600），不动镜像、数据库或现有配置；已存在则不覆盖并以非零退出 |
+| 3 | 只编辑该私有副本，填 9 项必填值（第 4 节） | 按需调整可选项；包内模板不改 |
+| 4 | `python3 install.py` | 一次完成校验、导入镜像、迁移、启动与自检（第 6 节）；结果分「应用 / Nginx 外部入口 / 现场联调」三状态展示 |
+| 5 | 按第 7 节接入同机 HTTPS Nginx 并登记 GOC 菜单，随后重跑 `python3 install.py` 复核 | 三状态中「Nginx 外部入口」变为已验证 |
 
 | 你的场景 | 从哪里开始 |
 | --- | --- |
-| 全新服务器安装 | 第 1 节起顺序执行 |
-| 已有旧版部署升级 | 第 1～2 节校验解压后，先看第 9 节（镜像导入是其第 4 步，回到第 3 节执行） |
-| 只做回滚 | 第 11 节 |
-| 安装后验证与反馈 | 第 10、12、13 节 |
-| 开发接手后核对运行 | 第 14 节（L1～L3、L5 只读观察，L4 为写会话的主动联调；未来验收项见 14.3） |
+| 全新服务器安装 | 第 0～7 节顺序执行 |
+| 已有 R2 部署升级 | 第 0 节校验解压后，直接按第 8 节 |
+| 只做回退 | 第 11 节 |
+| 现场联调与签收 | 第 9 节 |
+| 开发接手后观察运行 | 第 10 节（只读） |
 
-## 先看懂请求怎么走
+安装器只用标准库和本机 Docker：不联网安装软件、不构建镜像、不接管宿主机其他站点。**正常新装不需要再填写任何 `.env`，也不要求手动执行 Docker 命令**；底层 Compose 命令仅出现在本手册的观察与回退章节。
 
-**浏览器到同机 Nginx 用 HTTPS，Nginx 到前端容器用 HTTP。** 证书只配在入口 Nginx。把 `deploy/nginx-goc.conf` 引入已有的 HTTPS 站点，保留两个路径前缀，统一转到 `http://127.0.0.1:8080`。
+## 1. 交付包内容（11 项）
 
-![同机 Nginx 与四容器部署拓扑](./goc-topology.svg)
+| # | 成员 | 说明 |
+| --- | --- | --- |
+| 1 | `review-images.tar` | 五个 Linux/amd64 运行镜像的离线归档 |
+| 2 | `review-images.tar.sha256` | 归档 SHA-256 校验文件 |
+| 3 | `manifest.json` | 平台/架构（`linux/amd64`）、五镜像 `images`/`config_ids`（键为完整镜像标签）、除自身外其余 10 项成员的 SHA-256 |
+| 4 | `install.py` | 唯一安装入口（标准库 + 本机 Docker，不联网安装软件） |
+| 5 | `site.ini.example` | 只读参数模板，敏感值留空；`--init` 复制它生成私有配置 |
+| 6 | `GOC-HANDOFF.md` | 本手册 |
+| 7 | `goc-topology.svg` | 部署拓扑图，可用浏览器离线打开 |
+| 8 | `deploy/compose.yaml` | 五容器编排（无构建段，仅前端发布回环端口） |
+| 9 | `deploy/listeners.yaml` | 前端监听形态与适配器私有 CA 只读挂载选择器 |
+| 10 | `deploy/nginx-goc.conf` | 外置同机 Nginx 的 include 片段 |
+| 11 | `deploy/init_env.py` | 内部辅助模块（配置校验复用），现场无需直接运行 |
 
-打开 `/smc/` 时，前端返回页面。页面请求 `/smc_api/` 时，前端把前缀改成 `/api/` 再发给后端。登录时后端请鉴权服务向 GOC 核实身份，成功后在 PostgreSQL 中建立平台会话。上传材料时，后端再调用文档解析服务。
+五个镜像标签：`regulatory-review-frontend:goc-r3`、`regulatory-review-backend:goc-r3`、`aios-adapter:1.0.0`、`goc-auth-service:1.0.0`、`document-processing-service:offline-review-aa57d2e90b5c`。`manifest.json` 的 `images` 与 `config_ids` 取值不同属正常（镜像存储方式差异），任一相符均算通过，安装器自动核对。
 
-### 一份配置文件，哪些需要改
+**本包不含**：数据库与 Nginx 及其镜像、模拟服务、源码、证书、任何密钥或现场参数、样本材料。安装器会核对清单内 10 项摘要与镜像归档摘要，并拒绝覆盖内容不符的同名镜像；任一不符即停止安装。填写后的 `site.ini`、安装器生成的 `review.env` 与安装记录都保存在包外私有目录，**禁止回填进交付包或外发**。
 
-新装按第 5 节运行 `python3 init_env.py` 生成 `~/.config/regulatory-review/review.env`。升级先看第 9 节，保留原配置和密钥。
+## 2. 前置条件
 
-| 项目 | 现场怎么填 |
+| 项目 | 要求 |
 | --- | --- |
-| 浏览器入口 | `PUBLIC_ORIGIN=https://goc.example.com` 换成实际域名，非默认端口也要写。不要带 `/smc/` 或末尾斜杠。 |
-| 同机转发 | `PUBLISH_ADDRESS=127.0.0.1`、`PUBLISH_PORT=8080`、`TLS_ENABLED=false`、`FRONTEND_BEHIND_PROXY=true`。按前端实际看到的代理来源设置 `NGINX_TRUSTED_CIDRS`，默认网络示例为 `172.30.249.1/32`。 |
-| 数据库 | 初始化时输入 `DATABASE_URL`。格式见第 4 节，主机地址须从后端容器可达，不能填 `localhost`。 |
-| GOC | 填写 `GOC_VERIFY_URL` 的完整校验地址，不附令牌。菜单地址为 `{PUBLIC_ORIGIN}/smc/?isAddShsncToken=true`。 |
-| 容器内部 | Compose 已配好 `backend:8000`、`goc-auth:8000` 和 `document-service:8000`。无需额外映射端口。新装时自动生成的三项密钥请原样保留。 |
+| 主机 | Linux amd64（x86_64），安装器会自行核验 |
+| Python | 3.11 及以上（仅用标准库） |
+| 容器运行时 | Docker Engine 24+，Compose V2 插件 2.24+；当前用户可直接操作 Docker |
+| 外部 PostgreSQL | 由现场数据库管理员准备的专用库与账号：**新装**要求一个空库、具备建表权限的账号（首次迁移建表）；**升级**沿用原库与原账号，不重建、不清空 |
+| 入口 Nginx | 与平台**同机**、已配置 HTTPS 的现场站点（已有证书与监听），用于引入第 10 号成员片段；证书由现场持有与更换，包内不含证书 |
+| 磁盘 | 解压目录与 Docker 存储根留有空间：镜像导入至少预留归档体积的 3 倍且不低于 4 GiB |
+| 工具 | `unzip`、`sha256sum` 和本机文本编辑器。初始化只创建文件，无需在命令行输入密钥 |
 
-> 本图适用于宿主机上的 Nginx 或采用宿主机网络的 Nginx。若 Nginx 在独立桥接容器中，`127.0.0.1` 指向该容器自身，需要另行配置可达的上游地址和可信代理来源。
+数据库主机必须能从服务器上的容器访问：**不要填 `127.0.0.1` 或 `localhost`**（容器内回环指向容器自身）；数据库与平台同机时填服务器自身 IP，并确认 PostgreSQL 监听该地址、访问控制放行该来源。
 
-## 1. 交付包内容
+## 3. 先看懂请求怎么走
 
-ZIP 内共十个成员，逐项说明：
+![同机 Nginx 与五容器部署拓扑](./goc-topology.svg)
 
-| 成员 | 说明 |
-| --- | --- |
-| `review-images.tar` | 四个运行镜像的 docker 归档 |
-| `review-images.tar.sha256` | 归档的 SHA-256 校验文件 |
-| `manifest.json` | 平台/架构、`images`/`config_ids`（键均为完整镜像标签，值分别为镜像 ID 与 config 摘要）、除 manifest 自身外成员的 SHA-256 |
-| `GOC-HANDOFF.md` | 本手册 |
-| `goc-topology.svg` | 部署拓扑图，可用浏览器离线打开 |
-| `deploy/compose.yaml` | 四服务编排（无构建段，前后端镜像默认 `:goc`） |
-| `deploy/listeners.yaml` | 前端监听形态（HTTP 8080 / HTTPS 8443 选择器） |
-| `deploy/init_env.py` | 私有配置初始化脚本 |
-| `deploy/.env.example` | 配置模板（密钥位全部为空） |
-| `deploy/nginx-goc.conf` | 外置 Nginx 的 include 片段 |
+**浏览器到同机 Nginx 用 HTTPS，Nginx 到前端容器用 HTTP。** 证书只配在入口 Nginx。把 `deploy/nginx-goc.conf` 引入现场已有的 HTTPS 站点（第 7 节），统一转到 `http://127.0.0.1:8080`。
 
-`manifest.json` 的 `images` 与 `config_ids` 两键均以**完整镜像标签**为键（不是服务名）：`images` 记录打包机 `docker image inspect` 的镜像 ID，`config_ids` 记录归档内该标签的镜像 config 摘要。传统镜像库下两值相同；OCI/containerd 存储下现场实际 `.Id` 与任一键相符均算通过（比对见第 3 节）。四个键即：
-
-| manifest 键（= 完整镜像标签） |
-| --- |
-| `regulatory-review-frontend:goc` |
-| `regulatory-review-backend:goc` |
-| `goc-auth-service:1.0.0` |
-| `document-processing-service:offline-review-aa57d2e90b5c` |
-
-**本包不含**：数据库及其镜像、Nginx 及其镜像、模拟服务、源码、证书、任何凭证或密钥、样本材料、测试脚本。平台配置中的密钥全部由现场生成（见第 5 节）。
-
-### 服务与网络一览
+打开 `/smc/` 时前端返回页面；页面请求 `/smc_api/` 时，前端把前缀改写为 `/api/` 发给后端。后端在校验身份、解析材料、访问数据库之外，所有 AI 调用都发往固定内部地址 `http://aios-adapter:8000`：单一服务密钥、每次调用独立 AIOS 会话、后端与适配器共享同一并发上限。适配器故障时平台仍可登录、查历史、查看故障状态，业务任务明确失败而不是给出兜底结论。
 
 | 服务 | 作用 | 对外端口 | 网络 |
 | --- | --- | --- | --- |
-| frontend | 静态页面 + Python 代理（`/smc_api/` 改写为内部 `/api` 转发 backend） | 仅 `PUBLISH_ADDRESS:PUBLISH_PORT`（HTTP 默认 8080，HTTPS 形态 8443） | ingress |
-| backend | 审核 API、GOC 会话、设置 | 无宿主端口 | ingress、documents、goc |
-| goc-auth | 校验 GOC snc-token（转发 `GOC_VERIFY_URL`） | 无宿主端口 | goc（保留出站访问现场 GOC） |
-| document-service | 文档解析与 Markdown | 无宿主端口 | documents（内部隔离） |
+| frontend | 页面 + `/smc_api/`→`/api/` 同源代理 | 仅 `127.0.0.1:8080`（唯一发布的容器端口） | ingress |
+| backend | 审核 API、登录会话与档案、任务、报告、设置 | 无宿主端口 | ingress、documents、goc、ai |
+| aios-adapter | 唯一 AI 出口：换票、建会话、对话转发 | 无宿主端口 | ai、aios_egress（受控出站） |
+| goc-auth | 校验 GOC snc-token | 无宿主端口 | goc、goc_egress（受控出站） |
+| document-service | 文档解析（限额 2 vCPU / 2 GiB、单文件 40 MiB、PDF 300 页） | 无宿主端口 | documents（内部隔离） |
 
-防火墙只需放行：入口 Nginx 的 HTTPS 端口（现场自定），以及（临时直连形态时）平台发布端口。backend、goc-auth、document-service 均无宿主端口，不参与防火墙规则。
+外部服务共三个：外部 PostgreSQL（业务数据、会话与档案）、现场 GOC（`findUserByToken` 验票）、现场 AIOS（换票、建会话、对话）。后端挂在 ingress 网段，**经该网段网关出站访问外部 PostgreSQL**。注意：`documents`、`goc`、`ai` 的内部隔离（`internal: true`）只切断容器网段之间的转发，**Compose 不限制容器按 IP 直连**——后端经 ingress 网关同样可按 IP 直连宿主机可达的任意地址。因此现场**必须配置宿主机防火墙或 ACL**，并核对原有业务必需白名单，至少做到：后端不得直连 AIOS 与模型、不得直连现场 GOC（仅 aios-adapter 可访问 AIOS、仅 goc-auth 可访问验票地址）；放行外部 PostgreSQL 与经现场确认业务必需的目标（如台账/只读集成），限制其余出站。**安装器不代配这些防火墙/ACL 规则。**此外，防火墙放行入口 Nginx 的 HTTPS 端口；8080 仅本机可达，其余容器无宿主端口。
 
-## 2. 校验交付包并解压
+## 4. 一份配置文件：site.ini
 
-先把 ZIP 与旁边的 `…zip.sha256` 放到同一目录，依次执行（在 ZIP 所在目录）：
+### 4.1 私有目录与文件
 
-```bash
-sha256sum -c GOC-Linux-amd64-20261213-r2.zip.sha256
-# 预期输出：GOC-Linux-amd64-20261213-r2.zip: OK
+- `python3 install.py --init` 把包内 `site.ini.example` 复制为包外 `~/.config/regulatory-review/site.ini`（目录 0700、文件 0600，属主须为执行用户）；已有文件不覆盖。也可把现场备好的同格式文件交给 `--config '<路径>'`（同样须在包外、0700 目录内的 0600 普通文件）。
+- 同一私有目录还保存安装器生成的 `review.env`（0600，仅供运行与备份，勿手改）、安装记录 `install.json`（0600，进度与镜像摘要，字段以摘要形式保存）；升级写入被中断时还会有恢复检查点 `review.env.next`（0600）。**这些都属现场敏感文件**：备份时一起离线保管，禁止提交进交付包、写进工单或日志；`review.env.next` 勿外发、勿擅删（第 8 节）。
+- 不同环境（测试/生产）使用各自独立的私有目录与参数；一次安装只读一份输入。
+- 严格解析：UTF-8 INI，每行一项 `字段 = 值`；不支持行内注释、续行与插值；未知字段、重复字段、占位值（如 `<待填>`、`changeme`）都会被整行拒绝。错误只显示字段名与修正方法，不回显值。
+- `DATABASE_URL` 密码须按 URL 规则百分号编码（如 `@`→`%40`）；其余文本值按原样填写即可（密钥中 `$`、`%`、空格、引号等由安装器安全传递到容器，现场不需要再转义）。
+- 台账令牌可单独填写。只读集成四项、升级三项各自成组，每组要么全填，要么全空。
 
-unzip -q GOC-Linux-amd64-20261213-r2.zip -d goc-delivery
-cd goc-delivery
+### 4.2 必填 9 项
 
-sha256sum -c review-images.tar.sha256
-# 预期输出：review-images.tar: OK
-```
+| 分组 | 字段 | 现场怎么填 |
+| --- | --- | --- |
+| `[site]` | `ENVIRONMENT_ID` | 本部署长期使用的唯一环境标识（字母、数字、`.` `_` `-`，≤96 字符）。安装成功后不再变更；测试与生产必须不同 |
+| `[site]` | `PUBLIC_ORIGIN` | 浏览器 HTTPS 源 `https://<入口地址>[:端口]`，无路径、无结尾斜杠。升级时沿用旧值，变更入口时需同步更新 Nginx、证书和菜单 |
+| `[site]` | `NGINX_TRUSTED_CIDRS` | 前端实际看到的同机代理来源网段。默认编排填 `172.30.249.1/32`（自定义 `INGRESS_PREFIX` 时为 `<前缀>.1/32`）；只填精确网段，禁止 `0.0.0.0/0` 或过宽网段 |
+| `[postgresql]` | `DATABASE_URL` | `postgresql+psycopg://用户:编码后密码@数据库主机:5432/库名`；主机须容器可达；新装目标为空专用库。安装后不可重配 |
+| `[goc]` | `GOC_VERIFY_URL` | 现场 `findUserByToken` 完整地址（含路径），不带令牌与查询串。安装后不可重配 |
+| `[aios]` | `AIOS_HOST` | 现场 AIOS HTTPS 源地址：`https://<主机>[:端口]`，无路径、无凭据、无查询串 |
+| `[aios]` | `AIOS_SDK_API_KEY` | SDK 密钥原值（可含特殊字符，无需 URL 编码） |
+| `[aios]` | `AIOS_ASSISTANT_ID` | 专用助手 ID（现场登记，禁止自动选第一个） |
+| `[aios]` | `AIOS_EXTERNAL_USER_ID` | 服务调用身份 ID（由现场为该环境配置，禁止用登录用户替代） |
 
-清单 `manifest.json` 记录其余 9 个文件的 SHA-256，包括手册和拓扑图。清单自身由外层 ZIP 校验覆盖。以下命令逐个检查，失败时返回非零退出码。
+### 4.3 可选项
 
-```bash
-python3 - <<'PY'
-import hashlib, json, pathlib
-expected = json.loads(pathlib.Path("manifest.json").read_text())["sha256"]
-bad = []
-for name, digest in expected.items():
-    h = hashlib.sha256()
-    with open(name, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    if h.hexdigest() != digest:
-        bad.append(name)
-print("\n".join(bad) if bad else "全部成员哈希与 manifest.json 一致")
-raise SystemExit(1 if bad else 0)
-PY
-```
+| 分组 | 字段 | 默认/说明 |
+| --- | --- | --- |
+| `[site]` | `PROJECT_NAME` | 默认 `regulatory-review`；升级必须与旧项目名一致；安装后不可重配 |
+| `[site]` | `INGRESS_PREFIX` | 默认 `172.30.249`；多套部署须互不重叠；安装后不可重配 |
+| `[site]` | `SETTINGS_ALLOWED_CLIENT_CIDRS` | 设置页允许的浏览器来源网段；留空沿用部署默认值 |
+| `[aios]` | `AIOS_CA_FILE` | 自签或私有 CA 的宿主机绝对路径（普通文件、非符号链接；只读挂载进适配器） |
+| `[aios]` | `AIOS_TOKEN_TTL_SECONDS` / `AIOS_TIMEOUT_SECONDS` | 默认 3600 / 120（秒） |
+| `[aios]` | `AIOS_MAX_CONCURRENCY` | 默认 1，上限 128；后端与适配器使用同一值，按现场配额上调 |
+| `[aios]` | `AIOS_HANDOVER_ENABLED` | 默认 `false`；仅在现场批准交接字段发送范围后开启 |
+| `[integration]` | `AUTH_ASSET_LEDGER_TOKEN` | 外部台账令牌，独立生效 |
+| `[integration]` | `AUTH_REVIEW_READ_TOKENS` / `_SYSTEM_IDS` / `_DOMAINS` / `_CIDRS` | 只读集成四项成组；启用须同时填写（系统 ID 为数字或 `*`，材料域为 `B` `M` `S` `S-OS`）。新装留空＝不启用；升级留空＝沿用原配置 |
+| `[upgrade]` | `PREVIOUS_ENV_FILE` / `PREVIOUS_COMPOSE_FILE` / `BACKUP_REFERENCE` | 仅升级：原私有配置与原编排的绝对路径、已核验备份的标识或位置；三项成组 |
 
-任一校验失败即停止安装，按第 13 节反馈，不要导入镜像。
+## 5. 安装器命令与重跑规则
 
-## 3. 导入镜像并核对
-
-> **升级部署**：先看第 9 节，完成其前置核对、暂停写入、备份与旧标签改名（第 1～4 步）后，再回到本节执行 `docker load`。
-
-```bash
-docker load -i review-images.tar
-```
-
-预期导入四个镜像标签。不同 Docker 存储方式报告的镜像 ID 可能不同。以下脚本要求每个标签的架构为 `linux/amd64`，并且实际 ID 匹配清单中该标签的 `images` 或 `config_ids` 值。任一项失败即返回非零退出码。
-
-```bash
-python3 - <<'PY'
-import json, pathlib, subprocess
-tags = ("regulatory-review-frontend:goc",
-        "regulatory-review-backend:goc",
-        "goc-auth-service:1.0.0",
-        "document-processing-service:offline-review-aa57d2e90b5c")
-manifest = json.loads(pathlib.Path("manifest.json").read_text())
-failed = False
-for tag in tags:
-    out = subprocess.run(["docker", "image", "inspect", "--format",
-                          "{{.Os}}/{{.Architecture}} {{.Id}}", tag],
-                         capture_output=True, text=True)
-    platform, _, image_id = out.stdout.strip().partition(" ")
-    ok = (out.returncode == 0 and platform == "linux/amd64"
-          and image_id in (manifest["images"].get(tag), manifest["config_ids"].get(tag)))
-    print(f"{'OK  ' if ok else 'FAIL'} {tag}")
-    failed |= not ok
-if failed:
-    raise SystemExit(1)
-print("四镜像与 manifest.json 一致")
-PY
-```
-
-预期四行均为 `OK` 且末行输出一致；出现 `FAIL` 或非零退出码时停止安装，按第 13 节反馈。等价的手工方式是逐条执行
-
-```bash
-docker image inspect --format '{{.Id}}' regulatory-review-frontend:goc
-docker image inspect --format '{{.Id}}' regulatory-review-backend:goc
-docker image inspect --format '{{.Id}}' goc-auth-service:1.0.0
-docker image inspect --format '{{.Id}}' document-processing-service:offline-review-aa57d2e90b5c
-```
-
-并与 `cat manifest.json` 的 `images`/`config_ids` 输出比对（两键取值不同属正常，见第 1 节）。打包时已强制 `linux/amd64`（manifest 的 `platform` 字段），上面的脚本已同时核对架构。
-
-**升级场景注意**：升级须先完成第 9 节第 1～4 步（前置核对、暂停写入、备份、旧标签改名），再做本节 `docker load`（同名标签会被新镜像覆盖，旧 ID 只能改名保留）。
-
-## 4. 准备外接 PostgreSQL
-
-平台使用外部 PostgreSQL（建议 15 及以上），由现场数据库管理员按现场规范准备：
-
-- **全新安装**：准备一个空库和具备建表权限的账号（首次启动会执行迁移建表）。
-- **升级**：沿用原库与原账号，不重建、不清空。
-
-账号与连接要求：
-
-- 数据库主机必须能从服务器上的容器访问。**不要填 `127.0.0.1` 或 `localhost`**——容器内回环地址指向容器自身。数据库与平台同机时，填服务器自身 IP，并确认 PostgreSQL 监听该地址、访问控制放行该来源。
-- 平台连接串格式：`postgresql+psycopg://用户名:编码后的密码@数据库主机:5432/库名`。密码中的 `@ : / ? # %` 等特殊字符须做百分号编码（如 `@` → `%40`）。
-- 记录完整连接串备用，但它属于凭证，不要写进任何反馈或日志（见第 13 节）。
-
-## 5. 生成配置（init_env.py）
-
-> **R2 旧包专用**：本节与 5.1 仅对应 R2 旧包。R3（`0bb9d94`）新装时 `init_env.py` 增加第三个输入「GOC findUserByToken 完整地址（不带参数）」并自动生成 `REVIEW_ENVIRONMENT_ID` 与 `REVIEW_GOC_SOURCE_SHA256`，不再手改地址；`REVIEW_PROJECT_NAME` 按 Compose 实际项目名传入，第一次 upgrade 绑定。见开头速查。
-
-先解压目录进入 `deploy`，执行一次初始化：
-
-```bash
-cd deploy
-python3 init_env.py
-```
-
-| 提示 | 输入 |
+| 命令 | 用途 |
 | --- | --- |
-| PostgreSQL 连接串 | 第 4 节的完整连接串；**输入时屏幕不回显** |
-| 服务器 IPv4 | 平台对外服务地址（临时直连形态填服务器 IP；只在本机验证可直接回车） |
+| `python3 install.py --init` | 生成包外私有 `site.ini`（0700 目录、0600 文件）；已存在则不覆盖并以非零退出 |
+| `python3 install.py` | 新装：校验包与镜像 → 核库 → 迁移 → 启动 → 自检，输出三状态（第 6 节） |
+| `python3 install.py --check` | 只读预检：主机版本、端口与网段冲突、磁盘、配置合法性、镜像在位数量；**不导入、不创建容器、不连接数据库** |
+| `python3 install.py --config '<路径>'` | 指定另一份私有配置（可与其余命令组合） |
+| `python3 install.py --upgrade` | 旧版升级：核对旧部署 → 沿用原库与密钥 → 迁移 → 受限启动（第 8 节） |
+| `python3 install.py --activate` | 升级受限核验通过后开放业务；存在未放行待办时拒绝并保持受限 |
+| `python3 install.py --reconfigure` | 显式应用 `site.ini` 变更（先列出变化字段名，见下） |
 
-脚本把配置写到 `~/.config/regulatory-review/review.env`（权限 0600），并自动生成三个密钥：设置加密密钥、文档服务调用凭证、GOC 调用密钥。**请备份该文件且勿外传。** 再次执行不会覆盖已有文件；升级部署不要运行本脚本（脚本会拒绝覆盖，属预期）。
+重跑与保护规则：
 
-如需指定路径：`python3 init_env.py --output /现场私有目录/review.env`，并把下文 `ENV_FILE` 指向该路径。
+- 同一环境同版本重跑只补未完成步骤并复核健康：不重复迁移、不清会话、不重建服务、不重置密钥。
+- 配置文件被修改后，普通运行会**列出变化字段名并停止**；核实无误后用 `--reconfigure` 应用允许变更的项。环境标识、项目名、数据库、GOC 地址、入口网段与升级组不可重配；确需变更时联系交付方评估，**不要手改 `review.env`**。
+- 同一项目同一时刻只允许一个安装进程；另一解压副本并发执行会明确失败并保持原状。
+- 中断后重跑按真实数据库版本、镜像与容器状态继续，不凭进度记录跳过检查。
+- 失败时保留状态与脱敏诊断（退出码非零），不自动删除数据库、卷或旧镜像；未开始迁移时旧部署不受影响。
 
-### 5.1 填写 GOC 校验地址（必填）
+常见安装中断提示与处理：
 
-> **R2 旧包专用**：R2 需按下文手工编辑 `review.env`；R3 新装由 `init_env.py` 第三输入写入该地址并自动生成指纹，不再手工修改（见开头速查）。
-
-编辑 `review.env`，把 `GOC_VERIFY_URL=` 一行填为现场 GOC `findUserByToken` 校验接口的完整地址，形如：
-
-```dotenv
-GOC_VERIFY_URL=https://<goc-主机>/user/passport/findUserByToken
-```
-
-格式要求：完整 http(s) 地址，不含查询串、`#`、空白；token 由服务自动以 `?token=` 追加。**内部出站优先 https**（平台到 GOC 的服务间出站调用优先加密传输），现场 GOC 未提供 https 时才改用 http。**该行留空时编排直接拒绝启动**；格式非法时 goc-auth 容器持续 `unhealthy`（见第 12 节）。
-
-### 5.2 选择入口形态（二选一，可先 B 后 A）
-
-**形态 B（临时 HTTP 直连，仅用于接入 Nginx 前的匿名冒烟）**：保持初始化默认即可（`TLS_ENABLED=false`、`PUBLISH_ADDRESS=<服务器 IP>`、`PUBLIC_ORIGIN=http://<服务器 IP>:8080`，不设 `FRONTEND_BEHIND_PROXY` 与 `NGINX_TRUSTED_CIDRS`）。此形态只做匿名冒烟（`/smc_api/health`、匿名页与 `/smc_api/auth/session`），**不用真实 token**：不把 http 直连地址登记进 GOC 菜单、不发起真实登录（明文 HTTP 会暴露 snc-token）。真实登录与正式使用统一在形态 A 经 HTTPS 入口进行；此形态 Cookie 无 Secure 标志。
-
-**形态 A（正式形态：同机 HTTPS Nginx 统一入口）**：编辑 `review.env` 为以下五行（模板中 `# FRONTEND_BEHIND_PROXY=false`、`# NGINX_TRUSTED_CIDRS=` 两行去掉注释并改值；`PUBLIC_ORIGIN` 替换初始化写入的值；初始化填过服务器 IP 时把 `PUBLISH_ADDRESS` 改回 `127.0.0.1`）：
-
-```dotenv
-TLS_ENABLED=false
-FRONTEND_BEHIND_PROXY=true
-NGINX_TRUSTED_CIDRS=172.30.249.1/32
-PUBLIC_ORIGIN=https://<GOC 入口地址>
-PUBLISH_ADDRESS=127.0.0.1
-```
-
-| 参数 | 说明 |
+| 提示（节选） | 处理 |
 | --- | --- |
-| `TLS_ENABLED=false` | TLS 由现场入口 Nginx 终结，平台保持 HTTP 监听。缺省为 HTTPS，必须显式写 false。 |
-| `FRONTEND_BEHIND_PROXY=true` | 声明入口在外置 Nginx。必须与 `TLS_ENABLED=false` 同时设置。 |
-| `NGINX_TRUSTED_CIDRS` | 前端信任的入口来源。同机 Nginx 经宿主端口转发，前端看到的来源是编排 ingress 网段的网关；默认编排为 `172.30.249.1/32`（若自定义过 `INGRESS_PREFIX` 则为 `<前缀>.1/32`），该网关值仅按默认编排举例，以现场实际 ingress 网关为准（可用 `docker network inspect regulatory-review_ingress` 核对）。只填精确网段：填错会导致经入口的请求全部 400；填宽网段会让伪造的转发头生效，影响限速与来源判定。 |
-| `PUBLIC_ORIGIN` | 浏览器实际访问的完整来源：协议 + 主机 + 端口（443/80 默认端口时省略），**无路径、无结尾斜杠**。必须与浏览器地址、菜单登记地址完全一致，否则平台返回 400。 |
-| `PUBLISH_ADDRESS=127.0.0.1` | 平台端口只绑定本机，外网唯一入口是 Nginx。`PUBLISH_PORT` 保持默认 8080（与第 7 节片段的 `proxy_pass` 对应）。 |
+| 数据库状态与安装记录不符 | 核对原库、版本与备份；新装目标必须是可初始化的空专用库 |
+| 回环端口 8080 被占用 | 释放端口或核实是否已有实例占用后重跑 |
+| 拒绝覆盖不匹配的镜像 `<标签>` | 现有同名镜像内容与清单不符，停止并按第 12 节反馈 |
+| 入口子网冲突 | 与其他容器网段重叠时改 `INGRESS_PREFIX`（新装）或核实原网段（升级） |
+| 配置变更字段 `<字段名列表>` | 核对列表后用 `--reconfigure`；不可重配字段出现时停止变更 |
 
-修改任何环境后，用第 6 节命令重建相关容器生效（`restart` 不加载新编排）。
+## 6. 新装流程与结果三状态
 
-### 5.3 可选配置
+1. 校验并解压（第 0 节步骤 1）。
+2. `python3 install.py --init`，填 9 项必填值；可选先跑 `python3 install.py --check`。
+3. `python3 install.py`。过程依次输出阶段：预检 → 导入 → 核库 → 迁移 → 启动，任一步失败即停止并保留状态。
+4. 按第 7 节接入 Nginx 并登记菜单，配好后重跑 `python3 install.py` 复核（只补检查，不重建）。
 
-`deploy/.env.example`（初始化时已并入 `review.env`）中注释项按需启用：外部台账专用凭证（`AUTH_ASSET_LEDGER_TOKEN` 等）、自定义网段（`INGRESS_PREFIX`、`SETTINGS_ALLOWED_CLIENT_CIDRS`）、文档服务锁定、Markdown 展示开关。模板中构建相关条目（如 `NPM_REGISTRY`）在本离线包不适用，仅构建机使用。
+结果三状态（每次运行都会重新展示）：
 
-## 6. 校验编排并启动
+| 状态 | 安装输出 | 含义 |
+| --- | --- | --- |
+| 应用 | `应用已安装 active <数据库版本>` + 五行 `<服务> healthy` | 五容器健康，数据库版本（新装迁移至 `20261214_02`）、运行参数与清单一致 |
+| Nginx 外部入口 | `外部 HTTPS 入口 已验证` 或 `待配置或核验，请检查 Nginx、DNS 和证书` | 入口未配置时单列「应用已安装，入口待配置」，应用本身不受影响 |
+| 现场联调 | `现场 GOC 与 AIOS 联调待验证。未触发推理。菜单地址 <PUBLIC_ORIGIN>/smc/?isAddShsncToken=true` | 真实 GOC 登录与真实 AIOS 调用到现场验证，健康自检不视为通过 |
 
-```bash
-cd "$HOME/goc-delivery/deploy"   # 示例路径：把引号内整串替换为实际解压目录，引号保留
-ENV_FILE="$HOME/.config/regulatory-review/review.env"
-review_compose() { docker compose -f compose.yaml --env-file "$ENV_FILE" "$@"; }
+安装后验证清单（第 6 项起属主动联调，需现场 GOC 环境；登录一律从菜单进入，不复制 Cookie 伪造登录态）：
 
-review_compose config --quiet
-review_compose config --images
-```
+| # | 操作 | 预期 |
+| --- | --- | --- |
+| 1 | 安装输出与 `docker ps -a --filter 'label=com.docker.compose.project=regulatory-review'`（改过项目名请替换过滤值） | 五容器均 `Up (healthy)` |
+| 2 | `curl -sS -w '\nHTTP %{http_code}\n' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 127.0.0.1' -H 'Host: <PUBLIC_ORIGIN 去掉 https://>' http://127.0.0.1:8080/smc_api/health` | 200 `{"service":"regulatory-review","status":"ok"}` |
+| 3 | 入口配置后：`curl -sS -w '\nHTTP %{http_code}\n' "https://<入口地址>/smc_api/health"` | 200 同上 |
+| 4 | 无现存会话的浏览器打开 `{PUBLIC_ORIGIN}/smc/` | 显示「当前未登录本平台」并提示从 GOC 菜单进入；页面无密码输入 |
+| 5 | `{PUBLIC_ORIGIN}/smc_api/auth/session` | `{"state":"anonymous"}` |
+| 6 | 从 GOC 菜单进入 | 自动建档登录，界面显示 GOC 姓名；地址栏立即净化为 `/smc/`（无 token 参数） |
+| 7 | 另一标签由第二位用户从菜单进入后退出 | 换人生效；退出回匿名；门户登录状态不受影响 |
+| 8 | 按第 10 节命令抽查日志 | 无 token、密钥、Cookie 明文 |
+| 9 | 设置页「文档解析服务」连接测试 | 返回 `ok`（地址与调用凭证已自动配置） |
+| 10 | 设置页 AIOS 状态展示 | 显示配置状态与最近一次试调结果和时间；打开页面与轮询不触发推理 |
 
-`-f compose.yaml` 固定使用包内编排，不读取部署目录中可能残留的旧 compose/override 文件。`config --quiet` 静默通过即插值与编排合法；`config --images` 的输出必须逐行等于第 1 节的四个完整镜像标签，出现 `:local` 或其他标签说明 shell 导出或 env 文件存在镜像覆盖变量（`PLATFORM_FRONTEND_IMAGE`、`PLATFORM_BACKEND_IMAGE`、`GOC_AUTH_IMAGE`、`DOCUMENT_SERVICE_IMAGE`），删除或注释后再查。**全新安装**先迁移再启动（迁移 `run` 加 `--pull never`，镜像缺失直接报错、绝不联网补拉）：
+## 7. 接入同机 HTTPS Nginx
 
-```bash
-review_compose run --no-deps --rm --pull never backend python scripts/manage_database.py upgrade
-review_compose run --no-deps --rm --pull never backend python scripts/manage_database.py check
-```
-
-**升级部署**在第 9 节内执行同样两条命令，此处跳过。**启动前边界（R2）**：R2 未接 AIOS。启动前先按现场安全规定隔离本服务器的模型直连出口与后台外发任务（审核、摘要、预填、通知、试调）；不能隔离直连或后台时保持停服，不启动。仅停前端容器不能阻止后台任务消费。
-
-随后启动（不构建、不联网拉取镜像）：
-
-```bash
-review_compose up --no-build --pull never -d --wait
-review_compose ps
-```
-
-预期 `frontend`、`backend`、`goc-auth`、`document-service` 均为 `healthy`（`running`）。注意在支持隐藏输入的终端外执行时避免同名环境变量覆盖文件配置；配置文件保持 0600。
-
-| 启动异常 | 处理 |
-| --- | --- |
-| `config`/`up` 报变量缺失（点名 `GOC_VERIFY_URL`、`GOC_AUTH_CLIENT_KEY`、`DATABASE_URL`、`PUBLIC_ORIGIN`、`SETTINGS_ENCRYPTION_KEY` 等） | 编排在插值阶段即拒绝，容器未创建。按报错补齐 `review.env` 后重来。 |
-| `goc-auth` 一直 `unhealthy` | `review_compose logs --tail=50 goc-auth`；503 `SERVICE_NOT_CONFIGURED` 说明 `GOC_VERIFY_URL` 格式非法（含查询串、缺主机等），修正后 `up` 重建。 |
-| `backend` `unhealthy` | 健康探针同时探测数据库：核对第 4 节连接串与网络可达性；`review_compose logs --tail=50 backend`。 |
-| 端口被占用 | 默认发布 `127.0.0.1:8080`；改 `PUBLISH_PORT` 时同步改 `PUBLIC_ORIGIN` 端口与 `nginx-goc.conf` 的 `proxy_pass`。 |
-
-## 7. 接入同机 HTTPS Nginx（形态 A）
-
-本包交付的 `deploy/nginx-goc.conf` 是 include 片段，并入现场 GOC 门户站点的 `server` 块（该块已有 TLS 证书与监听）：
+TLS 在入口 Nginx 终止：平台侧由安装器固定为 HTTP 监听（`TLS_ENABLED=false`、`FRONTEND_BEHIND_PROXY=true`）并只发布 `127.0.0.1:8080`，这些值写入私有 `review.env`，现场核对即可、不要修改。把包内 `deploy/nginx-goc.conf` 引入现场 GOC 门户站点的 `server` 块（该块已有 TLS 证书与监听）：
 
 ```nginx
 # 现场 GOC 门户 server 块内
@@ -289,22 +189,22 @@ include /现场路径/nginx-goc.conf;
 nginx -t && nginx -s reload
 ```
 
-片段已自带以下行为，现场不要改动：
+片段已固化以下行为，现场不要改动：
 
-- 只匹配 `^/smc(?:_api)?(?:/|$)`：`/smc/` 转发页面与静态资源，`/smc_api/` 转发接口；门户自身其余路径不受影响，平台内部 `/api` 前缀不对外暴露。
-- `proxy_pass http://127.0.0.1:8080`：与 `PUBLISH_PORT` 默认值对应；若改过端口，同步改这一行。
-- 透传 `Host`（含端口）；以 `$remote_addr` 覆盖 `X-Forwarded-For`、以 `$scheme` 覆盖 `X-Forwarded-Proto`（浏览器伪造的转发头一律不生效），清空 `Referer`，关闭请求/响应缓冲，读超时 600 秒。
-- **对这两个前缀关闭访问日志**（`access_log off`）：GOC 菜单回调网址的查询串含 snc-token，任何记录完整请求的日志都会落 token。不要为 `/smc` 前缀重新开启含 `$request`/`$args` 的访问日志；站点其他位置的日志不受影响。
+| 行为 | 说明 |
+| --- | --- |
+| 仅匹配 `^/smc(?:_api)?(?:/|$)` | `/smc/` 转发页面与静态资源，`/smc_api/` 转发接口；门户自身其余路径不受影响，平台内部 `/api` 前缀不对外暴露 |
+| `access_log off` | GOC 菜单回调网址的查询串含 snc-token；**不要为这两个前缀重新开启含 `$request`/`$args` 的访问日志**，站点其他位置不受影响 |
+| `proxy_pass http://127.0.0.1:8080` | 与安装器固定端口一致；该端口仅本机可达 |
+| 透传 `Host`，以本机值覆盖 `X-Forwarded-For` / `X-Forwarded-Proto` | 浏览器伪造的转发头不生效；平台要求 `Host` 与 `PUBLIC_ORIGIN` 一致 |
+| 清空 `Referer`、关闭请求/响应缓冲、读超时 600 秒、`client_max_body_size 0` | 支持大材料上传与长耗时请求 |
 
 现场负责的事项：
 
-- **TLS**：使用现场入口既有证书，覆盖浏览器访问入口用的域名/IP；若入口为自签内网证书，需提前在用户终端信任。
-- **来源限制**：平台不做浏览器来源限制，登录后所有 GOC 用户同权，入口即权限边界。请在入口 Nginx（allow/deny）或防火墙上限制可访问 `/smc/` 与 `/smc_api/` 两个前缀（片段同时匹配二者）的来源网段，并保持 8080 端口仅本机可达。
-- **Host 一致**：片段透传浏览器 `Host`，平台要求其与 `PUBLIC_ORIGIN` 一致；用户从 IP 和域名两种地址访问会造成 400，请固定一种并同步菜单登记。
-
-若入口 Nginx 与平台不同机（非本手册主线）：`NGINX_TRUSTED_CIDRS` 填 Nginx 主机地址的 `/32`，`PUBLISH_ADDRESS` 改为本机对外可达地址，并只对该 Nginx 主机放行平台端口。
-
-## 8. 登记 GOC 菜单入口
+- **TLS**：使用入口既有证书，覆盖浏览器访问用的域名/IP；若为自签内网证书，提前在用户终端信任。
+- **来源限制**。平台会检查 Host、代理转发头和写请求的 Origin。所有 GOC 用户同权，设置页还受允许来源网段约束。请在入口 Nginx 或防火墙限制两个前缀的来源网段，并保持 8080 端口仅本机可达。
+- **Host 一致**：固定用域名或 IP 一种地址访问并同步菜单登记；两种地址混用会被平台拒绝（400）。
+- **`NGINX_TRUSTED_CIDRS` 核对**：填前端实际看到的代理来源。默认编排 ingress 网关为 `172.30.249.1/32`（自定义 `INGRESS_PREFIX` 时为 `<前缀>.1/32`），可用 `docker network inspect '<项目名>_ingress'`（只读）核对实际网关。填错过窄会导致经入口的请求全部 400；填过宽会让伪造的转发头生效，影响限速与来源判定。
 
 在 GOC 门户把本平台应用地址登记为：
 
@@ -312,368 +212,164 @@ nginx -t && nginx -s reload
 {PUBLIC_ORIGIN}/smc/?isAddShsncToken=true
 ```
 
-用户从 GOC 菜单进入后，门户跳转到该地址并附 `snc-token` 参数，平台自动换取会话完成登录。浏览器直接打开 `{PUBLIC_ORIGIN}/smc/` 时，未过期会话直接恢复工作台；无会话则显示「当前未登录本平台」并提示从 GOC 菜单进入。本平台没有本地密码登录与管理员账号；退出（页面右上角）只退出本平台，不影响门户状态；换人可由下一位用户直接从菜单重新进入，前一会话立即失效。
+安装完成输出会直接给出该地址。用户从菜单进入后自动换取平台会话；浏览器直接打开 `{PUBLIC_ORIGIN}/smc/` 时，未过期会话恢复工作台，无会话则提示从菜单进入。本平台没有本地密码登录与管理员账号；退出只退出本平台，换人由下一位用户直接从菜单重新进入，前一会话立即失效。
 
-## 9. 已有部署升级（保留项目名、卷与密钥）
+> 本版安装器按同机 Nginx 设计（仅发布 `127.0.0.1:8080`）。入口 Nginx 与平台不同机属例外场景，请先联系交付方评估，不要自行改 `review.env` 放宽发布地址。
 
-> **R2 旧包专用**：本节仅对应 R2 旧包之间的既有部署升级；R3 当前无现场升级或部署。未来从 R2 受控升级到 R3 时，环境绑定三项须在**首次绑定前**生成：`REVIEW_ENVIRONMENT_ID` 用 `secrets.token_hex(16)`，`REVIEW_GOC_SOURCE_SHA256` 用 `hashlib.sha256(GOC 校验地址.encode()).hexdigest()`，`REVIEW_PROJECT_NAME` 沿用 `-p` 原项目名，并保留全部旧配置；**禁止重新生成标识、直接改库或改绑定**。地址仅变时 goc-auth 启动即报 `GOC source fingerprint mismatch`，后端按环境、项目、指纹核对。见开头速查。
+## 8. 从 R2 升级
 
-适用于从旧版本纳管平台升级到本包。原则：**原项目名、卷、数据库、原密钥全部沿用；绝不执行 `docker compose down -v`。**
+原则：**旧编排只 stop、保留四容器五卷；原库、原配置与密钥全部沿用；绝不 `down -v`。** 首次升级以受限模式启动，业务保持关闭，直到显式激活。
 
-1. **前置核对**：在服务器执行 `docker compose ls`，记录旧部署的项目名与编排文件路径；`docker image inspect` 记录旧镜像 ID。本包编排固定项目名 `regulatory-review`；若旧项目名不同（例如早期手工项目），后文 `review_compose()` 定义改为 `docker compose -p <旧项目名> -f compose.yaml --env-file "$ENV_FILE" "$@"`，保证沿用旧卷。启动前用 `docker volume ls | grep <项目名>` 确认将复用的卷名。
-2. **暂停写入**：先停写再备份，保证备份内容此后不再变化。在旧部署目录用旧编排与旧配置执行 `docker compose --env-file <旧env> stop`（仅 stop，保留容器与卷）。旧 Windows 原生部署先按其原有流程停止。
-3. **备份**：写入停止后，按第 11.1 节完成全套备份（原 env、旧编排与证书、`pg_dump`、五个数据卷按现场可信流程、旧镜像改名）。
-4. **防覆盖**：对四个镜像标签逐一执行 `docker image inspect <标签>`，已存在的先改名备份（第 11.1 节第 5 条），再回到第 3 节导入新镜像并核对 ID。
-5. **沿用并补齐配置**：继续使用原 `review.env`（路径不变，`ENV_FILE` 指向它）。保留原有 `DATABASE_URL`、`SETTINGS_ENCRYPTION_KEY`、`DOCUMENT_SERVICE_DEFAULT_TOKEN`（**勿重新生成**）、原 `PUBLISH_*`/`TLS_*`/网段设置；**新增两行**：
-
-   ```dotenv
-   GOC_AUTH_CLIENT_KEY=<新随机 64 位十六进制>
-   GOC_VERIFY_URL=<现场 GOC 校验地址>
-   ```
-
-   密钥生成（现场终端，勿复用其他密钥，勿写进任何脚本或反馈）：
-
-   ```bash
-   python3 -c "import secrets; print(secrets.token_hex(32))"
-   ```
-
-   入口如切换为形态 A，同步按第 5.2 节调整三行入口配置。原 HTTPS 直连配置可以沿用；但接入外置 Nginx 时必须改为 HTTP 监听 + behind-proxy 组合。
-6. **换用包内编排**：把包内 `deploy/compose.yaml`、`deploy/listeners.yaml`、`deploy/nginx-goc.conf` 放入部署目录（`init_env.py`、`.env.example` 无需覆盖已有配置；本包编排新增 `goc-auth` 服务并要求 `GOC_AUTH_CLIENT_KEY`/`GOC_VERIFY_URL` 必填），执行 `review_compose config --quiet` 与 `review_compose config --images`——后者输出必须恰为四个交付标签；旧 env 中如有 `PLATFORM_FRONTEND_IMAGE`/`PLATFORM_BACKEND_IMAGE`/`GOC_AUTH_IMAGE`/`DOCUMENT_SERVICE_IMAGE` 镜像覆盖行，删除或注释（shell 导出同理）后再查。
-7. **迁移并启动**：
-
-   ```bash
-   review_compose run --no-deps --rm --pull never backend python scripts/manage_database.py upgrade
-   review_compose run --no-deps --rm --pull never backend python scripts/manage_database.py check
-   review_compose up --no-build --pull never -d --wait
-   review_compose ps
-   ```
-
-8. **验证**：按第 10 节全项核对，另加历史数据抽查：历史审核轮次、原件下载、报告与证据预览、台账同步、修改历史。升级迁移在 `platform_auth` 模式新增 `goc_sessions` 表（仅保存会话 Cookie 摘要、三个身份字段与到期时间），历史账号与旧表数据不动；旧版浏览器书签需更新为 `{PUBLIC_ORIGIN}/smc/` 入口。
-
-## 10. 访问验证清单
-
-按顺序执行，全部通过再交付使用；第 12 项无历史报告时记「未验证」，如实记录，不视为异常，也不得写作「通过」：
-
-| # | 操作 | 预期 |
+| 步骤 | 操作 | 说明 |
 | --- | --- | --- |
-| 1 | `review_compose ps` | 四容器 healthy |
-| 2 | 完成登录测试后检查各层日志。先确认日志确有内容（`review_compose logs --since 30m \| wc -l` 输出大于 0），再统计关键字：`review_compose logs --since 30m 2>&1 \| grep -ci "snc-token"` | 预期计数为 0。grep 无匹配时退出码为 1。日志为空或计数 0 都不代表已脱敏；需在现场继续检查其他凭证、会话值和代理查询串是否已脱敏。 |
-| 3 | 服务器本机探针。形态 A：`curl -sS -w '\nHTTP %{http_code}\n' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 127.0.0.1' -H 'Host: <PUBLIC_ORIGIN 去掉 https://>' http://127.0.0.1:8080/smc_api/health`；形态 B 直连：`curl -sS -w '\nHTTP %{http_code}\n' -H 'Host: <PUBLIC_ORIGIN 去掉 http://>' http://127.0.0.1:8080/smc_api/health` | 200 `{"service":"regulatory-review","status":"ok"}`（`-w` 尾行回显 `HTTP 200`；与后端实际响应一致，同时验证数据库连通；`Host` 须与 `PUBLIC_ORIGIN` 一致，形态 A 的 `X-Forwarded-For` 须为单个合法 IP。不要手动复制会话 Cookie 冒充登录态测试，登录项一律走 GOC 菜单） |
-| 4 | `curl -sS -w '\nHTTP %{http_code}\n' "https://<入口地址>/smc_api/health"`（引号内占位符整串替换为实际入口地址；形态 B 无外部 HTTPS，本项记「不适用」） | 200 同上 |
-| 5 | 在无现存会话的浏览器窗口打开 `{PUBLIC_ORIGIN}/smc/` | 显示「当前未登录本平台」并提示从 GOC 菜单进入，页面无任何密码输入 |
-| 6 | `{PUBLIC_ORIGIN}/smc_api/auth/session` | `{"state":"anonymous"}` |
-| 7 | 从 GOC 菜单进入 | 自动登录，界面显示 GOC 姓名；地址栏被立即清理为 `/smc/`（无 `isAddShsncToken`、无 `snc-token`） |
-| 8 | 浏览器开发者工具核对 | Cookie `goc_review_session` 属性 `HttpOnly; SameSite=Lax; Path=/smc_api`，HTTPS 下含 `Secure`；页面响应头含 `Referrer-Policy: no-referrer` |
-| 9 | 在同一浏览器另一个标签页由第二位 GOC 用户从菜单进入 | 新身份生效，切回原标签时同步为第二位用户。请勿复制或传递 Cookie。 |
-| 10 | 页面退出 | 回到匿名；门户登录状态不受影响 |
-| 11 | 设置页「文档解析服务」连接测试 | 返回 `ok`（地址 `http://document-service:8000`，Token 已自动配置） |
-| 12 | 在禁止出站前提下核对既有报告与证据预览。**不发起任何试审、不上传任何材料**（含脱敏材料）：R2 未接 AIOS，任何场景都禁止试审调用旧模型或发送材料 | 既有报告与证据预览正常打开（文档服务限额 2 vCPU/2 GiB、单文件 40 MiB、PDF 300 页）；无历史报告时记「未验证」。正式合成审核只能在 R3 接入 AIOS 后进行 |
+| 1 | 先停入口，再停旧编排 | 先在入口 Nginx 摘除 `/smc/`、`/smc_api/` 两个前缀的转发并下线 GOC 菜单入口（移除 include 片段后 `nginx -t && nginx -s reload`），让新请求停止进入；随后等待在途任务自然结束（backend 日志无在途任务、无新增业务请求）。确认结束后，在旧部署目录执行 `docker compose -p '<旧项目名>' -f '<旧compose.yaml>' --env-file '<旧env>' stop`。只 stop：保留四容器（变为 exited）与五卷（`uploads` `outputs` `logs` `data` `settings`） |
+| 2 | 记录现状 | 项目名、五个卷名、旧镜像 ID、数据库迁移版本（R2 应为 `20261213_01`） |
+| 3 | 同批备份 | 写入停止后一次完成：数据库 `pg_dump -Fc`；五个数据卷按现场可信流程打包；旧 `review.env` 与旧编排/Nginx 配置；记录备份标识。**先演练恢复，再升级** |
+| 4 | 为 R3 建独立私有目录并填 `[upgrade]` 组 | R3 的 `site.ini` 必须放在与旧 env **不同的独立包外私有目录**（旧 env 不得位于该目录内，安装器会对同目录冲突报错）；用 `--init` 生成时经 `--config '<路径>'` 指定，**升级全程所有 `install.py` 命令都带同一个 `--config`**。`PREVIOUS_ENV_FILE`、`PREVIOUS_COMPOSE_FILE`（绝对路径）与 `BACKUP_REFERENCE` 三项成组；`PROJECT_NAME` 必须与旧项目一致；`DATABASE_URL`、`PUBLIC_ORIGIN`、`GOC_VERIFY_URL` 必须与旧值一致，否则安装器拒绝 |
+| 5 | `python3 install.py --config '<R3私有目录>/site.ini' --upgrade` | 安装器核对旧容器/卷归属与原配置（伪造或不符即停在迁移前），沿用原三把密钥并为 AIOS 新增内部密钥，把数据库迁移至 `20261214_02`（新增用户档案与 AIOS 隔离改动），随后**受限模式启动** |
+| 6 | 受限核验 | 核对健康检查、日志和待办计数。受限期间不能登录、浏览报告或提交合成材料。队列消费、历史补算、通知、台账同步与启动清理全部暂停。旧会话随迁移失效 |
+| 7 | 写入演练 | 在隔离副本（独立数据库、卷、私有目录）用同一包完成演练，通过后才激活生产 |
+| 8 | `python3 install.py --config '<R3私有目录>/site.ini' --activate` | 待办盘点 `blocking=0` 才放行；否则保持受限。激活后所有人从 GOC 菜单重新登录 |
 
-验证产生的任何材料先脱敏再外发（第 13 节）。
+**阻塞不开放**：未放行的历史待办（旧阻塞任务）保持隔离——不被自动消费、补发或通知，也不能从设置页解除；必须由现场明确决定放行范围后，经激活盘点确认无阻塞才开放。激活前业务写入始终关闭：除健康检查（`GET /` 与 `/smc_api/health`）外，其余请求一律返回 `503 UPGRADE_RESTRICTED`，不开放登录与业务页面。
 
-## 11. 备份与回滚
+升级相关说明：
 
-### 11.1 备份（升级前必做，回滚依据）
+- 前后端镜像标签从 `:goc` 变为 `:goc-r3`；`goc-auth-service:1.0.0` 与文档解析镜像标签未变且内容与 R2 相同，安装器发现内容不符会拒绝覆盖，不静默替换。
+- 升级写入被中断时，R3 私有目录可能出现 `review.env.next`（中断恢复检查点，0600 敏感文件）：**勿外发、勿手改、勿擅删**；按原命令（含同一 `--config`）重跑，安装器核对安装记录一致后自动接管恢复；无安装记录时该文件会在下次安装被安全覆盖。
+- 升级时 `[integration]` 与 `SETTINGS_ALLOWED_CLIENT_CIDRS` 留空＝沿用原配置，不会默默清空范围。
+- 历史审核数据不改归属；同名 `admin` 经 GOC 验票后只获得普通平台权限。
+- 升级任一步失败：保留状态与脱敏诊断，不自动删除数据库、卷或旧镜像；先按第 11 节评估回退，不要反复重试迁移。
 
-| 内容 | 命令/方式 |
+## 9. 现场联调要点
+
+安装成功只代表应用与入口就绪；以下各项由现场在真实环境逐项验证，分别签收。**任一影响身份、数据安全或结论正确性的事项未通过，暂停生产启用。**
+
+| 范围 | 要点 |
 | --- | --- |
-| 私有配置 | 复制 `review.env`（0600）到离线保管处；含全部密钥，勿进日志与反馈 |
-| 旧编排与证书 | 复制旧 `compose.yaml`/`listeners.yaml`/证书目录/现场 Nginx 配置 |
-| 数据库 | 在数据库主机执行 `pg_dump -Fc -U '<用户>' -h '<主机>' -p 5432 '<库名>' > review-$(date +%Y%m%d-%H%M).dump`（占位符连引号整体替换为现场值；按现场数据库流程） |
-| 数据卷 | 先 `docker volume ls`（必要时 `docker volume inspect`）确认五个原卷 `<项目名>_uploads/outputs/logs/data/settings`。**不得依赖本包尚未导入的交付镜像运行备份容器**，按现场可信流程在宿主机直接打包，示例（需 root）：`for v in uploads outputs logs data settings; do tar czf "volume-$v-$(date +%Y%m%d).tgz" -C "$(docker volume inspect -f '{{.Mountpoint}}' <项目名>_$v)" .; done` |
-| 旧镜像 | 对将被覆盖的标签：`docker tag <旧标签> <旧标签>-backup-$(date +%Y%m%d)`（或 `docker image save` 离线留存）。备份标签统一为 `<旧标签>-backup-YYYYMMDD`，回滚（第 11.2 节）按同名标签恢复 |
+| GOC 登录 | 两名测试人员（代称用户A/用户B）验证同名复用、首次自动建档、权限一致、换登与退出；核实用户名大小写稳定性与上游 `userId` 是否出现/变更。同名异 ID 或 ID 被占用会得到 `409 GOC_IDENTITY_CONFLICT`，属预期保护，按现场账号规则核实 |
+| GOC 回调 | 菜单回调中 token 的 `+` 必须编码为 `%2B`；地址栏立即净化；旧书签地址需更新为 `{PUBLIC_ORIGIN}/smc/` |
+| AIOS 接入 | 服务地址与 CA 信任链、助手授权、服务身份、票据有效期（默认 3600 秒）；建会话与结束事件符合约定；助手无工具、无自动执行、无跨会话记忆 |
+| AI 能力 | 用合成样本验证 JSON 结构、上下文与输出上限、并发（`AIOS_MAX_CONCURRENCY`）、限流与耗时；按实测调参，禁止悄悄裁掉材料 |
+| 故障边界 | 停止 aios-adapter 或现场 AIOS 后：登录、查历史、查看故障状态仍可用；业务任务明确失败并保留错误码，恢复后可单独重试 |
+| 容量 | 文档解析限额（40 MiB/300 页）与总超时按实测确认，不足时先调参再压测 |
 
-### 11.2 回滚步骤
+签收与记录：
 
-原则：先留存现状（升级后可能已有新增审核数据，先补一份 `pg_dump` 与卷备份），再回退；绝不使用 `down -v`。
+- 「应用 / Nginx 外部入口 / 现场联调」三状态分别签收；测试与生产分别注入参数，并核对五镜像摘要一致。
+- 一轮获准的代表性审核（合成材料）完整跑通后，再考虑开放真实业务。
+- 记录要素：环境、包摘要、阶段、时间、现象、请求 ID、错误码、预期与实测、是否恢复。**禁止附** token 值、Cookie 值、任何密钥、连接串、材料正文、提示词或 SSE 原文。
 
-- **未执行迁移**（容器已换、数据库未动）：
+## 10. 交给开发后的只读观察
 
-  ```bash
-  review_compose stop
-  docker tag regulatory-review-frontend:goc-backup-YYYYMMDD regulatory-review-frontend:goc   # 其余镜像同理，标签与第 11.1 节备份命名一致
-  # 恢复旧 compose.yaml/listeners.yaml 与旧 env
-  review_compose up --no-build -d --wait
-  ```
+在解压根目录执行下列只读命令。L4 会写入或撤销会话，L5 的连接测试会发起请求，这两项须在允许主动联调的环境中执行。只观察时跳过这些动作。
 
-- **已执行迁移**（数据库结构已变化）：先 `review_compose stop` 全部容器；数据库与数据卷**同步恢复**——按现场数据库流程恢复升级前的 `pg_dump` 备份，并同批把五个数据卷恢复为升级前备份（两者须取自同一次备份、成对恢复，避免库与卷状态错位），再按上一条恢复旧镜像与旧编排并启动。仅回退程序不能还原会话行为，库与卷的同步恢复不可省略。
-- 回滚后重启 R2 前，先按第 6 节启动前边界复核模型直连出口与后台任务隔离；不能隔离则保持停服。
-- 回滚后核对：旧版功能、原件与历史报告可访问、新增数据已单独留存；确认无误后再放开入口。
+**只读边界**：不执行 `stop`/`down`（尤其禁止 `down -v`），不删除镜像、卷、网络，不运行 `prune`；不直接操作数据库表；不提交材料、不发起业务审核（联调由现场负责人按第 9 节执行）；登录、换登、退出会写库（会话与档案），属主动联调，先与部署负责人确认；任何变更（改 `site.ini`、`--reconfigure`、迁移、回退）交回部署负责人执行。
 
-## 12. 现场核实项与错误码对照
-
-**真实 GOC 接口细节以现场实测为准**。如有字段差异，请按本节定位并按第 13 节反馈给交付方。
-
-### 12.1 错误码对照
-
-> **R2 旧包专用**：本表仅对应 R2 旧包。R3 新增报错：GOC 校验地址与 `REVIEW_GOC_SOURCE_SHA256` 指纹不符时，goc-auth 启动即报 `GOC source fingerprint mismatch`（容器退出、不接票据）；后端按环境、项目、指纹核对，不符时报「数据库与当前部署环境不匹配，已拒绝启动或升级」。见开头速查。
-
-| 位置 | 状态码 | 错误码/表现 | 含义 | 现场动作 |
-| --- | --- | --- | --- | --- |
-| 平台登录 | 400 | `AUTH_INVALID_INPUT` | 登录参数无效（token 含空白、缺失等）。**常见根因：GOC 回调未把 token 中的 `+` 编码为 `%2B`** | 记录回调参数名与 token 字符特征（**勿贴 token 值**），反馈交付方 |
-| 平台登录 | 401 | `GOC_TOKEN_INVALID` | GOC 判定 snc-token 无效 | 确认从菜单进入、token 未过期；核对 GOC 账号状态 |
-| 平台登录 | 429 | `AUTH_RATE_LIMITED` | 后端限流：同一来源 1 分钟内换登请求超过 120 次（**成功请求同样计数**；响应带 `Retry-After: 60`） | 等待 1 分钟再试；勿重试压测 |
-| 平台登录 | 502 | `GOC_BAD_RESPONSE` | GOC 响应与约定不符（字段名、业务码、重定向、压缩等） | 记录时间点与 `X-Request-ID`，反馈交付方核对字段映射 |
-| 平台登录 | 502 | `GOC_UNAVAILABLE` | goc-auth 连不上 GOC，或 GOC 返回 429/5xx | 用 12.2 探针确认出站连通（不调用真实校验接口）；GOC 返回 429/5xx 时向现场 GOC 管理员核实服务状态 |
-| 平台登录 | 503 | `AUTH_UNAVAILABLE` | goc-auth 配置错误，或平台与 goc-auth 密钥不一致 | 核对 `GOC_AUTH_CLIENT_KEY`（编排已自动把同值登记服务端，勿手动改动单侧）；查 `review_compose logs goc-auth` |
-| 平台登录 | 504 | `GOC_TIMEOUT` | GOC 验证超时（服务侧 5 秒、平台侧 8 秒总时限） | 确认 GOC 响应时长与网络时延 |
-| goc-auth 探针 | 503 | `SERVICE_NOT_CONFIGURED`（容器 unhealthy） | `GOC_VERIFY_URL` 缺失或格式非法 | 修正为完整 http(s) 地址、无查询串，重建容器 |
-| 前端入口 | 400 | `Invalid proxy origin` / `Invalid request host` | `NGINX_TRUSTED_CIDRS` 不符，或 `Host` 与 `PUBLIC_ORIGIN` 不一致 | 逐项核对第 5.2 节五行配置与 Nginx 透传 |
-| 平台 | 403 | `AUTH_ORIGIN_FORBIDDEN` | 请求 Origin 与平台当前地址不符 | 核对 `PUBLIC_ORIGIN` 与菜单登记地址一致 |
-| 平台健康 | 503 | `{"service":"regulatory-review","status":"unavailable"}` | 数据库不可达 | 按第 6 节数据库异常处理 |
-
-### 12.2 goc-auth 到 GOC 出站连通性探针（诊断 `GOC_UNAVAILABLE` 用）
-
-探针**不调用真实 GOC 校验接口**、不发送任何 token，也不输出或记录响应正文，只从 goc-auth 容器内确认到 GOC 主机的 DNS 解析与 TCP 连通：
+私有文件权限抽查（只读）：
 
 ```bash
-review_compose exec -T goc-auth python -c "
-import os, socket
-from urllib.parse import urlsplit
-u = urlsplit(os.environ['GOC_VERIFY_URL'])
-port = u.port or (443 if u.scheme == 'https' else 80)
-try:
-    socket.create_connection((u.hostname, port), 5).close()
-except OSError as error:
-    print('unreachable:', error)
-else:
-    print('reachable:', u.hostname, port)
-"
+stat -c '%a %U %n' ~/.config/regulatory-review ~/.config/regulatory-review/*
+# 预期：目录 700，site.ini / review.env / install.json 均 600，属主为部署用户
 ```
 
-输出 `reachable` 说明 goc-auth 容器到 GOC 主机的 DNS 与 TCP 链路可用；`unreachable` 或超时需检查 GOC 地址、DNS、防火墙与路由。GOC 应用层返回 429/5xx 不属网络连通问题，向现场 GOC 管理员核实，平台侧不做接口级探查。
-
-### 12.3 字段与行为核实清单（首次联调逐项记录进反馈）
-
-- 回调参数名实测：`snc-token` / `snc_token` / 其他；`isAddShsncToken` 的语义。
-- token 字符特征：是否含 `+` `/` `=` 等；GOC 是否已按 `%2B` 等百分号编码（**平台要求回调 URL 中的 `+` 必须编码为 `%2B`，否则登录报 `AUTH_INVALID_INPUT`**）。不要提供 token 本身。
-- GOC 校验响应字段名与稳定性：`username` 与 `userName` 是否并存、是否可能不一致；`alias`/`nickname` 是否存在；`userId` 的类型与取值；业务码 `msgCode`/`code` 成功值是否恒为整数 200，除 401/403 外是否有其他"token 无效"语义的业务码。
-- token 无效时 GOC 返回的 HTTP 状态分布（恒 200 + 业务码，还是出现 4xx/5xx）。
-- 当前适配按 `GET ?token=` 发起请求。请确认 GOC、代理及监控系统均已对查询串脱敏，并确认是否支持改用 POST 或请求头传递。
-- 现场访问要求：IP 白名单、证书信任、限流与建议超时；联调环境地址与有效/无效测试 token 的获取方式。
-
-### 12.4 TLS、日志与会话核对
-
-- 证书覆盖入口域名/IP，浏览器无告警；页面与接口同源全站 HTTPS。
-- Cookie 属性、`Referrer-Policy: no-referrer`、地址栏净化见第 10 节 #7～#8；token 不入浏览器存储（Cookie/localStorage/sessionStorage 均无）。
-- 会话有效期 8 小时，过期后回到匿名并要求从菜单重新进入。
-- 各层日志（入口 Nginx、frontend/backend/goc-auth/document-service 容器）均不含 snc-token、密钥、Cookie 值；反馈日志片段前先自行检查脱敏。
-
-## 13. 反馈模板（脱敏）
-
-问题排查与验收结论请按以下模板回传。**脱敏规则：不得包含 snc-token 或任何 token 值、Cookie 值、`GOC_AUTH_CLIENT_KEY` 等任何密钥、`DATABASE_URL`/连接串、`review.env` 内容；日志片段先删去上述内容；GOC 地址可只写主机名或网段。**
-
-```text
-站点/环境：
-日期：
-交付包文件名与 SHA-256 前 8 位：GOC-Linux-amd64-20261213-r2.zip /
-安装类型：新装 / 升级（原版本：____）
-
-步骤核对（是/否/不适用）：
-[ ] zip 与 tar 校验通过
-[ ] 四镜像 ID 与 manifest.json 的 images/config_ids 一致（linux/amd64）
-[ ] review_compose config --quiet 通过，config --images 与四标签一致
-[ ] 四容器 healthy（附 review_compose ps 输出）
-[ ] /smc_api/health 200（形态 A 经入口）
-[ ] 匿名页提示正常、无密码界面
-[ ] GOC 菜单进入登录成功（显示名：____）
-[ ] 换登/退出正常
-[ ] Cookie 属性与 Referrer-Policy 符合第 10 节
-[ ] 日志无 snc-token（grep 计数 0）
-[ ] 设置页文档服务测试 ok
-[ ] 既有报告与证据预览核对（禁止出站前提下；禁止试审与上传材料；无历史记录记「未验证」）
-
-问题记录（如有）：
-- 现象与时间点：
-- 状态码与错误码（如 AUTH_INVALID_INPUT / GOC_TOKEN_INVALID / GOC_BAD_RESPONSE /
-  GOC_UNAVAILABLE / GOC_TIMEOUT / AUTH_RATE_LIMITED / SERVICE_NOT_CONFIGURED /
-  Invalid proxy origin / AUTH_ORIGIN_FORBIDDEN）：
-- 相关容器日志片段（已脱敏）：
-- X-Request-ID（如可见）：
-
-GOC 侧信息（勿提供 token 本身）：
-- 回调参数名实测：snc-token / snc_token / 其他：____
-- token 是否含 + / = / 字符：____；GOC 是否按 %2B 编码：____
-- GOC_VERIFY_URL 主机（可脱敏）：____
-- 登录失败时 GOC 侧返回（如可得）：HTTP ____ 业务码 ____
-- 第 12.3 节其余核实项结论：
-```
-
-## 14. 交给开发后的运行检查（开发接手逐层观察）
-
-本节供接手已交付部署的开发人员在现场核对「系统现在是否正常运行」，逐层记录结果与异常所在服务，不改动配置与容器。其中 L1～L3、L5 为**只读观察**；L4 GOC 登录、换人与退出为**主动联调**——每次登录都会在数据库写入并撤销平台会话，不是只读操作，执行前先与部署负责人确认现场允许写会话。它与第 10 节分工不同——第 10 节是交付验收清单，本节是接手后的运行观察入口，结论按 14.4 模板脱敏回传。前提：该部署已按本手册安装并通过第 10 节验收。
-
-所有命令在包内 `deploy` 目录执行；新开终端先重述第 6 节定义（`review_compose` 即 `docker compose -f compose.yaml --env-file "$ENV_FILE" …`）：
+**L1 容器与编排**
 
 ```bash
-cd "$HOME/goc-delivery/deploy"   # 示例路径：把引号内整串替换为实际解压目录，引号保留
-ENV_FILE="$HOME/.config/regulatory-review/review.env"
-review_compose() { docker compose -f compose.yaml --env-file "$ENV_FILE" "$@"; }
+# 改过项目名时，把过滤值换成实际项目名
+docker ps -a --filter 'label=com.docker.compose.project=regulatory-review'
+docker compose ls   # 只读列出现有 Compose 项目
 ```
 
-**只读边界（操作前必读）**：
+正常：五容器均为 `Up (healthy)`。出现 `Exited` 或不明项目时先记录退出码与时间再反馈，不自行重启或清理。
 
-- 不执行 `docker compose stop`/`down`（尤其禁止 `down -v`），不删除镜像、卷、网络，不运行 `docker system prune` 等清理命令。
-- 不直接操作数据库（不手工增删改任何表）；会话与身份状态以接口和页面为准。
-- 不向系统提交任何材料（含脱敏材料）；**禁止发起任何试审**——R2 未接 AIOS，任何场景都禁止试审调用旧模型或发送材料，脱敏试审同样禁止。报告核对改为在禁止出站前提下打开既有报告与证据预览，无历史记录记「未验证」（第 10 节 #12 口径）。
-- 任何变更（改 `review.env`、重建容器、迁移、回滚）不属于本节范围；确需变更时先按第 11.1 节备份，再由部署负责人按第 5～6、9 节流程执行。
-- 登录一律从 GOC 菜单进入，不复制 Cookie、不用 `curl` 伪造登录态；两位测试账号记录为「用户A」「用户B」，不写真实姓名。
+**L2 健康探针（本机 + 外部）**：命令与预期同第 6 节 #2～#3。本机正常而外部不通 → 入口 Nginx（`nginx -t`、include 片段、证书）；本机 503 → 数据库链路。
 
-### 14.1 逐层检查
+**L3 匿名会话**：`{PUBLIC_ORIGIN}/smc_api/auth/session` 返回 `{"state":"anonymous"}`；入口页提示从菜单进入。
 
-**L1 容器与编排状态**
+**L4 GOC 登录、换人与退出**（主动联调，需现场允许写会话）：用户A 菜单登录（自动建档、显示姓名、地址栏净化）→ 另一标签用户B 进入（换人生效）→ 用户B 退出（回匿名，门户不受影响）。同名异 ID 得到 `409 GOC_IDENTITY_CONFLICT`；换人后旧标签页恢复上传被 `409 UPLOAD_SESSION_CHANGED` 拒绝，均为预期保护。
+
+**L5 链路观察**：设置页「文档解析服务」连接测试返回 `ok`；设置页 AIOS 状态只展示配置状态与最近一次试调结果/时间，打开与轮询不触发推理；试调结果仅存于后端内存，重启后显示未测。
+
+### 日志查看与脱敏
+
+按容器限范围查看（先列出本项目容器，再取实际容器名）：
 
 ```bash
-review_compose ps -a
+# 在解压根目录执行；改过项目名时把过滤值换成实际项目名
+docker ps -a --filter 'label=com.docker.compose.project=regulatory-review'
+CT='<实际容器名>'   # 取上一条输出中的容器名：frontend / backend / aios-adapter / goc-auth / document-service
+docker logs --tail 100 "$CT"
+docker logs --since 30m "$CT" 2>&1 | wc -l                  # 第一步：确认日志非空
+docker logs --since 30m "$CT" 2>&1 | grep -ci "snc-token"   # 第二步：预期 0（grep 无匹配时退出码 1 属正常）
 ```
 
-- 正常：`frontend`、`backend`、`goc-auth`、`document-service` 四行状态均为 `Up` 且含 `healthy`。`ps -a` 同时列出已退出的服务，出现 `Exited` 时先记录退出码与时间再排查，不自行重启或清理。
-- 异常先查：某服务 `unhealthy`/`exited` → 用 `review_compose logs --tail=50 <服务名>` 定向查看（见 14.2）。`goc-auth` 多为 `GOC_VERIFY_URL` 配置问题（第 6 节异常表）；`backend` 多为数据库连通（第 4 节）；`frontend` 先核对端口占用与编排（第 6 节）。列表出现不明项目或旧容器时记录并反馈，不自行清理；如需核对本机全部 Compose 项目，用 `docker compose ls`（只读）。
-- 可选（不做任何改动）：`review_compose config --quiet` 静默通过说明当前 `review.env` 与包内编排仍可一起解析；报变量缺失说明配置被改动过，交回部署负责人，观察者不代改。
-
-**L2 健康探针（本机 + 外部 HTTPS 入口；外部项仅形态 A）**
-
-先按第 5.2 节确认当前形态，再执行两级探针（第 10 节 #3～#4）。占位符均已带引号：执行前把引号内整串替换为实际值，引号保留，含空格或特殊字符也安全。
-
-```bash
-# 服务器本机（形态 A）：
-curl -sS -w '\nHTTP %{http_code}\n' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 127.0.0.1' \
-  -H 'Host: <PUBLIC_ORIGIN 去掉 https://>' http://127.0.0.1:8080/smc_api/health
-# 服务器本机（形态 B 临时直连）：
-curl -sS -w '\nHTTP %{http_code}\n' -H 'Host: <PUBLIC_ORIGIN 去掉 http://>' http://127.0.0.1:8080/smc_api/health
-# 外部 HTTPS 入口（仅形态 A；形态 B 无外部 HTTPS 入口，本项记「不适用」）：
-curl -sS -w '\nHTTP %{http_code}\n' "https://<入口地址>/smc_api/health"
-```
-
-- 正常：两级均为 200 `{"service":"regulatory-review","status":"ok"}`，`-w` 尾行回显 `HTTP 200`。
-- 异常先查：本机 503 `status":"unavailable"` → 数据库链路（backend 日志、第 4 节）；外部不通而本机正常 → 入口 Nginx（`nginx -t`、include 片段）与 `PUBLISH_ADDRESS:PUBLISH_PORT`；外部 400 `Invalid proxy origin`/`Invalid request host` → `NGINX_TRUSTED_CIDRS` 与 `Host`/`PUBLIC_ORIGIN` 一致性（第 12.1 节）。
-
-**L3 匿名会话**
-
-```bash
-# 形态 A（外部 HTTPS 入口）：
-curl -sS -w '\nHTTP %{http_code}\n' "https://<入口地址>/smc_api/auth/session"
-# 形态 B（无外部 HTTPS，在服务器本机直连）：
-curl -sS -w '\nHTTP %{http_code}\n' "http://127.0.0.1:8080/smc_api/auth/session"
-```
-
-- 正常：`{"state":"anonymous"}`（`-w` 尾行回显 `HTTP 200`）；且在无现存会话的浏览器窗口打开 `{PUBLIC_ORIGIN}/smc/` 显示「当前未登录本平台」并提示从 GOC 菜单进入（第 10 节 #5～#6）。
-- 异常先查：接口报错或非匿名 → backend（会话查询、数据库）；页面异常 → frontend（容器状态、浏览器缓存）。
-
-**L4 GOC 登录、换人与退出**（主动联调，非只读：登录、换登、退出都会在数据库写入并撤销平台会话；需现场 GOC 环境与两位测试账号、浏览器操作，执行前确认现场允许写会话）
-
-1. 用户A 从 GOC 菜单进入：自动登录，界面显示 GOC 姓名，地址栏立即净化为 `/smc/`（无 `isAddShsncToken`、无 `snc-token`）。
-2. 同一浏览器另一标签由用户B 从菜单进入：新身份生效，切回原标签时同步为用户B（第 10 节 #9）。
-3. 用户B 从页面右上角退出：回到匿名；门户登录状态不受影响（第 8 节）。
-
-- 正常：三步均如上；期间 `/smc_api/auth/session` 相应从已登录变为匿名。
-- 异常先查：登录失败按第 12.1 节错误码对照——`GOC_TOKEN_INVALID`/`GOC_TIMEOUT`/`GOC_UNAVAILABLE` 先看 goc-auth 与出站连通（第 12.2 节探针）；`GOC_BAD_RESPONSE` 记时间点与 `X-Request-ID` 反馈交付方；`AUTH_INVALID_INPUT` 先核对回调 `+` 编码；`AUTH_RATE_LIMITED` 等 1 分钟再试；退出后仍已登录 → backend 日志。
-- R2 边界：登录只写平台会话，不建本地用户档案；同一登录名重复登录不建档、也无冲突判定——同名自动建档与 `409 GOC_IDENTITY_CONFLICT` 属 R3 未来验收项（14.3），勿据 R2 行为下结论。所有 GOC 用户登录后权限相同。
-- 需复核 Cookie 属性、`Referrer-Policy: no-referrer` 与地址栏净化时，按第 10 节 #7～#8 执行；勿复制或传递 Cookie。
-
-**L5 报告与证据预览（链路观察）**
-
-- 操作：设置页「文档解析服务」连接测试（第 10 节 #11）；随后在禁止出站前提下打开既有报告与证据预览（第 10 节 #12 口径）。**不上传任何材料、不发起任何试审**（含脱敏试审）：R2 未接 AIOS，任何场景都禁止试审调用旧模型或发送材料。
-- 正常：连接测试返回 `ok`；既有报告与证据预览正常打开。无历史报告时本项如实记「未验证」，不代表链路异常，也不得写作通过。
-- 异常先查：连接测试失败 → backend 与 document-service 日志；既有报告打不开 → backend（文档服务限额 2 vCPU/2 GiB、单文件 40 MiB、PDF 300 页）。
-- 边界：本层只验证链路连通与既有报告可读，不构成 AI 能力验收；正式合成审核只能在 R3 接入 AIOS 后进行（见 14.3）。
-
-### 14.2 日志现场查看与排错
-
-按服务查看（用 `--tail`/`--since` 限范围，不要长时间无人值守地跟随输出）：
-
-```bash
-review_compose logs --tail=100 backend
-review_compose logs --tail=100 goc-auth
-review_compose logs --tail=100 document-service
-review_compose logs --tail=100 frontend
-review_compose logs --since 30m backend
-```
-
-对齐一次报错：记下错误响应中的 `X-Request-ID`（如返回）与时间点，再到各服务日志查同一时间点。入口 Nginx 对 `/smc` 前缀关闭访问日志（第 7 节），平台侧以容器日志为准；不要为取证在入口 Nginx 重新开启含查询串的访问日志。
-
-隐私自检（外发任何日志前必做；先确认日志存在，无结果不能代表脱敏）：
-
-```bash
-review_compose logs --since 30m | wc -l   # 第一步：确认日志确有内容，输出须大于 0
-review_compose logs --since 30m 2>&1 | grep -ci "snc-token"
-# 第二步：预期计数 0；grep 无匹配时退出码为 1，属正常
-```
-
-第一步输出为 0（日志为空）或第二步计数 0 都不代表已脱敏：先确认日志确有内容，再逐项人工检查疑似 Cookie 值、密钥、连接串、查询串与业务正文。计数非 0，或日志中出现上述明文时，先按 14.4 规则脱敏再外发。
+- 平台日志只允许：请求关联号、用途枚举、阶段、耗时、状态码与错误码；**不应出现**票据、密钥、Cookie 值、材料、提示词或模型输出原文。适配器同理：SDK 票据只出现在换票请求，不落日志。
+- 计数 0 或日志为空都**不代表已脱敏**：外发前逐项人工检查疑似 Cookie 值、密钥、连接串、查询串与业务正文。
+- 入口 Nginx 对 `/smc` 前缀关闭访问日志；不要为取证重新开启含查询串的日志。
+- 对齐一次报错：记录响应中的 `X-Request-ID` 与时间点，再到各服务日志查同一时间点。
 
 排错起点速查：
 
 | 症状 | 先看 | 常见原因 |
 | --- | --- | --- |
-| `goc-auth` unhealthy | goc-auth 日志 | `GOC_VERIFY_URL` 缺失或格式非法（503 `SERVICE_NOT_CONFIGURED`） |
-| `backend` unhealthy | backend 日志、第 4 节 | 数据库不可达或连接串问题 |
-| 登录 `GOC_UNAVAILABLE` | 第 12.2 节出站探针、goc-auth 日志 | 到 GOC 的 DNS/TCP 不通，或 GOC 侧 429/5xx |
-| 登录 `GOC_BAD_RESPONSE` | backend 日志 + `X-Request-ID` | GOC 响应与约定不符，反馈交付方核对 |
+| goc-auth unhealthy | goc-auth 日志 | `GOC_VERIFY_URL` 格式或源指纹不符（`503 SERVICE_NOT_CONFIGURED` / `GOC source fingerprint mismatch`，容器退出不接票据） |
+| backend unhealthy | backend 日志 | 数据库不可达或连接串问题 |
+| aios-adapter unhealthy | 适配器日志 | 配置未就绪：缺项、非法地址、无效限额、CA 不可读 |
+| 登录 `GOC_UNAVAILABLE` | goc-auth 出站连通 | 到现场 GOC 的 DNS/TCP 不通，或 GOC 返回 429/5xx |
+| 登录 `GOC_BAD_RESPONSE` | backend 日志 + `X-Request-ID` | GOC 响应与约定不符，反馈交付方核对字段 |
+| AI 调用 502 | backend 日志错误码 | `AIOS_UNAVAILABLE` / `AIOS_BAD_RESPONSE` / `AIOS_ACCESS_DENIED` |
+| AI 调用 429 / 504 | backend 日志 | 并发上限或总预算耗尽（`AIOS_MAX_CONCURRENCY` / `AIOS_TIMEOUT_SECONDS`） |
+| `409 GOC_IDENTITY_CONFLICT` | 登录响应 | 同名异 ID / 上游 ID 冲突，按现场账号规则核实 |
+| `409 UPLOAD_SESSION_CHANGED` | 前端提示 | 换人后旧标签页恢复被拒，属预期保护 |
+| 外部入口 400 | Nginx 与 `site.ini` | `NGINX_TRUSTED_CIDRS` 不符，或 `Host` 与 `PUBLIC_ORIGIN` 不一致 |
 | 上传/解析失败 | document-service、backend 日志 | 超限额（40 MiB/300 页）或解析异常 |
-| 页面/外部探针不通 | 入口 Nginx、`review_compose ps` | Nginx 配置或前端容器状态 |
 
-容器内只执行只读命令；唯一建议的容器内操作是第 12.2 节出站探针。
+## 11. 回退
 
-### 14.3 能力边界与未来验收项（R3）
+原则：先留存现状（停写并补一份 `pg_dump` 与卷备份），再回退；**全程禁止 `down -v`**；**严禁无条件恢复启动 R2**——R3 启动失败不代表迁移未发生，回退前必须先查真实数据库版本（由数据库管理员在原库执行 `SELECT version_num FROM public.alembic_version;`：`20261213_01` 或无该表＝未迁移，`20261214_02`＝已迁移）；数据库、五个数据卷、配置与密钥必须取自同一次备份、成对恢复，避免库与卷状态错位。
 
-本节观察对象是已交付的 R2 四容器包。下表能力 **R2 未包含**：不要在 R2 上执行，也不要据 R2 行为判定其通过；R3 是否实现、如何验收以 R3 交付包与届时手册为准，本手册不作断言。
+| 情况 | 步骤 |
+| --- | --- |
+| 确认升级未执行迁移，原库版本为 `20261213_01` | 保留现场供诊断，核实旧配置、原卷和镜像。仅在满足下方隔离要求后才可按旧编排启动 R2 用于诊断。若升级时查到空库或不明版本，先停止并核查数据库归属 |
+| 已迁移（真实版本为 `20261214_02`，无论 R3 启动成功、失败或已激活） | 先停写：停入口转发并停止 R3 容器，保留卷与私有文件（**`install.py` 没有 stop 命令**；在解压根目录执行 `docker compose -p '<项目名>' -f 'deploy/compose.yaml' --env-file '<R3私有目录>/review.env' stop`）。随后按现场流程恢复**同一次备份**的数据库与五个数据卷（同批成对），连同旧 `review.env`（内含原三把密钥）、旧编排配置与旧镜像一起复位；恢复库后由数据库管理员**显式作废 `platform_auth.goc_sessions`**（清空该表），防止备份里的旧会话复活、绕过菜单恢复登录。是否启动 R2 按下方隔离要求决定，不能证明隔离则保持停服 |
+| 已激活后 | 先停写、备份新增数据并确认差异处理，再按上一行恢复；禁止直接覆盖 |
 
-| 未来验收项（R3 范围） | 内容 | R2 现状 |
-| --- | --- | --- |
-| R3 五服务 | 新增 AIOS 适配器等共五个运行镜像及配套交付包 | 本包只有四容器 |
-| AIOS 真实一次合成审核 | 经适配器接入真实 AIOS 后，以获准的合成材料完成一次完整审核并现场签收 | R2 未接 AIOS，不作为 AIOS 合规运行版本，其输出不作为 AIOS 合规证据；正式合成审核只能在 R3 接好 AIOS 后进行 |
-| 安装器命令 | `python3 install.py --init/--check/--upgrade/--activate` 与 `site.ini` 单文件配置 | 包内无 `install.py`，本包按第 5～6 节 `init_env.py` + Compose 流程 |
-| 三种状态区分 | 安装结果分「应用 / Nginx 外部入口 / 现场联调」三态展示与分别签收 | R2 无对应输出，验收口径见第 10、13 节 |
-| 同名自动建档与身份冲突 | 同名建档、`409 GOC_IDENTITY_CONFLICT`、`X-Upload-Session-Tag` 双标签恢复 | R2 登录只建会话，无档案与冲突判定 |
+回退后核对旧版功能、原件与历史报告可访问、新增数据已单独留存，确认无误再放开入口。
 
-第 10 节 #12 的既有报告核对与本节 L5 只用于链路观察，均不等于上述任何一项验收通过。
+**恢复 R2 前的隔离要求（必读）**：R2 仍具备模型直连能力。启动 R2 前先隔离后台与直连出口：按现场安全规定封禁旧直连出口（宿主机防火墙/ACL），并停用审核、摘要、预填、通知与试调等后台任务；仅停前端容器不能阻止后台消费。**不能证明隔离有效时保持停服**，此时仅保留恢复出的数据与配置用于诊断。恢复 R2 仅用于受控恢复数据与诊断，不作为 AIOS 合规运行版本。
 
-### 14.4 观察结果反馈（脱敏）
+## 12. 反馈与脱敏
 
-**回传前必须删除**（出现即先脱敏再发送）：
+问题排查与联调结论按以下要素回传。**回传前必须删除**（出现即先脱敏再发送）：
 
-- 任何密钥与凭证：`GOC_AUTH_CLIENT_KEY`、`DOCUMENT_SERVICE_DEFAULT_TOKEN`、`DATABASE_URL`/连接串、`review.env` 的任何内容。
-- Cookie 值（含 `goc_review_session` 的任何取值），只可写属性名（如 `Secure`、`HttpOnly`）。
-- URL 查询串（尤其含 `snc-token` 的回调与菜单地址），只写路径与参数名（如 `/smc/?isAddShsncToken=true`）。
-- 业务正文：材料内容、报告正文、检查项明细、提示词与模型返回原文。
-- 真实姓名与 GOC 显示名：用「用户A/用户B」或岗位代称；GOC 地址可只写主机名或网段。
-- 日志片段先按上述规则删改；包文件名与摘要以前期校验记录为准（第 2 节）。
+- 任何密钥与凭证：`AIOS_SDK_API_KEY`、`AIOS_CLIENT_KEY`、`GOC_AUTH_CLIENT_KEY`、台账/只读集成令牌、`DATABASE_URL`/连接串、`site.ini` 与 `review.env` 的任何内容。
+- Cookie 值（只可写属性名，如 `HttpOnly`、`SameSite=Lax`）；URL 查询串（尤其含 snc-token 的回调与菜单地址，只写路径与参数名）。
+- 业务正文：材料内容、报告正文、检查项明细、提示词与模型返回原文、SSE 原文。
+- 真实姓名与 GOC 显示名：用「用户A」「用户B」或岗位代称；GOC/AIOS 地址可只写主机名或网段。
+
+记录模板（按需增减，全部脱敏后发送）：
 
 ```text
-观察对象：GOC-Linux-amd64-20261213-r2.zip（SHA-256 前 8 位：________）
-观察日期与时间（现场时区）：
-接手形态：形态 A（HTTPS Nginx 入口）/ 形态 B（临时 HTTP 直连）
+环境/日期：
+包文件名与 SHA-256 前 8 位：<包名>.zip /
+类型：新装 / 升级 / 激活 / 回退
 
-逐层结果（正常 / 异常 / 未执行，未执行注明原因）：
-[ ] L1 review_compose ps -a：四容器 Up/healthy（如列出 Exited，记录明细）
-[ ] L2 本机探针 /smc_api/health：200 ok
-[ ] L2 外部 HTTPS /smc_api/health：200 ok
-[ ] L3 匿名页提示与 {"state":"anonymous"}
-[ ] L4 GOC 菜单登录成功（测试账号代称：用户A）
-[ ] L4 换人（用户A→用户B）与退出正常
-[ ] L5 文档解析服务测试 ok
-[ ] L5 既有报告与证据预览核对（禁止出站前提下；无历史记录记「未验证」）
-[ ] 14.2 日志 grep snc-token 计数 0；未见密钥/Cookie/查询串/业务正文明文
-
-异常层补充：
+步骤核对（是/否/不适用）：第 6 节清单逐项 + 第 9 节对应分项
+异常记录：
 - 现象与时间点：
-- 涉及服务（frontend/backend/goc-auth/document-service）：
 - 状态码与错误码：
 - X-Request-ID（如可见）：
-- 日志片段（已按本节规则脱敏）：
+- 相关容器日志片段（已脱敏）：
 - 现场已尝试的排查与初步判断：
 ```
 
-结论只陈述已执行的检查与实际观察结果；未执行的层如实标注，不写「通过」。
+结论只陈述已执行的检查与实际观察结果；未执行的项如实标注，不写「通过」。
 
-## 15. 边界与说明
+## 13. 边界与说明
 
-- **真实接口未知**：真实 GOC 的回调参数、响应字段与业务码以现场实测为准；平台登录契约不变，字段级差异由交付方按既定口径调整，现场不做代码修改。
-- **无密码入口**：平台没有本地密码登录、没有管理员账号；唯一入口是 GOC 菜单。忘记登录或换人，都从 GOC 菜单重新进入。
-- **同权**：所有 GOC 用户登录后权限完全相同，平台不做角色区分；访问范围收敛靠入口来源限制（现场 Nginx/防火墙）与 GOC 账号本身。
-- **外网来源限制**：平台不限制浏览器来源网段；入口允许哪些来源访问，由现场入口配置决定。`PUBLISH_ADDRESS=127.0.0.1` 保证平台端口不直接暴露。
-- **R2 未接 AIOS，禁止试审**：任何场景都禁止发起试审（含脱敏试审），不让审核调用旧模型，也不向平台上传任何材料；报告核对以既有报告与证据预览为准，无历史记录记「未验证」。正式合成审核只能在 R3 接入 AIOS 后进行。
-- **AIOS 未变更**：本包不包含、也不改动任何 AIOS 组件。
-- 平台会话有效期 8 小时；退出仅退出本平台；历史数据在升级中不迁移不清理。
-- 本包不含数据库、Nginx 及其镜像、模拟服务、源码、证书、凭证或样本；遇到手册与现场实际不符时，以现场安全规定优先，并按第 13 节反馈。
+- 本手册是操作指引，不构成验收结论：三状态中「现场联调」与生产启用须按第 9 节分项签收，未签收前不对外开放。
+- 平台无本地密码入口、无角色管理；唯一入口是 GOC 菜单，所有 GOC 用户权限相同；访问范围收敛靠入口来源限制与 GOC 账号本身。
+- R3 已移除模型直连：所有 AI 调用经 aios-adapter 唯一出口，后端不持有上游 SDK 密钥；仅适配器可访问现场 AIOS。
+- 安装记录绑定项目、数据库、卷与 GOC 来源；禁止以重配绕过绑定，禁止手改 `review.env` 与 `install.json`。
+- 包内不含数据库、Nginx 及其镜像、证书、模拟服务与现场参数；遇到手册与现场实际不符时，以现场安全规定优先，并按第 12 节反馈。

@@ -35,7 +35,7 @@ ZIP 共 11 个成员，均带 SHA-256 清单（`manifest.json` 记录除自身�
 | `site.ini.example` | 只读配置样例（9 项必填值留空）。参与包内摘要校验，不得改动。 |
 | `review-images.tar`、`review-images.tar.sha256` | 五个运行镜像的 docker 归档及校验文件。 |
 | `manifest.json` | 平台/架构、五镜像 ID 与 config 摘要、成员 SHA-256。 |
-| `GOC-HANDOFF.md`、`goc-topology.svg` | R2 随包历史手册与拓扑图（R2 包口径，见其开头的版本适用范围）。 |
+| `GOC-HANDOFF.md`、`goc-topology.svg` | [R3 现场安装手册](GOC-HANDOFF.md)与[五服务拓扑图](goc-topology.svg)。 |
 | `deploy/compose.yaml`、`deploy/listeners.yaml`、`deploy/nginx-goc.conf` | 生产编排、监听形态选择器、外置 Nginx include 片段。 |
 | `deploy/init_env.py` | 仅作为安装器的内部校验模块随包分发，**不再单独运行**，也不再用它生成配置。 |
 
@@ -50,8 +50,8 @@ ZIP 共 11 个成员，均带 SHA-256 清单（`manifest.json` 记录除自身�
 先把 ZIP 与旁车 `.zip.sha256` 放同一目录，依次执行（ZIP 所在目录）：
 
 ```bash
-sha256sum -c <交付包>.zip.sha256
-unzip -q <交付包>.zip -d goc-r3
+sha256sum -c GOC-Linux-amd64-R3.zip.sha256
+unzip -q GOC-Linux-amd64-R3.zip -d goc-r3
 cd goc-r3
 ```
 
