@@ -1,6 +1,8 @@
 // The upload-session tag reaches the frontend only through the X-Upload-Session-Tag
 // response header. The session JSON must stay unchanged, and invalid/missing tags are
-// reported as an empty (unusable) tag rather than trusted.
+// reported as an empty (unusable) tag rather than trusted. Upload requests may later send
+// the same raw tag as the optional X-Expected-Upload-Session precondition (see
+// upload-session-precondition.test.mjs); the login/exchange body never carries it.
 //
 // Run: node --test frontend/tests/goc-upload-tag-api.test.mjs
 
@@ -80,7 +82,7 @@ const exchanged = await api.exchangeGocTokenWithTag('secret-token')
 assert.deepEqual(exchanged.session, sessionBody, 'the exchange JSON is unchanged')
 assert.equal(exchanged.uploadSessionTag, TAG, 'a successful exchange returns the new session tag')
 assert.deepEqual(JSON.parse(requests[0].data), { snc_token: 'secret-token' }, 'the token still travels in the body only')
-assert.equal(JSON.parse(requests[0].data).uploadSessionTag, undefined, 'the tag is never sent by the browser')
+assert.equal(JSON.parse(requests[0].data).uploadSessionTag, undefined, 'the token exchange body never carries the tag')
 
 // The conflict response (409) carries no tag and no session JSON.
 requests.length = 0

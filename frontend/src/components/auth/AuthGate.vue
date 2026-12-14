@@ -32,7 +32,7 @@
 
       <template v-else>
         <p class="mt-2 text-[13px] leading-5 text-slate-500">
-          {{ state === 'error' ? '暂时无法确认登录状态。' : '当前未登录本平台。' }}
+          {{ statusHint }}
         </p>
 
         <p
@@ -53,6 +53,9 @@
 
         <p v-if="entryBlocked" class="mt-3 text-xs leading-5 text-slate-500">
           请关闭本页后，从 GOC 菜单重新进入本平台。
+        </p>
+        <p v-else-if="state === UPLOAD_TAG_MISSING_STATE" class="mt-3 text-xs leading-5 text-slate-500">
+          平台会话仍然有效，无需重新登录；请确认代理已恢复下发上传会话标记后，点击“重新检查登录状态”。
         </p>
         <p v-else class="mt-3 text-xs leading-5 text-slate-500">
           本平台不提供本地密码登录；账号与权限以 GOC 为准。请从 GOC 菜单进入本平台。
@@ -137,6 +140,20 @@ const hasProblem = computed(() => state.value !== 'checking'
   && (Boolean(errorMessage.value) || state.value === 'error' || entryBlocked.value))
 const canRetry = computed(() => !entryBlocked.value && state.value !== 'authenticated' && !busy.value)
 
+// 已登录工作台会把登录门禁核验过的上传标记冻结在挂载点。代理没有下发标记时，
+// 新上传不会带 X-Expected-Upload-Session 前置条件，所以宁可暂不挂载工作台：
+// 这不是退出登录，也不是换登失败，后端会话仍然有效；只需重新查询会话等待代理修复。
+const UPLOAD_TAG_MISSING_STATE = 'tag-missing'
+const UPLOAD_TAG_MISSING_MESSAGE = '登录服务未返回有效的上传会话标记，请重试或联系管理员检查代理配置。'
+
+// 只有合法的 32 位小写十六进制标记才能冻结进工作台；缺失或不合法一律按“未就绪”处理。
+// 纯函数判定，测试可直接执行本段源码核对标记归一化与提示文案。
+function gateUploadTag(sessionTag, normalize) {
+  const tag = typeof normalize === 'function' ? normalize(sessionTag) : ''
+  if (!tag) return { ok: false, tag: '', message: UPLOAD_TAG_MISSING_MESSAGE }
+  return { ok: true, tag, message: '' }
+}
+
 function clearTransientError() {
   if (transientTimer !== null) {
     window.clearTimeout(transientTimer)
@@ -203,7 +220,18 @@ function applySession(session, sessionTag = '') {
     errorMessage.value = ''
     return false
   }
-  const nextTag = normalizeUploadSessionTag(sessionTag)
+  const tag = gateUploadTag(sessionTag, normalizeUploadSessionTag)
+  if (!tag.ok) {
+    // 已登录但标记缺失/不合法：先卸下工作台并清掉旧上传记录，绝不能用空标记挂载。
+    // 旧记录无法证明属于哪次登录，代理恢复后也不能拿它恢复这一次上传。
+    clearIdentity({ discardUploads: true })
+    forgetUploadSession()
+    state.value = UPLOAD_TAG_MISSING_STATE
+    notice.value = ''
+    errorMessage.value = tag.message
+    return false
+  }
+  const nextTag = tag.tag
   const previousIdentity = identityKey.value
   const previousTag = uploadTag.value
   const identityChanged = state.value !== 'authenticated' || previousIdentity !== session.identityKey
@@ -234,6 +262,11 @@ function publishAuthChange(kind) {
   } catch { /* 隐私模式下不可用 */ }
 }
 
+const statusHint = computed(() => {
+  if (state.value === UPLOAD_TAG_MISSING_STATE) return '登录已完成，但上传会话未就绪。'
+  return state.value === 'error' ? '暂时无法确认登录状态。' : '当前未登录本平台。'
+})
+
 async function exchangeEntry(token, { blocked = false, blockedMessage = '' } = {}) {
   const request = beginRequest('exchange')
   // 只要本次是 GOC 菜单带 token 进来，就视为一次新的登录事件，丢弃本标签页旧的上传恢复记录。
@@ -258,6 +291,8 @@ async function exchangeEntry(token, { blocked = false, blockedMessage = '' } = {
     entryBlocked.value = false
     applySession(session, tag)
     notice.value = ''
+    // 缺标记时工作台没有挂载，不能向其它标签页广播“登录成功”。
+    if (state.value === UPLOAD_TAG_MISSING_STATE) return
     publishAuthChange('login')
   } catch (error) {
     if (!isCurrent(request) || isCanceledRequest(error)) return
@@ -324,6 +359,10 @@ async function runSessionCheck({ initial = false, wasChecking = false } = {}) {
     }
     if (state.value === 'authenticated') {
       setTransientError(authErrorMessage(error))
+      return
+    }
+    if (state.value === UPLOAD_TAG_MISSING_STATE) {
+      // 标记缺失时后台查询失败只是还没恢复，不能把已登录用户说成匿名或已退出。
       return
     }
     if (initial || wasChecking) {

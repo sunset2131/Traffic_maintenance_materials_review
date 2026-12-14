@@ -52,8 +52,10 @@ export function observeBusinessAuthFailure(onFailure) {
 
 // 上传恢复记录归本次登录所有：后端在登录成功和会话查询的响应头返回
 // X-Upload-Session-Tag（随机 32 位小写十六进制，不参与认证）。
-// 它只在响应头里读取，不写进会话 JSON、不随请求发送、不落任何日志。
+// 它只从响应头读取，不写进会话 JSON、登录请求或本地日志；平台 UI 会把它
+// 作为下面上传接口的可选前置条件（X-Expected-Upload-Session）带在同源请求头里。
 const UPLOAD_SESSION_TAG_HEADER = 'x-upload-session-tag'
+const EXPECTED_UPLOAD_SESSION_HEADER = 'X-Expected-Upload-Session'
 
 function headerValue(headers, name) {
   if (!headers) return ''
@@ -130,15 +132,28 @@ export function fetchSettingsHistory(params, signal) {
   return api.get('/settings/history', { params, signal }).then((response) => response.data)
 }
 
+// 上传会话请求的可选前置条件：调用方传入本工作台创建上传时的合法标签，
+// 由这里统一放进同源上传请求头。标签为空或格式不符时不发送，兼容旧后端与
+// 代理未透传标签的环境；它绝不参与认证，也不进 URL、请求体或其它接口。
+function withUploadSessionPrecondition(uploadSessionTag, config = {}) {
+  const tag = normalizeUploadSessionTag(uploadSessionTag)
+  if (!tag) return config
+  return { ...config, headers: { ...(config.headers || {}), [EXPECTED_UPLOAD_SESSION_HEADER]: tag } }
+}
+
 // 材料投递走上传会话：先创建会话，再上传 ZIP。校验后服务端返回已入队任务或待确认清单。
 // 内容请求不是 multipart，也不要把整个文件读进 JSON；进度只能取 Axios/XHR 的上传回调。
-export function createReviewUpload(payload) {
-  return api.post('/review-uploads', payload).then((response) => response.data)
+export function createReviewUpload(payload, { uploadSessionTag = '', signal } = {}) {
+  return api.post(
+    '/review-uploads',
+    payload,
+    withUploadSessionPrecondition(uploadSessionTag, { signal }),
+  ).then((response) => response.data)
 }
 
 // 浏览器自行管理 Content-Length，这里不手动设置；signal 用于取消上传。
-export function uploadReviewContent(uploadId, file, { onProgress, signal } = {}) {
-  return api.put(`/review-uploads/${encodeURIComponent(uploadId)}/content`, file, {
+export function uploadReviewContent(uploadId, file, { onProgress, signal, uploadSessionTag = '' } = {}) {
+  return api.put(`/review-uploads/${encodeURIComponent(uploadId)}/content`, file, withUploadSessionPrecondition(uploadSessionTag, {
     timeout: 1800000,
     headers: { 'Content-Type': 'application/zip' },
     signal,
@@ -146,21 +161,32 @@ export function uploadReviewContent(uploadId, file, { onProgress, signal } = {})
       if (typeof onProgress !== 'function') return
       onProgress({ loaded: event.loaded || 0, total: event.total || file.size || 0 })
     },
-  }).then((response) => response.data)
+  })).then((response) => response.data)
 }
 
 // signal 用于身份切换/卸载时中止仍在途的恢复查询，避免旧会话的请求继续落地。
-export function fetchReviewUpload(uploadId, signal) {
-  return api.get(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000, signal }).then((response) => response.data)
+// uploadSessionTag 是记录/attempt 创建时冻结的标签；后端带头但不匹配时返回 409。
+export function fetchReviewUpload(uploadId, signal, uploadSessionTag = '') {
+  return api.get(
+    `/review-uploads/${encodeURIComponent(uploadId)}`,
+    withUploadSessionPrecondition(uploadSessionTag, { timeout: 15000, signal }),
+  ).then((response) => response.data)
 }
 
-export function cancelReviewUpload(uploadId, signal) {
-  return api.delete(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000, signal }).then((response) => response.data)
+export function cancelReviewUpload(uploadId, signal, uploadSessionTag = '') {
+  return api.delete(
+    `/review-uploads/${encodeURIComponent(uploadId)}`,
+    withUploadSessionPrecondition(uploadSessionTag, { timeout: 15000, signal }),
+  ).then((response) => response.data)
 }
 
 // 待确认上传的「继续预审」：POST 无请求体；202 返回与普通入队相同的任务响应，幂等重试返回同一任务。
-export function confirmReviewUpload(uploadId, signal) {
-  return api.post(`/review-uploads/${encodeURIComponent(uploadId)}/confirm`, undefined, { timeout: 15000, signal }).then((response) => response.data)
+export function confirmReviewUpload(uploadId, signal, uploadSessionTag = '') {
+  return api.post(
+    `/review-uploads/${encodeURIComponent(uploadId)}/confirm`,
+    undefined,
+    withUploadSessionPrecondition(uploadSessionTag, { timeout: 15000, signal }),
+  ).then((response) => response.data)
 }
 
 // 提取、监控这一族接口的范围参数：带 run_id 表示看该历史轮次，此时不再传单域，

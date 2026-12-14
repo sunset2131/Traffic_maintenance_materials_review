@@ -22,6 +22,9 @@ async function check(browser) {
   const recoveryHeaders = []
   let sessionUnavailable = false
   let exchanges = 0
+  let ticketCount = 0
+  let tagOverride
+  let busyAtPut = false
   let releasePut
   let holdPut
   const attemptHeaders = []
@@ -37,6 +40,7 @@ async function check(browser) {
       return route.fulfill({ status: 404 })
     }
     if (p === '/smc_api/auth/goc') {
+      ticketCount++
       const ticket = request.postDataJSON().snc_token
       if (ticket === 'conflict') {
         account = null
@@ -45,18 +49,28 @@ async function check(browser) {
       account = ticket
       tag = 'b'.repeat(32)
     }
+    if (p === '/smc_api/auth/logout') {
+      assert.equal(request.method(), 'POST')
+      account = null
+    }
     if (p.startsWith('/smc_api/auth/')) {
       exchanges++
       if (sessionUnavailable) return route.fulfill({ status: 503, json: { detail: { code: 'AUTH_UNAVAILABLE' } } })
       const json = account ? {
         state: 'authenticated', username: account, display_name: account, user_id: account === 'alice' ? '101' : '102',
       } : { state: 'anonymous' }
-      return route.fulfill({ json, headers: account ? { 'X-Upload-Session-Tag': tag } : {} })
+      const header = tagOverride ?? tag
+      return route.fulfill({ json, headers: account && header ? { 'X-Upload-Session-Tag': header } : {} })
     }
     if (p === '/smc_api/review-uploads' || p.includes('/review-uploads/active')) {
       uploads.push(request.method() + ' ' + p)
       attemptHeaders.push(request.headers()['x-expected-upload-session'])
       if (request.method() === 'PUT') {
+        if (busyAtPut) {
+          account = 'bob'
+          tag = 'b'.repeat(32)
+          return route.fulfill({ status: 429, json: { detail: { code: 'UPLOAD_BUSY' } } })
+        }
         await holdPut
         return route.abort('aborted')
       }
@@ -179,7 +193,11 @@ async function check(browser) {
   tag = 'a'.repeat(32)
   console.log('PASS session change between verification and DELETE does not trigger a follow-up lookup')
   // Hold the PUT open. Compare a valid cancellation with a missed change broadcast.
-  for (const switchUser of [false, true]) {
+  for (const scenario of ['normal', 'changed', 'busy']) {
+    account = 'alice'
+    tag = 'a'.repeat(32)
+    const attemptTag = tag
+    busyAtPut = scenario === 'busy'
     holdPut = new Promise(resolve => { releasePut = resolve })
     await a.goto(entry)
     await ready(a)
@@ -194,24 +212,54 @@ async function check(browser) {
       a.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith('/active/content')),
       a.getByRole('button', { name: '开始完整审核', exact: true }).click(),
     ])
-    const attemptTag = tag
-    if (switchUser) {
+    if (scenario === 'changed') {
       account = 'bob'
       tag = 'b'.repeat(32)
     }
     try {
-      await a.getByRole('button', { name: '取消上传', exact: true }).click()
+      if (!busyAtPut) await a.getByRole('button', { name: '取消上传', exact: true }).click()
       await a.waitForFunction(k => sessionStorage.getItem(k) === null, key)
     } finally {
       releasePut()
     }
     await a.waitForLoadState('networkidle')
     const expected = ['POST /smc_api/review-uploads', 'PUT /smc_api/review-uploads/active/content']
-    if (!switchUser) expected.push('DELETE /smc_api/review-uploads/active')
+    if (scenario === 'normal') expected.push('DELETE /smc_api/review-uploads/active')
     assert.deepEqual(uploads.splice(0), expected, 'only the original session may cancel the upload')
     assert.deepEqual(attemptHeaders.splice(0), expected.map(() => attemptTag))
-    console.log(switchUser ? 'PASS stale transfer stopped locally' : 'PASS same-session cancellation')
+    console.log('PASS in-flight upload:', scenario)
   }
+  for (const viaMenu of [false, true]) {
+    await seed(tag)
+    tagOverride = viaMenu ? 'malformed' : ''
+    const ticketsBefore = ticketCount
+    await a.goto(entry + (viaMenu ? '?snc-token=alice' : ''))
+    await a.waitForLoadState('networkidle')
+    assert.equal(await a.getByRole('button', { name: '投递纳管材料' }).count(), 0)
+    assert.match(await a.locator('.auth-checking [role=alert]').innerText(), /上传会话标记/)
+    assert.equal(await a.evaluate(k => sessionStorage.getItem(k), key), null)
+    tagOverride = undefined
+    await a.getByRole('button', { name: '重新检查登录状态' }).click()
+    await a.getByRole('button', { name: '投递纳管材料' }).waitFor()
+    assert.equal(ticketCount, ticketsBefore + Number(viaMenu), 'retry must not exchange a second ticket')
+    assert.deepEqual(uploads, [])
+  }
+  console.log('PASS missing and malformed tags block upload until authenticated retry')
+  await a.evaluate(() => history.pushState(history.state, '', '?view=synthetic'))
+  const beforeLogout = ticketCount
+  await a.getByRole('button', { name: /账号操作$/ }).click()
+  await a.getByText('退出本平台', { exact: true }).click()
+  await a.locator('.auth-checking').waitFor()
+  assert.equal(account, null)
+  for (const navigate of [() => a.goBack(), () => a.goForward()]) {
+    await navigate()
+    await a.waitForLoadState('networkidle')
+    await a.locator('.auth-checking').waitFor()
+    assert.equal(await a.getByRole('button', { name: '投递纳管材料' }).count(), 0)
+    assert.equal(ticketCount, beforeLogout)
+    assert.ok(!a.url().includes('snc-token'))
+  }
+  console.log('PASS logout and history navigation cannot restore a user or replay a ticket')
   assert.deepEqual(errors, [])
   await context.close()
 }

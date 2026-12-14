@@ -2,9 +2,21 @@
 // 只凭本标签页内存里的旧标记无法发现广播丢失或其他标签页换登。
 //
 // 这里只做纯判定，不发起任何请求；调用方只有在 { ok: true } 时才可以
-// 查询、确认或取消上传会话。
+// 查询、确认或取消上传会话。判定通过的请求还会带上记录创建时的标签作为
+// X-Expected-Upload-Session 前置条件，用来消除核验与请求之间切换 Cookie 的竞态。
 
 import { normalizeUploadSessionTag } from './uploadSession.js'
+
+export const UPLOAD_SESSION_CHANGED_CODE = 'UPLOAD_SESSION_CHANGED'
+// 服务端用 409 拒绝“已认证但前置条件不匹配”的上传请求。此时只停本地，
+// 不能再补查或重试旧上传，也不能声称服务端已经取消成功。
+export const UPLOAD_SESSION_CHANGED_MESSAGE = '登录会话已变化，已停止本地传输并清除旧记录；服务端未受理这次上传操作，请重新选择材料。'
+
+export function isUploadSessionChanged(error) {
+  const response = error?.response
+  if (response?.status !== 409) return false
+  return response.data?.detail?.code === UPLOAD_SESSION_CHANGED_CODE
+}
 
 export const RECOVERY_ERRORS = {
   missingRecord: '上次上传记录缺少登录会话信息，已清除，请重新选择材料。',
