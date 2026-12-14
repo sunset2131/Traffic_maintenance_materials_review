@@ -927,6 +927,9 @@ def enqueue_summary_retry(db: Session, system_id: int, run_id: int):
     if row is None:
         return "unavailable"
     if row.summary_inherited:
+        origin = db.get(ReviewRun, row.summary_source_run_id) if row.summary_source_run_id else None
+        if origin is None or origin.ai_quarantined:
+            return "unavailable"
         row.summary_inherited = False
         row.summary_status = "failed"
     if not row.summary_input_json:

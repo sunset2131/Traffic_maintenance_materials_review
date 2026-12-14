@@ -124,7 +124,7 @@ def _probe_ai():
     try:
         answer = create_chat_completion(messages=[
             {"role": "user", "content": '计算 17+25，只输出 JSON 对象，唯一字段 sum 为整数。'}
-        ], purpose="probe")
+        ], purpose="probe", deadline=time.monotonic()+20)
         data = aios_client.strict_json(answer.choices[0].message.content)
         if data == {"sum":42} and type(data["sum"]) is int:
             result = _result("ok", "AIOS 试调成功，已核对计算结果。")

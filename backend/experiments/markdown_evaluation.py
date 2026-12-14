@@ -189,10 +189,9 @@ def evaluate(first, recheck, domain, targets, tokenizer):
             data = archive.read_bytes()
             for arm in "ABCD":
                 calls, prompts, errors = [], [], []
-                with patch.object(ai_decision, "_fallback_decision", wraps=ai_decision._fallback_decision) as fallback:
-                    report = orchestrator.run(data, requested_domain=domain,
+                report = orchestrator.run(data, requested_domain=domain,
                                               target_item_names=targets if round_no == 2 else None)
-                if errors or fallback.call_count or len(calls) != len(prompts) + len(report["check_results"]):
+                if errors or len(calls) != len(prompts) + len(report["check_results"]):
                     raise ValueError("replay degraded or unpaired model response")
                 names = [item["item_name"] for item in report["check_results"]]
                 if not names or len(names) != len(set(names)) or (round_no == 2 and set(names) != set(targets)):
@@ -271,9 +270,7 @@ def main():
     with TemporaryDirectory() as temp:
         os.environ.update(PLATFORM_ENV_FILE=str(Path(temp) / "unused.env"),
                           DATABASE_URL="postgresql+psycopg://offline@127.0.0.1:1/offline",
-                          AI_API_KEY="offline", AI_BASE_URL="http://127.0.0.1:1/v1", AI_MODEL="offline",
-                          MATERIAL_CLASSIFICATION_ENABLED="false", AI_TIMEOUT="75", AI_TOTAL_TIMEOUT="90",
-                          AI_MAX_RETRIES="1", REVIEW_ITEM_CONCURRENCY="3", NOTIFICATION_ENABLED="false",
+                          MATERIAL_CLASSIFICATION_ENABLED="false", REVIEW_ITEM_CONCURRENCY="3", NOTIFICATION_ENABLED="false",
                           UPLOAD_DIR=temp, LOG_DIR=temp, OUTPUT_DIR=temp, REVIEW_WORKSPACE_PARENT=temp)
         data = evaluate(args.first, args.recheck, args.domain, targets, tokenizer)
         data["comparison"] = {

@@ -89,6 +89,8 @@ def generate_profile(db: Session, run_id: int, retry: bool = False) -> tuple[dic
     ).scalars().first()
     if latest and latest.status == "ready":
         return profile_resource(latest), False
+    if run.ai_quarantined:
+        raise conflict("REVIEW_RUN_QUARANTINED", "历史轮次已隔离，不能重新生成档案。")
     if latest and latest.status == "generating" and latest.lease_expires_at and latest.lease_expires_at > now:
         return profile_resource(latest), True
     if latest and latest.status in {"partial", "failed"} and not retry:

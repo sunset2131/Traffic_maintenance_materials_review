@@ -63,15 +63,19 @@ class GocUsers(unittest.TestCase):
                             domain="B", review_domain="B")
             db.add(system)
             db.flush()
-            db.add(ReviewRun(system_id=system.id, run_no=1, domain_run_no=1, review_type="full",
-                             status="passed", result_message="ok", domain="B", review_domain="B",
-                             system_name="example", merged_report_json='{"summary":{}}', raw_report_json="{}"))
+            # Seed the actual old schema without relying on current ORM defaults.
+            db.execute(text("""INSERT INTO review_runs
+                (system_id,run_no,domain_run_no,review_type,status,result_message,domain,review_domain,
+                 system_name,merged_report_json,raw_report_json,total,passed,failed,pass_rate,created_at,domain_switch_applied)
+                VALUES (:sid,1,1,'full','passed','ok','B','B','example',:report,'{}',0,0,0,0,now(),false)"""),
+                       {"sid":system.id,"report":'{"summary":{}}'})
         upgrade_schema(self.engine)
         require_current_schema(self.engine)
         self.assertIsNone(auth.read_session(self.factory, old))
         self.assertEqual(self.rows(), [])
         with self.factory() as db:
             self.assertEqual(db.scalar(text("SELECT username FROM platform_auth.accounts")), "admin")
+            self.assertTrue(db.scalar(select(ReviewRun.ai_quarantined)))
             self.assertEqual(db.scalar(select(ReviewRun.merged_report_json)), '{"summary":{}}')
             self.assertEqual(db.scalar(text("SELECT count(*) FROM platform_auth.goc_sessions")), 0)
         inspector = inspect(self.engine)

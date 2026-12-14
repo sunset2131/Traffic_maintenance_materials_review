@@ -53,6 +53,63 @@ with ThreadingHTTPServer(('127.0.0.1',0), Sink) as server:
 print('PASS')
 """
 
+QUEUES = """
+import hashlib
+import os
+from unittest.mock import patch
+from db.models import Base, System, ReviewRun, WorkbookExtraction, ReviewMilestoneSummary
+from db.session import SessionLocal, engine
+from services import workbook_extraction_service as assets, milestone_summary_service as milestones
+from services.summary_lease import recover_abandoned
+from services.milestone_summary_manager import MilestoneSummaryManager
+from pipeline.ai_client import create_chat_completion
+from sqlalchemy import select
+
+def synthetic(**kwargs):
+    return create_chat_completion(purpose=kwargs["purpose"],
+                                  messages=[dict(role="user",content="mock-material-B")])
+
+phase = os.environ["CHECK_PHASE"]
+if phase == "first":
+    Base.metadata.create_all(engine, tables=[m.__table__ for m in
+        (System, ReviewRun, ReviewMilestoneSummary, WorkbookExtraction)])
+    with SessionLocal.begin() as db:
+        system = System(system_key="mock",system_name="mock",normalized_name="mock",domain="B")
+        db.add(system)
+        db.flush()
+        run = ReviewRun(system_id=system.id, run_no=1, domain_run_no=1, review_type="full", status="passed",
+                        result_message="ok",domain="B",review_domain="B",system_name="mock",
+                        merged_report_json="{}",raw_report_json="{}")
+        db.add(run)
+        db.flush()
+        milestones.ensure_milestone_summary(db,run)
+        db.add(WorkbookExtraction(system_id=system.id, review_run_id=run.id, workbook_type="assets",
+            status="ready",summary_status="pending",summary_input_json="[]",
+            summary_input_hash=hashlib.sha256(b"[]").hexdigest()))
+else:
+    recover_abandoned(SessionLocal)
+    manager = MilestoneSummaryManager(SessionLocal)
+    manager._recover_expired_claims()
+    manager._upgrade_legacy_batch()
+    manager._backfill_batch()
+    assets.upgrade_legacy_summaries(SessionLocal)
+    assert not milestones.claim_next_summary(SessionLocal)
+    assert not assets.claim_summary(SessionLocal)
+    if phase == "retry":
+        with SessionLocal() as db:
+            milestones.retry_milestone_summary(db,1)
+            assets.enqueue_summary_retry(db,1,1)
+
+if phase != "restart":
+    with patch.object(milestones, "create_chat_completion", synthetic), patch("pipeline.ai_client.create_chat_completion", synthetic):
+        milestones.process_milestone_summary(SessionLocal,milestones.claim_next_summary(SessionLocal))
+        assets.process_summary(SessionLocal,assets.claim_summary(SessionLocal))
+with SessionLocal() as db:
+    assert db.scalar(select(ReviewMilestoneSummary.status)) == "failed"
+    assert db.scalar(select(WorkbookExtraction.summary_status)) == "failed"
+print("PASS")
+"""
+
 CONTROL = """
 import os, ssl, httpx
 with httpx.Client(verify=ssl.create_default_context(cafile='/ca.crt'),trust_env=False) as client:
@@ -120,9 +177,29 @@ def check(folder):
         control("broken")
         invoke(1,"yes")
         assert control("normal") == "1 15 15 15 0"
+        # Carry only synthetic queue rows across independent backend processes.
+        party = project+"-db"
+        pg = secrets.token_hex(24)
+        run("run","-d","--pull","never","--name",party,"--network",project+"_isolated",
+            "--tmpfs","/var/lib/postgresql/data","-e","POSTGRES_PASSWORD","postgres:15.9",
+            extra={"POSTGRES_PASSWORD":pg})
+        try:
+            run("exec",party,"sh","-c","until pg_isready -h 127.0.0.1 -U postgres; do sleep 0.3; done")
+            control("broken")
+            for phase, count in (("first",17),("restart",17),("retry",19)):
+                out = run("run","--rm","--pull","never","--network",project+"_isolated",
+                          "-v",str(source)+":/app/backend:ro","-e","AIOS_CLIENT_KEY","-e","DATABASE_URL",
+                          "-e","CHECK_PHASE",IMAGE,"python","-B","-c",QUEUES,
+                          extra={"AIOS_CLIENT_KEY":env["TEST_CLIENT"], "CHECK_PHASE":phase,
+                                 "DATABASE_URL":f"postgresql+psycopg://postgres:{pg}@{party}/postgres"})
+                assert out.endswith("PASS")
+                assert control("broken") == f"1 {count} {count} {count} 0"
+                print("PASS both summary queues",phase,count,flush=True)
+        finally:
+            run("rm","-f",party)
         logs = compose("logs","--no-color","adapter")
         assert all(secret not in logs for secret in (env["TEST_CLIENT"],env["TEST_SDK"],"mock-material-"))
-        print("PASS broken stream without replay, 15 chats, zero legacy hits")
+        print("PASS broken stream without replay, 19 chats including explicit retries, zero legacy hits")
     finally:
         compose("down","--volumes","--rmi","local","--remove-orphans","--timeout","3")
 

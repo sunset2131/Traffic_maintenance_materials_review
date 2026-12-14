@@ -364,7 +364,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
                     clock.utcnow.return_value = now
                     extraction_id = extraction.claim_summary(self.Session, lease_seconds=override)
                 with self.Session() as db:
-                    row = db.get(WorkbookExtraction, extraction_id)
+                    row = db.get(WorkbookExtraction, extraction_id.row_id)
                     self.assertEqual(row.review_run_id, run_id)
                     self.assertEqual(row.summary_status, "generating")
                     self.assertEqual(row.summary_attempt_count, 1)
