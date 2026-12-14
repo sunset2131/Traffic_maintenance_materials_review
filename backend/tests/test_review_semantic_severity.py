@@ -111,6 +111,25 @@ class SemanticSeverityTests(unittest.TestCase):
                 _apply_ai_semantic_matches(fields, [match], ["URL地址"], self.evidence, set())
                 self.assertEqual("URL地址" in fields, valid)
 
+    def test_quote_must_not_split_a_numeric_token_or_change_a_range_to_a_negative(self):
+        for sign in "-‐‑﹣－−—–":
+            body = scoring_evidence([{"file_name": "a", "content": f"欠款 {sign} 10 元"}])
+            with self.subTest(sign=sign):
+                self.assertTrue(_has_reference("a", "-10 元", body))
+                self.assertFalse(_has_reference("a", "10 元", body))
+        for value, incorrect in (
+            ("-0.10", ".10"), ("-.10", ".10"), ("10,000", "10"), ("10,000", "000"),
+            ("10.5", "10."), ("10,000.50", "000.50"), ("-1.2e-3", "-3"), ("10—20", "-20"),
+        ):
+            body = scoring_evidence([{"file_name": "a", "content": f"金额 {value} 元"}])
+            with self.subTest(value=value, incorrect=incorrect):
+                self.assertTrue(_has_reference("a", value, body))
+                self.assertFalse(_has_reference("a", incorrect, body))
+        for dash in "-—–":
+            body = scoring_evidence([{"file_name": "a", "content": f"余量 10 {dash} 20 千克"}])
+            self.assertTrue(_has_reference("a", "20 千克", body))
+            self.assertFalse(_has_reference("a", "-20 千克", body))
+
     def test_missing_critical_field_still_fails(self):
         result = self.decide([self.finding()], fields={"URL地址": {"found": False}})
         self.assertFalse(result["pass"])

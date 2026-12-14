@@ -180,12 +180,32 @@ def scoring_evidence(docs):
 
 
 _QUOTE_TRANSLATION = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
-_QUOTE_TRANSLATION.update(str.maketrans("−—–", "---"))
+_QUOTE_TRANSLATION.update({ord(sign): "-" for sign in "−—–‐‑﹣"})
+_NUMBER = re.compile(r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?")
 
 
 def _quote_text(text):
     # Unlike field names, quotations must retain punctuation and numeric signs.
-    return "".join(text.translate(_QUOTE_TRANSLATION).split()).lower()
+    compact = "".join(text.translate(_QUOTE_TRANSLATION).split()).lower()
+    # A dash between two numbers separates endpoints, it doesn't negate the second.
+    return re.sub(r"(?<=\d)-(?=\d)", "–", compact)
+
+
+def _contains_quote(body, needle):
+    offset = body.find(needle)
+    if offset < 0:
+        return False
+    # A match must start and finish outside every numeric token. This includes
+    # signs, decimals, thousands separators and exponents, even at quote edges.
+    inside = bytearray(len(body) + 1)
+    for token in _NUMBER.finditer(body):
+        start, end = token.span()
+        inside[start + 1:end] = b"\x01" * (end - start - 1)
+    while offset >= 0:
+        if not inside[offset] and not inside[offset + len(needle)]:
+            return True
+        offset = body.find(needle, offset + 1)
+    return False
 
 
 def _has_reference(source, quote, evidence):
@@ -193,12 +213,8 @@ def _has_reference(source, quote, evidence):
         return False
     parts = re.split(r"(?m)^--- (.+?) ---\r?$", evidence)
     needle = _quote_text(quote)
-    # A quote starting or ending inside a signed or decimal number can flip its meaning.
-    left = r"(?<![\d+\-])(?<!\d\.)" if needle[0].isdigit() else ""
-    right = r"(?!\d|\.\d)" if needle[-1].isdigit() else ""
-    pattern = re.compile(left + re.escape(needle) + right)
     return any(source in {title, title.replace("\\", "/").split("/")[-1]}
-               and pattern.search(_quote_text(body))
+               and _contains_quote(_quote_text(body), needle)
                for title, body in zip(parts[1::2], parts[2::2]))
 
 
