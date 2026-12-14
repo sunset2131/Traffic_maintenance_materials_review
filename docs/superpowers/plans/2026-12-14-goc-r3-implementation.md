@@ -1,6 +1,6 @@
 # 纳管材料预审平台 GOC 分支 R3 实施计划
 
-2026-12-14 · 同模型复审修订稿 · 待评审 · 配套[设计计划](../specs/2026-12-14-goc-r3-design.md)与[知识库](https://app.notion.com/p/436b61af4289810b9feaddf0d23ce8a6)。以下复选框均为待执行项。命令以 Linux、平台仓库根目录为起点，未创建的文件、脚本和选项在各阶段注明。本轮只编写方案。
+2026-12-14 · 同模型复审修订稿 · 待评审 · 配套[设计计划](../specs/2026-12-14-goc-r3-design.md)与[知识库](https://app.notion.com/p/436b61af4289810b9feaddf0d23ce8a6)。第五阶段复选框（5.1～5.6）已在证据与两份独立复核意见齐备后标记完成（主负责人决定本地代码验收放行、现场未放行，不构成正式交付，见第五阶段记录文档第七节）；第六阶段及以后复选框均为待执行项。命令以 Linux、平台仓库根目录为起点，未创建的文件、脚本和选项在各阶段注明。
 
 ## 0. 执行约定
 
@@ -24,16 +24,16 @@
 
 ## 1. 第五阶段 · 先把 GOC 身份落到本地
 
-**目标**为每个经验证的登录名建立稳定、无密码的档案，保留现有会话 API 和权限。无需等待 AIOS 或现场地址。执行顺序、命令与实际测试记录见[第五阶段执行与验收方案](2026-12-14-goc-phase5.md)；本节勾选框在证据记录齐全并取得两份独立代码复核意见前保持未执行。
+**目标**为每个经验证的登录名建立稳定、无密码的档案，保留现有会话 API 和权限。无需等待 AIOS 或现场地址。执行顺序、命令与实际测试记录见[第五阶段执行与验收方案](2026-12-14-goc-phase5.md)；本节勾选框已在证据记录齐全并取得两份独立代码复核意见后标记完成（2026-12-14 主负责人决定：本地代码验收放行，现场未放行，不构成正式交付）。
 
-- [ ] **5.1 先验证旧库。** 核对 `backend/db/auth_models.py`、`backend/migrations/versions/20261213_01_goc_sessions.py`、`backend/auth_router.py` 和 `backend/services/authentication.py`。在仅供测试的 PostgreSQL 中构造 R2 会话、历史管理员、已有成功审核及机器凭据。记录迁移前行数、有效旧 Cookie 和历史结果摘要。
-- [ ] **5.2 编写失败用例。** 新增 `backend/tests/test_goc_users.py`，扩展 `test_authentication.py`、`test_postgresql.py`。按设计冲突表参数化。真实并发使用不同连接与起跑屏障，覆盖同名同 ID、同名不同 ID、异名同 ID、空 ID 首次补绑及补绑竞争。不得用进程内锁或 SQLite 代替。
-- [ ] **5.3 迁移。** 在当前单一迁移头之后新增 `backend/migrations/versions/20261214_01_goc_users.py`（若编号已占用则顺延）。创建用户表、唯一约束、会话外键与随机上传恢复标识。另加部署环境绑定记录，用于第九阶段核对身份域及库归属。迁移事务内失效全部旧会话。升级前停写、备份，验证空库和 R2 升级两条路径。更新测试中的版本断言，旧密码表和历史业务行保持不变。
-- [ ] **5.4 实现事务。** 新增 `backend/services/goc_users.py`，由 `authentication.issue` 将同一个数据库事务传入建档函数。首次插入采用 `ON CONFLICT (username) DO NOTHING RETURNING id`，无返回值时另发语句按名锁行、核对或绑定 ID、更新资料并写会话。上游 ID 唯一冲突先回滚再按约束名处理，其他数据库异常不得伪装成身份冲突。失败注入点选在更新用户后、写入会话前。保持 `auth_router` 先撤销旧会话再验票的顺序，提交后才设置 Cookie。
-- [ ] **5.5 界面兼容。** 在 `frontend/src/auth/authSession.js` 和 `components/auth/AuthGate.vue` 处理 409、服务异常及旧会话失效。提示重新进入或联系现场核实账号，禁止自动重试冲突。更新 `frontend/tests/goc-auth-session.test.mjs`，覆盖浏览器前进后退、换人失败、跨标签页和退出。登录接口不增加角色或本地主键字段。成功换登与会话查询返回 `X-Upload-Session-Tag`，核验 `backend/frontend_server.py` 代理透传。修改 `frontend/src/lib/uploadSession.js`、`frontend/src/App.vue`，先核对会话标识再恢复。用真实双标签模拟错过广播、换登 409 和升级遗留记录，断言不会查询、确认或取消原会话的上传，同一会话刷新仍可恢复。
+- [x] **5.1 先验证旧库。** 核对 `backend/db/auth_models.py`、`backend/migrations/versions/20261213_01_goc_sessions.py`、`backend/auth_router.py` 和 `backend/services/authentication.py`。在仅供测试的 PostgreSQL 中构造 R2 会话、历史管理员、已有成功审核及机器凭据。记录迁移前行数、有效旧 Cookie 和历史结果摘要。
+- [x] **5.2 编写失败用例。** 新增 `backend/tests/test_goc_users.py`，扩展 `test_authentication.py`、`test_postgresql.py`。按设计冲突表参数化。真实并发使用不同连接与起跑屏障，覆盖同名同 ID、同名不同 ID、异名同 ID、空 ID 首次补绑及补绑竞争。不得用进程内锁或 SQLite 代替。
+- [x] **5.3 迁移。** 在当前单一迁移头之后新增 `backend/migrations/versions/20261214_01_goc_users.py`（若编号已占用则顺延）。创建用户表、唯一约束、会话外键与随机上传恢复标识。另加部署环境绑定记录，用于第九阶段核对身份域及库归属。迁移事务内失效全部旧会话。升级前停写、备份，验证空库和 R2 升级两条路径。更新测试中的版本断言，旧密码表和历史业务行保持不变。
+- [x] **5.4 实现事务。** 新增 `backend/services/goc_users.py`，由 `authentication.issue` 将同一个数据库事务传入建档函数。首次插入采用 `ON CONFLICT (username) DO NOTHING RETURNING id`，无返回值时另发语句按名锁行、核对或绑定 ID、更新资料并写会话。上游 ID 唯一冲突先回滚再按约束名处理，其他数据库异常不得伪装成身份冲突。失败注入点选在更新用户后、写入会话前。保持 `auth_router` 先撤销旧会话再验票的顺序，提交后才设置 Cookie。
+- [x] **5.5 界面兼容。** 在 `frontend/src/auth/authSession.js` 和 `components/auth/AuthGate.vue` 处理 409、服务异常及旧会话失效。提示重新进入或联系现场核实账号，禁止自动重试冲突。更新 `frontend/tests/goc-auth-session.test.mjs`，覆盖浏览器前进后退、换人失败、跨标签页和退出。登录接口不增加角色或本地主键字段。成功换登与会话查询返回 `X-Upload-Session-Tag`，核验 `backend/frontend_server.py` 代理透传。修改 `frontend/src/lib/uploadSession.js`、`frontend/src/App.vue`，先核对会话标识再恢复。用真实双标签模拟错过广播、换登 409 和升级遗留记录，断言不会查询、确认或取消原会话的上传，同一会话刷新仍可恢复。
   - 可选前置条件（服务端已按平台 `GOC@7afbc56` 实现：`backend/auth_router.py` 核对、`backend/frontend_server.py` 转发、用例见 `backend/tests/test_authentication.py`）：`X-Expected-Upload-Session` 是非认证头、不是凭证；认证通过后服务端把头内全部值与当前会话标识核对，重复、空值或不同值一律拒绝 `409 UPLOAD_SESSION_CHANGED`，覆盖发起、内容流式上传、补查、确认、取消及流式上传前的准入请求；不带该头维持原行为，旧客户端无头兼容；未认证仍返回 401。该 409 有别于登录冲突 `409 GOC_IDENTITY_CONFLICT`，不撤销现有登录。
-  - 前端已实现发起、重试（内容流重发前先补查）、补查（上传状态查询）、确认（待确认面板继续或重新上传）、取消（传输中取消）与换人后本地终止（只停本地并清旧记录，不查询、不确认、不取消原上传），每次请求携带记录或 attempt 创建时冻结的标签；标签缺失时阻止挂载，成功换登失去标记时广播唤醒旧标签页。改动已在平台 `07d11b3`、`818e45f` 提交，`npm test` 13/13、`npm run build` 与真实 Chrome 拦截模拟（`deploy/check_goc_browser.cjs` 全脚本）本地通过，结论以第五阶段记录文档为准，正式复核意见取得前不得写作放行。
-- [ ] **5.6 回归。** 模拟门户按用户甲 → 用户乙 → 用户甲进入，验证两条用户记录、三次独立签发、旧 Cookie 不再有效。验票失败零新增，同名并发仅一人，补绑撤销未绑定会话，补绑后写会话失败则恢复原 ID 和其他浏览器先前有效的未绑定会话，冲突时其他用户会话不受影响。历史管理员无额外权限。迁移后旧会话全部失效，历史结果摘要不变。
+  - 前端已实现发起、重试（内容流重发前先补查）、补查（上传状态查询）、确认（待确认面板继续或重新上传）、取消（传输中取消）与换人后本地终止（只停本地并清旧记录，不查询、不确认、不取消原上传），每次请求携带记录或 attempt 创建时冻结的标签；标签缺失时阻止挂载，成功换登失去标记时广播唤醒旧标签页。改动已在平台 `07d11b3`、`818e45f` 提交，`npm test` 13/13、`npm run build` 与真实 Chrome 拦截模拟（`deploy/check_goc_browser.cjs` 全脚本）本地通过，并在 `39ebb21` 后补测缺标记/坏标记 × 会话查询/换登四组合通过；结论以第五阶段记录文档为准，两份独立复核意见已取得，第五阶段本地代码验收经主负责人决定放行，现场未放行、不构成正式交付。
+- [x] **5.6 回归。** 模拟门户按用户甲 → 用户乙 → 用户甲进入，验证两条用户记录、三次独立签发、旧 Cookie 不再有效。验票失败零新增，同名并发仅一人，补绑撤销未绑定会话，补绑后写会话失败则恢复原 ID 和其他浏览器先前有效的未绑定会话，冲突时其他用户会话不受影响。历史管理员无额外权限。迁移后旧会话全部失效，历史结果摘要不变。
 
 执行前使用隔离 PostgreSQL 管理连接配置 `POSTGRES_TEST_ADMIN_URL`，只指向可销毁测试实例。数据库用例因缺环境跳过时，本阶段不得放行。
 

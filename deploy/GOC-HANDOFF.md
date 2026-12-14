@@ -1,5 +1,14 @@
 # 纳管材料预审平台 GOC 离线交付包 · 现场安装与升级手册
 
+> **版本适用范围（2026-12-14 增补）**：本手册是 **R2 旧包（`GOC-Linux-amd64-20261213-r2.zip`）的历史交付手册，正文全部流程仅对应 R2 旧包**。R3 当前无现场升级或部署；R2 不可试审（R2 未接 AIOS，任何场景禁止试审）。R3 正式安装、升级与交付以 R3 交付包与届时手册为准，本手册不作断言。
+
+### R3 开发者差异速查（依据平台提交 `0bb9d94`，仅供开发核对）
+
+- **R3 新装**：`deploy/init_env.py` 第三个输入改为 **GOC `findUserByToken` 完整地址（不带参数）**，`GOC_VERIFY_URL` 由脚本写入，**不再手改地址**；脚本自动生成 `REVIEW_ENVIRONMENT_ID`（`secrets.token_hex(16)`）与 `REVIEW_GOC_SOURCE_SHA256`（该地址的 SHA-256）。
+- **项目名绑定**：`REVIEW_PROJECT_NAME` 由编排按 Compose 实际项目名（`COMPOSE_PROJECT_NAME`）传入，第一次 `upgrade` 写入 `platform_auth.deployment_identity` 绑定。
+- **未来从 R2 受控升级（仅首次绑定前执行一次）**：需自行生成绑定两项——`REVIEW_ENVIRONMENT_ID` 用 `python3 -c "import secrets; print(secrets.token_hex(16))"`，`REVIEW_GOC_SOURCE_SHA256` 用 `python3 -c "import hashlib; print(hashlib.sha256('https://<goc-主机>/user/passport/findUserByToken'.encode()).hexdigest())"`；保留 `-p` 原项目名和全部旧配置；**禁止重新生成环境标识、禁止直接改库、禁止改绑定**。
+- **地址仅变时报错**：GOC 校验地址与指纹不符时，goc-auth 容器启动即退出并报 `GOC source fingerprint mismatch`，不接票据；后端启动与升级按环境、项目、指纹三项核对，任一不符即拒绝。
+
 请先准备 Linux x86-64 主机、Docker Engine、带 `--wait` 和 `--pull never` 的 Compose 插件、Python 3、unzip、sha256sum 及 curl。确认可访问外接 PostgreSQL、现场 GOC，并为解压文件、镜像导入与升级备份预留空间。安装命令遇到校验失败或非零退出码时，请先排查再继续。
 
 本手册随交付包发布。安装无需联网下载镜像或构建源码。命令中的 `<尖括号>` 表示现场填写的占位符；出现在 shell 命令里时一律写成带引号的形式，执行前把引号内整串替换为实际值（引号保留），避免 `<` 被当成重定向。下文以 `GOC-Linux-amd64-20261213-r2.zip` 为例。
@@ -173,6 +182,8 @@ docker image inspect --format '{{.Id}}' document-processing-service:offline-revi
 
 ## 5. 生成配置（init_env.py）
 
+> **R2 旧包专用**：本节与 5.1 仅对应 R2 旧包。R3（`0bb9d94`）新装时 `init_env.py` 增加第三个输入「GOC findUserByToken 完整地址（不带参数）」并自动生成 `REVIEW_ENVIRONMENT_ID` 与 `REVIEW_GOC_SOURCE_SHA256`，不再手改地址；`REVIEW_PROJECT_NAME` 按 Compose 实际项目名传入，第一次 upgrade 绑定。见开头速查。
+
 先解压目录进入 `deploy`，执行一次初始化：
 
 ```bash
@@ -190,6 +201,8 @@ python3 init_env.py
 如需指定路径：`python3 init_env.py --output /现场私有目录/review.env`，并把下文 `ENV_FILE` 指向该路径。
 
 ### 5.1 填写 GOC 校验地址（必填）
+
+> **R2 旧包专用**：R2 需按下文手工编辑 `review.env`；R3 新装由 `init_env.py` 第三输入写入该地址并自动生成指纹，不再手工修改（见开头速查）。
 
 编辑 `review.env`，把 `GOC_VERIFY_URL=` 一行填为现场 GOC `findUserByToken` 校验接口的完整地址，形如：
 
@@ -303,6 +316,8 @@ nginx -t && nginx -s reload
 
 ## 9. 已有部署升级（保留项目名、卷与密钥）
 
+> **R2 旧包专用**：本节仅对应 R2 旧包之间的既有部署升级；R3 当前无现场升级或部署。未来从 R2 受控升级到 R3 时，环境绑定三项须在**首次绑定前**生成：`REVIEW_ENVIRONMENT_ID` 用 `secrets.token_hex(16)`，`REVIEW_GOC_SOURCE_SHA256` 用 `hashlib.sha256(GOC 校验地址.encode()).hexdigest()`，`REVIEW_PROJECT_NAME` 沿用 `-p` 原项目名，并保留全部旧配置；**禁止重新生成标识、直接改库或改绑定**。地址仅变时 goc-auth 启动即报 `GOC source fingerprint mismatch`，后端按环境、项目、指纹核对。见开头速查。
+
 适用于从旧版本纳管平台升级到本包。原则：**原项目名、卷、数据库、原密钥全部沿用；绝不执行 `docker compose down -v`。**
 
 1. **前置核对**：在服务器执行 `docker compose ls`，记录旧部署的项目名与编排文件路径；`docker image inspect` 记录旧镜像 ID。本包编排固定项目名 `regulatory-review`；若旧项目名不同（例如早期手工项目），后文 `review_compose()` 定义改为 `docker compose -p <旧项目名> -f compose.yaml --env-file "$ENV_FILE" "$@"`，保证沿用旧卷。启动前用 `docker volume ls | grep <项目名>` 确认将复用的卷名。
@@ -390,6 +405,8 @@ nginx -t && nginx -s reload
 **真实 GOC 接口细节以现场实测为准**。如有字段差异，请按本节定位并按第 13 节反馈给交付方。
 
 ### 12.1 错误码对照
+
+> **R2 旧包专用**：本表仅对应 R2 旧包。R3 新增报错：GOC 校验地址与 `REVIEW_GOC_SOURCE_SHA256` 指纹不符时，goc-auth 启动即报 `GOC source fingerprint mismatch`（容器退出、不接票据）；后端按环境、项目、指纹核对，不符时报「数据库与当前部署环境不匹配，已拒绝启动或升级」。见开头速查。
 
 | 位置 | 状态码 | 错误码/表现 | 含义 | 现场动作 |
 | --- | --- | --- | --- | --- |
