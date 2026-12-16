@@ -26,8 +26,8 @@ export const MIDDLEWARE_GRADE_FACTORS = Object.freeze({
 
 export const DEFAULT_MIDDLEWARE_PARAMS = Object.freeze({
   grade: 'A',
-  middlewareCount: 30,
-  monthlyProjects: 1,
+  middlewareCount: 12,
+  monthlyProjects: 3,
   protectionInvolvesInternet: false,
 })
 
@@ -218,13 +218,17 @@ export function calculateOsWorkload(hostCount) {
   return { hostCount: x, rows, total }
 }
 
-function perMiddlewareGrade(multiplier) {
+function byMiddlewareGrade(daysForCount) {
   return (p) => {
-    const gradeA = p.countA * p.factorA * multiplier
-    const gradeB = p.countB * p.factorB * multiplier
-    const gradeC = p.countC * p.factorC * multiplier
+    const gradeA = daysForCount(p.countA) * p.factorA
+    const gradeB = daysForCount(p.countB) * p.factorB
+    const gradeC = daysForCount(p.countC) * p.factorC
     return { gradeA, gradeB, gradeC, summary: gradeA + gradeB + gradeC }
   }
+}
+
+function perMiddlewareGrade(multiplier) {
+  return byMiddlewareGrade(count => count * multiplier)
 }
 
 // 对应《维护工作汇总情况-中间件》工作表
@@ -233,11 +237,11 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     category: '自动化与脚本编写',
     categorySpan: 1,
     name: '脚本编写与适配',
-    content: '编写并持续适配中间件自动化运维脚本（巡检、重启、自愈等）。',
+    content: '编写并持续适配巡检、自愈、变更、空间清理和启停五类中间件运维脚本。',
     frequency: '1次/年',
-    formulaDesc: '中间件数量 × 0.05 人天/套 × 等级系数 G',
+    formulaDesc: '前 100 套每套 0.5 人天，超过 100 套的部分每套 0.2 人天。两段相加后乘等级系数 G。',
     note: '',
-    compute: perMiddlewareGrade(0.05),
+    compute: byMiddlewareGrade(count => Math.min(count, 100) * 0.5 + Math.max(count - 100, 0) * 0.2),
   },
   {
     category: '系统监控',
@@ -265,7 +269,7 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     name: '参数调优',
     content: '结合业务负载对中间件配置参数进行定期调优，提升处理能力与稳定性。',
     frequency: '1次/季度',
-    formulaDesc: '按25*中间件计算，每个每次0.1人天：Y×0.1×4',
+    formulaDesc: '按 25% 的中间件计算，每套每次 0.1 人天，每年 4 次，乘等级系数 G。',
     note: '',
     compute: perMiddlewareGrade(0.1 * 4 * 0.25),
   },
@@ -275,7 +279,7 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     name: '账号与权限管理',
     content: '中间件账号的申请、变更、复核与回收，落实最小权限与定期审计。',
     frequency: '1次/季度',
-    formulaDesc: '按全部中间件计算，每个每次0.08人天：Y×0.02×4',
+    formulaDesc: '每套每次 0.02 人天，每年 4 次，乘等级系数 G。',
     note: '',
     compute: perMiddlewareGrade(0.02 * 4),
   },
@@ -295,9 +299,9 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     name: '安全漏洞修复',
     content: '跟踪中间件CVE与厂商公告，评估影响面并实施补丁升级与漏洞修复。',
     frequency: '1次/季度',
-    formulaDesc: '按全部中间件计算，每个每次0.1人天：Y×0.1×12',
+    formulaDesc: '每套每次 0.1 人天，每年 4 次，乘等级系数 G。',
     note: '',
-    compute: perMiddlewareGrade(0.1 * 12),
+    compute: perMiddlewareGrade(0.1 * 4),
   },
   {
     category: null,
@@ -347,8 +351,8 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     categorySpan: 0,
     name: '版本升级',
     content: '配合应用版本上线、验证与回退预案准备。',
-    frequency: '50次/月',
-    formulaDesc: '按现在每月版本升级次数为50次估算，每次5人天：50×5×12',
+    frequency: '按每月工程数量',
+    formulaDesc: '每月工程数量 × 5 人天/次 × 12 个月',
     note: '只取一个类型的工作量',
     compute: (p) => {
       const value = p.monthlyProjects * 5 * 12
@@ -379,9 +383,9 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     category: '应急保障',
     categorySpan: 1,
     name: '应急演练',
-    content: '组织中间件应急演练、',
+    content: '组织中间件应急演练。',
     frequency: '6次/年',
-    formulaDesc: '按系统计算，按79系统数量，每个每次1人天，每年6次：79 x1×6',
+    formulaDesc: '系统数量 × 1 人天/次 × 6 次/年',
     note: '只取一个类型的工作量',
     compute: (p) => {
       const value = p.systemCount * 1 * 6
