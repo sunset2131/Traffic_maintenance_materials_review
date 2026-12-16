@@ -231,6 +231,18 @@ function perMiddlewareGrade(multiplier) {
   return byMiddlewareGrade(count => count * multiplier)
 }
 
+function scriptAdaptationTiers(count) {
+  const tiers = [{ count: Math.min(count, 100), rate: 0.5 }]
+  if (count > 100) tiers.push({ count: count - 100, rate: 0.2 })
+  return tiers
+}
+
+function scriptAdaptationExpression(count, factor, result) {
+  const terms = scriptAdaptationTiers(count).map(tier => `${formatWorkload(tier.count)} × ${tier.rate}`)
+  const base = terms.length > 1 ? `(${terms.join(' + ')})` : terms[0]
+  return `${base} × ${formatFactor(factor)} = ${formatWorkload(result)} 人天`
+}
+
 // 对应《维护工作汇总情况-中间件》工作表
 const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
   {
@@ -239,9 +251,12 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     name: '脚本编写与适配',
     content: '编写并持续适配巡检、自愈、变更、空间清理和启停五类中间件运维脚本。',
     frequency: '1次/年',
-    formulaDesc: '前 100 套每套 0.5 人天，超过 100 套的部分每套 0.2 人天。两段相加后乘等级系数 G。',
+    formulaDesc: '前 100 套每套 0.5 人天，超出部分每套 0.2 人天。',
     note: '',
-    compute: byMiddlewareGrade(count => Math.min(count, 100) * 0.5 + Math.max(count - 100, 0) * 0.2),
+    compute: byMiddlewareGrade(count =>
+      scriptAdaptationTiers(count).reduce((sum, tier) => sum + tier.count * tier.rate, 0),
+    ),
+    expression: scriptAdaptationExpression,
   },
   {
     category: '系统监控',
@@ -435,6 +450,7 @@ export function calculateMiddlewareWorkload(rawParams) {
       content: item.content,
       frequency: item.frequency,
       formulaDesc: item.formulaDesc,
+      expression: item.expression?.(middlewareCount, gradeOption.factor, summary),
       note: item.note,
       gradeValue,
       summary,

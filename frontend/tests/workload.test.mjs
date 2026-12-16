@@ -15,6 +15,20 @@ test('按新版测算表核对默认参数、15 项明细和合计', () => {
   assert.equal(calculateMiddlewareWorkload({ ...params, protectionInvolvesInternet: true }).totals.summary, 334.1824)
 })
 
+test('脚本适配算式展示实际分段、等级倍率和人天，其他行保持原有说明', () => {
+  for (const [grade, middlewareCount, expected] of [
+    ['A', 0, '0 × 0.5 × 1.4 = 0 人天'],
+    ['A', 12, '12 × 0.5 × 1.4 = 8.4 人天'],
+    ['B', 100, '100 × 0.5 × 1.0 = 50 人天'],
+    ['C', 101, '(100 × 0.5 + 1 × 0.2) × 0.8 = 40.16 人天'],
+    ['A', 150, '(100 × 0.5 + 50 × 0.2) × 1.4 = 84 人天'],
+  ]) {
+    const { rows } = calculateMiddlewareWorkload({ grade, middlewareCount })
+    const expressions = rows.filter(row => row.expression).map(row => [row.name, row.expression])
+    assert.deepEqual(expressions, [['脚本编写与适配', expected]])
+  }
+})
+
 test('零套中间件不计脚本编写与适配人天', () => {
   const result = calculateMiddlewareWorkload({ middlewareCount: 0, monthlyProjects: 0 })
   const script = result.rows.find(row => row.name === '脚本编写与适配')
