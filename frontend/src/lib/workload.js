@@ -28,7 +28,7 @@ export const DEFAULT_MIDDLEWARE_PARAMS = Object.freeze({
   grade: 'A',
   middlewareCount: 30,
   monthlyProjects: 1,
-  protectionInvolvesInternet: true,
+  protectionInvolvesInternet: false,
 })
 
 export function normalizeMiddlewareGrade(grade) {
@@ -235,16 +235,9 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     name: '脚本编写与适配',
     content: '编写并持续适配中间件自动化运维脚本（巡检、重启、自愈等）。',
     frequency: '1次/年',
-    formulaDesc: '固定自动化场景10人天/个，当前5个场景（巡检、自愈、变更、空间清理、启停） + 适配每个中间件0.05人天：50+Y×0.05',
+    formulaDesc: '中间件数量 × 0.05 人天/套 × 等级系数 G',
     note: '',
-    // Excel 中 F17/G17/H17 为 SUM(F3:F16)，不含本行；汇总列 I17 为 SUM(I2:I16) 含本行
-    includeInGradeTotal: false,
-    compute: (p) => {
-      const gradeA = p.countA * 0.05
-      const gradeB = p.countB * 0.05
-      const gradeC = p.countC * 0.05
-      return { gradeA, gradeB, gradeC, summary: gradeA + gradeB + gradeC + 50 }
-    },
+    compute: perMiddlewareGrade(0.05),
   },
   {
     category: '系统监控',
@@ -254,7 +247,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '1次/年',
     formulaDesc: '按全部中间件计算，每个每次0.2人天：Y×0.2×1',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.2 * 1),
   },
   {
@@ -265,7 +257,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '2次/年',
     formulaDesc: '按25%重点中间件计算，每个每次0.2人天：Y×0.2×2×0.25',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.2 * 2 * 0.25),
   },
   {
@@ -276,7 +267,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '1次/季度',
     formulaDesc: '按25*中间件计算，每个每次0.1人天：Y×0.1×4',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.1 * 4 * 0.25),
   },
   {
@@ -287,7 +277,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '1次/季度',
     formulaDesc: '按全部中间件计算，每个每次0.08人天：Y×0.02×4',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.02 * 4),
   },
   {
@@ -298,7 +287,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '1次/季度',
     formulaDesc: '按全部中间件计算，每个每次0.1人天：Y×0.1×4',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.1 * 4),
   },
   {
@@ -309,7 +297,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '1次/季度',
     formulaDesc: '按全部中间件计算，每个每次0.1人天：Y×0.1×12',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.1 * 12),
   },
   {
@@ -318,9 +305,8 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     name: '专项保障',
     content: '重大活动与关键时段的专项保障。',
     frequency: '5次/年',
-    formulaDesc: '涉及外网时计 100 人天（10 天 × 2 人天/天 × 5 次），不涉及时计 0 人天。',
-    note: '不受系统等级和中间件数量影响',
-    includeInGradeTotal: true,
+    formulaDesc: '涉及互联网时计 100 人天（每年 5 次，每次 10 天，每天 2 人），不涉及时计 0 人天。',
+    note: '全年只计一次总量，不受等级和数量影响',
     compute: (p) => {
       const value = p.protectionInvolvesInternet ? 100 : 0
       return { gradeA: value, gradeB: value, gradeC: value, summary: value }
@@ -334,7 +320,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '1次/年',
     formulaDesc: '按全部中间件计算，每个每次0.08人天：Y×0.08',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.08),
   },
   {
@@ -345,7 +330,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '4次/月',
     formulaDesc: '按10%中间件每月4次、每个每次0.11人天：Y×0.11×48×0.1',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.11 * 48 * 0.1),
   },
   {
@@ -356,7 +340,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '1次/季度',
     formulaDesc: '按全部中间件计算，每个每次0.05人天：Y×0.05×4',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.05 * 4),
   },
   {
@@ -367,7 +350,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '50次/月',
     formulaDesc: '按现在每月版本升级次数为50次估算，每次5人天：50×5×12',
     note: '只取一个类型的工作量',
-    includeInGradeTotal: true,
     compute: (p) => {
       const value = p.monthlyProjects * 5 * 12
       return { gradeA: value, gradeB: value, gradeC: value, summary: value }
@@ -381,7 +363,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '1次/季度',
     formulaDesc: '按全部中间件计算，每个每次0.02人天：Y×0.02×4',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.02 * 4),
   },
   {
@@ -392,7 +373,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '1次/季度',
     formulaDesc: '按全部中间件计算，每个每次0.05人天：Y×0.05×4',
     note: '',
-    includeInGradeTotal: true,
     compute: perMiddlewareGrade(0.05 * 4),
   },
   {
@@ -403,7 +383,6 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     frequency: '6次/年',
     formulaDesc: '按系统计算，按79系统数量，每个每次1人天，每年6次：79 x1×6',
     note: '只取一个类型的工作量',
-    includeInGradeTotal: true,
     compute: (p) => {
       const value = p.systemCount * 1 * 6
       return { gradeA: value, gradeB: value, gradeC: value, summary: value }
@@ -443,9 +422,7 @@ export function calculateMiddlewareWorkload(rawParams) {
         : computed.gradeC
     const gradeValue = roundWorkload(rawGradeValue)
     const summary = roundWorkload(computed.summary)
-    if (item.includeInGradeTotal) {
-      gradeTotal += rawGradeValue
-    }
+    gradeTotal += rawGradeValue
     summaryTotal += computed.summary
     return {
       category: item.category,

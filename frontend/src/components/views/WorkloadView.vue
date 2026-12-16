@@ -340,7 +340,7 @@
             </label>
 
             <fieldset class="min-w-0 rounded-[var(--radius-ctl)] border-2 border-amber-400/90 bg-amber-50/75 px-3 py-2.5 shadow-xs">
-              <legend class="float-left mb-1.5 w-full text-xs font-semibold text-amber-950">重保是否涉及外网</legend>
+              <legend class="float-left mb-1.5 w-full text-xs font-semibold text-amber-950">重保是否涉及互联网</legend>
               <div class="clear-both flex gap-1 rounded-md border border-amber-200/90 bg-white p-0.5">
                 <label v-for="choice in [true, false]" :key="String(choice)" class="flex-1 cursor-pointer">
                   <input
