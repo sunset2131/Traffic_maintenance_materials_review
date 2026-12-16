@@ -426,6 +426,12 @@
                 </td>
                 <td class="border-r border-slate-200/70 px-3.5 py-3 text-xs leading-5 text-slate-600">
                   {{ row.formulaDesc }}
+                  <div v-if="row.expression" class="mt-1.5 rounded-md bg-blue-50 px-2 py-1.5 text-blue-900">
+                    <div class="font-semibold">
+                      当前 {{ mwData.gradeLabel }} · 按 {{ formatFactor(mwData.gradeFactor) }} 倍计算
+                    </div>
+                    <div class="num mt-0.5 font-medium">{{ row.expression }}</div>
+                  </div>
                 </td>
                 <td
                   class="num border-r border-slate-200/70 px-3 py-3 text-right text-xs font-medium transition-colors"
