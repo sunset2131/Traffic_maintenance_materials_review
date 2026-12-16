@@ -234,7 +234,7 @@
                 </span>
               </div>
               <p class="mt-0.5 text-[0.72rem] text-slate-500">
-                下拉筛选 A/B/C 级（单选，切换等级将重置涨跌箭头），自定义填写中间件数量与每月工程数量后明细及合计实时重算并展示涨跌箭头
+                调整参数后，明细和合计会实时更新。切换等级会重置涨跌箭头。
               </p>
             </div>
             <button
@@ -248,7 +248,7 @@
             </button>
           </div>
 
-          <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-5">
             <!-- ABC 等级下拉筛选（高亮可操作） -->
             <label
               for="mw-grade-select"
@@ -339,9 +339,27 @@
               </div>
             </label>
 
+            <fieldset class="min-w-0 rounded-[var(--radius-ctl)] border-2 border-amber-400/90 bg-amber-50/75 px-3 py-2.5 shadow-xs">
+              <legend class="float-left mb-1.5 w-full text-xs font-semibold text-amber-950">重保是否涉及外网</legend>
+              <div class="clear-both flex gap-1 rounded-md border border-amber-200/90 bg-white p-0.5">
+                <label v-for="choice in [true, false]" :key="String(choice)" class="flex-1 cursor-pointer">
+                  <input
+                    v-model="mwParams.protectionInvolvesInternet"
+                    type="radio"
+                    name="mw-protection-internet"
+                    :value="choice"
+                    class="peer sr-only"
+                  >
+                  <span class="block rounded px-2 py-1 text-center text-sm font-semibold text-slate-600 hover:bg-amber-50 peer-checked:bg-amber-100 peer-checked:text-amber-950 peer-focus-visible:ring-2 peer-focus-visible:ring-amber-600">
+                    {{ choice ? '是' : '否' }}
+                  </span>
+                </label>
+              </div>
+            </fieldset>
+
             <!-- 工作量测算合计卡片 -->
             <div
-              class="flex flex-col justify-between gap-1 rounded-[var(--radius-ctl)] border border-blue-200/80 bg-blue-50/65 px-3.5 py-2.5"
+              class="col-span-full flex flex-col justify-between gap-1 rounded-[var(--radius-ctl)] border border-blue-200/80 bg-blue-50/65 px-3.5 py-2.5 2xl:col-span-1"
               :title="trendTitle(mwSummaryTrend)"
             >
               <div class="flex items-center justify-between gap-1.5">
@@ -661,6 +679,7 @@ const mwParams = reactive({ ...DEFAULT_MIDDLEWARE_PARAMS })
 const mwData = computed(() => calculateMiddlewareWorkload(mwParams))
 const mwModified = computed(() =>
   mwParams.grade !== DEFAULT_MIDDLEWARE_PARAMS.grade
+  || mwParams.protectionInvolvesInternet !== DEFAULT_MIDDLEWARE_PARAMS.protectionInvolvesInternet
   || toSafeNumber(mwParams.middlewareCount) !== DEFAULT_MIDDLEWARE_PARAMS.middlewareCount
   || mwParams.middlewareCount === ''
   || toSafeNumber(mwParams.monthlyProjects) !== DEFAULT_MIDDLEWARE_PARAMS.monthlyProjects

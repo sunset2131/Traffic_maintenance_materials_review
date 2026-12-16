@@ -28,6 +28,7 @@ export const DEFAULT_MIDDLEWARE_PARAMS = Object.freeze({
   grade: 'A',
   middlewareCount: 30,
   monthlyProjects: 1,
+  protectionInvolvesInternet: true,
 })
 
 export function normalizeMiddlewareGrade(grade) {
@@ -315,13 +316,13 @@ const MIDDLEWARE_WORKLOAD_DEFINITIONS = [
     category: null,
     categorySpan: 0,
     name: '专项保障',
-    content: '重大活动与关键时段专项保障，按真实工时独立测算。',
+    content: '重大活动与关键时段的专项保障。',
     frequency: '5次/年',
-    formulaDesc: '每次重保约为10天，每天2人天：10×2×5',
-    note: '只取一个类型的工作量',
+    formulaDesc: '涉及外网时计 100 人天（10 天 × 2 人天/天 × 5 次），不涉及时计 0 人天。',
+    note: '不受系统等级和中间件数量影响',
     includeInGradeTotal: true,
-    compute: () => {
-      const value = 10 * 2 * 5
+    compute: (p) => {
+      const value = p.protectionInvolvesInternet ? 100 : 0
       return { gradeA: value, gradeB: value, gradeC: value, summary: value }
     },
   },
@@ -426,6 +427,7 @@ export function calculateMiddlewareWorkload(rawParams) {
     factorB: MIDDLEWARE_GRADE_FACTORS.B,
     factorC: MIDDLEWARE_GRADE_FACTORS.C,
     monthlyProjects,
+    protectionInvolvesInternet: rawParams?.protectionInvolvesInternet ?? DEFAULT_MIDDLEWARE_PARAMS.protectionInvolvesInternet,
     systemCount: FIXED_MIDDLEWARE_SYSTEM_COUNT,
   }
 
